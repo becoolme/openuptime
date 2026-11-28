@@ -306,6 +306,8 @@ export function createRepo(db: DbExecutor): Repo {
       await db.insert(schema.organization).values({ id: w.id, name: w.name, slug: w.slug, createdAt: new Date() });
       await db.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: new Date() });
       await ensureDefaultProject(w.id);
+      // alerts need somewhere to go from the first monitor on: the owner's own address, when it is verified
+      await repo.addDefaultEmailChannels({ orgId: w.id }).catch((e) => console.error("default email channel failed", e));
     },
     async preferredWorkspace(userId) {
       const mine = await db
@@ -1382,6 +1384,18 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async deletePushDeviceByToken(token) {
       await db.delete(schema.pushDevice).where(eq(schema.pushDevice.token, token));
+    },
+    async addDefaultEmailChannels(o = {}) {
+      const r = await rows<{ id: string }>(db.execute(sql`
+        insert into alert_channel (organization_id, project_id, type, name, config, enabled, auto_enable)
+        select m.organization_id, null, 'email', 'Email', jsonb_build_object('to', u.email), true, true
+        from member m join "user" u on u.id = m.user_id
+        where m.role = 'owner' and u.email_verified
+          ${o.ownerId ? sql`and m.user_id = ${o.ownerId}` : sql``}
+          ${o.orgId ? sql`and m.organization_id = ${o.orgId}` : sql``}
+          and not exists (select 1 from alert_channel c where c.organization_id = m.organization_id)
+        returning id`));
+      return r.length;
     },
     async managedOrgsWithoutPushChannel(userId, type = "push") {
       const rows = await db

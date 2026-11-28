@@ -131,6 +131,10 @@ export function createAuth(database: Database, env: Bindings) {
     emailVerification: {
       sendOnSignUp: true,
       autoSignInAfterVerification: true,
+      // a proven address is one alerts may be sent to: the workspaces still without a channel get it as their first
+      afterEmailVerification: async (user) => {
+        await repo.addDefaultEmailChannels({ ownerId: user.id }).catch((e) => console.error("default email channel failed", e));
+      },
       sendVerificationEmail: async ({ user, url }) => {
         const lang = await userLang(repo, user.email);
         const mail = actionEmail({
