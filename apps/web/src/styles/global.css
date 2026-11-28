@@ -452,7 +452,8 @@ button.route.tog{width:100%;text-align:left;background:none;border:0;border-top:
 .ch-tr .nm small{display:block}
 .ch-ic{width:36px;height:36px;border-radius:10px;background:var(--surface-2);border:1px solid var(--line);display:grid;place-items:center;color:var(--muted);font:500 11px var(--mono);flex:none}
 .ch-dest{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ch-a{display:flex;gap:6px;justify-content:flex-end;min-width:200px}
+.ch-a{display:flex;gap:6px;justify-content:flex-end}
+.ch-tr .ch-a{min-width:200px}
 .dlog{max-height:440px;overflow-y:auto;margin:0 -4px;padding:0 4px;overscroll-behavior:contain}
 .pill-btn{background:none;border:0;padding:0;cursor:pointer}
 .ok-note{color:var(--accent);font-size:14px;margin-bottom:14px}
