@@ -446,7 +446,7 @@ button.route.tog{width:100%;text-align:left;background:none;border:0;border-top:
 @media(max-width:560px){.pub-wrap{padding:0 16px}.pub-kpis{grid-template-columns:1fr}.pub-pi{grid-template-columns:1fr;gap:8px}.pub-row,.pub-grp,.pub-axis{padding-left:16px;padding-right:16px}.pub-legend{display:none}}
 
 /* Alerting */
-.ch-tr{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 100px auto!important}
+.ch-tr{grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) 112px auto!important}
 .ch-tr .nm{display:flex;gap:12px;align-items:center;min-width:0}
 .ch-tr .nm>div{min-width:0}
 .ch-tr .nm small{display:block}

@@ -1003,4 +1003,8 @@ export const zh: Record<string, string> = {
   "Why was this a false alarm?": "为什么这是误报？",
   "Its failed checks count as healthy in uptime, and it is hidden from your status pages. It stays here for your team.": "它的失败检测在可用率中按正常计算，并且不会显示在状态页上，只留给你的团队查看。",
   "If the checks failed but your service was fine, such as a rate limit or a bad assertion, count them as healthy. Owners and admins only; you can undo it.": "如果检测失败但服务其实正常（例如被限流或断言写错），可以把这些检测按正常计算。仅所有者和管理员可操作，并且可以撤销。",
+  "Not enabled": "未启用",
+  "Turn on in this browser": "在此浏览器中开启",
+  "Turn off in this browser": "在此浏览器中关闭",
+  "Turn on browser notifications": "开启浏览器通知",
 };
