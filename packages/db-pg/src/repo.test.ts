@@ -1277,3 +1277,54 @@ describe.skipIf(!url)("marking an incident as a false alarm", () => {
     expect(await titles()).toContain(inc.id);
   });
 });
+
+describe.skipIf(!url)("default email channel", () => {
+  const made: { users: string[]; orgs: string[] } = { users: [], orgs: [] };
+  afterAll(async () => {
+    for (const id of made.orgs) await db.delete(schema.organization).where(eq(schema.organization.id, id));
+    for (const id of made.users) await db.delete(schema.user).where(eq(schema.user.id, id));
+  });
+  const person = async (verified: boolean) => {
+    const id = `u-${crypto.randomUUID()}`;
+    made.users.push(id);
+    await db.insert(schema.user).values({ id, name: "T", email: `${id}@example.test`, emailVerified: verified });
+    return { id, email: `${id}@example.test` };
+  };
+  const workspace = async (ownerId: string) => {
+    const id = `o-${crypto.randomUUID()}`;
+    made.orgs.push(id);
+    await repo.createPersonalWorkspace({ id, name: "W", slug: id, ownerId });
+    return id;
+  };
+  const channels = (orgId: string) => db.select().from(schema.alertChannel).where(eq(schema.alertChannel.organizationId, orgId));
+
+  it("gives a verified owner's new workspace a workspace-wide email channel to their address", async () => {
+    const u = await person(true);
+    const org = await workspace(u.id);
+    const list = await channels(org);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ type: "email", name: "Email", projectId: null, enabled: true, autoEnable: true, config: { to: u.email } });
+  });
+
+  it("waits for an unverified owner, then adds the channel once, and never twice", async () => {
+    const u = await person(false);
+    const org = await workspace(u.id);
+    expect(await channels(org)).toHaveLength(0);
+    await db.update(schema.user).set({ emailVerified: true }).where(eq(schema.user.id, u.id));
+    expect(await repo.addDefaultEmailChannels({ ownerId: u.id })).toBe(1);
+    expect(await repo.addDefaultEmailChannels({ ownerId: u.id })).toBe(0);
+    expect(await channels(org)).toHaveLength(1);
+  });
+
+  it("leaves a workspace that already has any channel alone, and ignores members who are not owners", async () => {
+    const owner = await person(true);
+    const org = await workspace(owner.id);
+    await db.delete(schema.alertChannel).where(eq(schema.alertChannel.organizationId, org));
+    await repo.createChannel(org, null, { type: "webhook", name: "Hook", config: { url: "https://example.com/h" }, enabled: true });
+    const guest = await person(true);
+    await db.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: org, userId: guest.id, role: "member", createdAt: new Date() });
+    expect(await repo.addDefaultEmailChannels({ orgId: org })).toBe(0);
+    expect(await repo.addDefaultEmailChannels({ ownerId: guest.id })).toBe(0);
+    expect((await channels(org)).map((c) => c.type)).toEqual(["webhook"]);
+  });
+});

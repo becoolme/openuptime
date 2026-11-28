@@ -816,6 +816,12 @@ export interface Repo {
   deletePushDeviceByToken(token: string): Promise<void>;
   /** Workspaces where the user is owner or admin and that have no push channel yet. */
   managedOrgsWithoutPushChannel(userId: string, type?: "push" | "browser"): Promise<string[]>;
+  /**
+   * Give workspaces that have no alert channel at all an email channel to the owner's account address, on for new
+   * monitors. Only owners whose address is verified, so nobody is mailed because someone else typed their address.
+   * Limit it to one owner or one workspace; with neither it covers every workspace. Returns how many were added.
+   */
+  addDefaultEmailChannels(o?: { ownerId?: string; orgId?: string }): Promise<number>;
   /** Channels to alert; with `withDisabled` the switched-off ones are listed too, so the skip can be recorded. */
   channelsToAlert(orgId: string, o: { channelIds: string[]; projectId?: string | null; withDisabled?: boolean }): Promise<AlertChannel[]>;
   /** Write rows that are already final (skipped, muted, test). Best effort. */

@@ -29,6 +29,23 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "default-email-channel", date: "2026-11-28", edition: "community",
+    title: { en: "Email alerts on by default", zh: "默认开启邮件告警" },
+    summary: {
+      en: "A workspace now starts with an Email channel that sends alerts to its owner's verified address, so a first monitor is never silent.",
+      zh: "工作区现在默认带有一个邮件渠道，把告警发到所有者已验证的邮箱，第一个监控项也不会无声无息。",
+    },
+    points: [
+      { en: "New workspaces get an Email channel for the owner's address, switched on for every new monitor; you can pause, edit or delete it like any other channel.", zh: "新建的工作区会得到一个发往所有者邮箱的邮件渠道，对每个新监控项默认开启，可以像其他渠道一样暂停、编辑或删除。" },
+      { en: "If the owner has not verified their email yet, the channel is added as soon as they do.", zh: "如果所有者尚未验证邮箱，验证完成后会立刻补上这个渠道。" },
+      { en: "Workspaces that had no channel at all were given the same Email channel; workspaces that already have a channel are left as they are.", zh: "没有任何渠道的现有工作区也补上了同样的邮件渠道；已有渠道的工作区保持不变。" },
+    ],
+    upgrade: {
+      en: "Self-hosted installs need nothing extra for new workspaces. To give existing workspaces the channel, add an Email channel in Alerting.",
+      zh: "自托管实例的新工作区无需额外操作。若要给现有工作区补上该渠道，请在“告警”页面添加一个邮件渠道。",
+    },
+  },
+  {
     id: "monitor-form-hints", date: "2026-11-27", edition: "community",
     title: { en: "A shorter monitor form", zh: "更简洁的监控项表单" },
     summary: {
