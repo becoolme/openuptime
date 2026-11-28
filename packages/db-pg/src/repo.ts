@@ -1314,8 +1314,8 @@ export function createRepo(db: DbExecutor): Repo {
 
     // ── alerting ───────────────────────────────────────────────────────────────
     listChannels: (orgId, projectId) =>
-      // the project's own channels plus the workspace-wide ones (no project)
-      db.select().from(schema.alertChannel).where(and(eq(schema.alertChannel.organizationId, orgId), or(eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)))),
+      // the project's own channels plus the workspace-wide ones (no project); several projects in the "All projects" view
+      db.select().from(schema.alertChannel).where(and(eq(schema.alertChannel.organizationId, orgId), or(Array.isArray(projectId) ? inArray(schema.alertChannel.projectId, projectId) : eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)))),
     async getChannel(orgId, id, scope) {
       const [ch] = await db
         .select()
@@ -1640,7 +1640,7 @@ export function createRepo(db: DbExecutor): Repo {
         .where(
           and(
             eq(schema.alertDelivery.organizationId, orgId),
-            or(eq(schema.alertDelivery.projectId, projectId), isNull(schema.alertDelivery.projectId)),
+            or(Array.isArray(projectId) ? inArray(schema.alertDelivery.projectId, projectId) : eq(schema.alertDelivery.projectId, projectId), isNull(schema.alertDelivery.projectId)),
             o.before ? lt(schema.alertDelivery.createdAt, o.before) : undefined,
           ),
         )

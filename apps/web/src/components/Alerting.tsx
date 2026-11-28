@@ -9,6 +9,8 @@ import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
 import { SkeletonLines } from "./Skeleton";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
+import { isAllProjects } from "../lib/scope";
+import { ProjectBadge, ScopeChip, useProjects } from "./AllProjects";
 
 const TYPES: { id: Channel["type"]; label: string; desc: string }[] = [
   { id: "discord", label: "Discord", desc: "Send alerts through a Discord channel webhook." },
@@ -66,6 +68,9 @@ export default function Alerting() {
   const [days, setDays] = useState(30);
   const [push, setPush] = useState(false);
   const [webKey, setWebKey] = useState("");
+  // "All projects": every channel and delivery of the workspace; the repeat and escalate rules belong to one project
+  const everything = isAllProjects();
+  const projects = useProjects();
   const [rules, setRules] = useState<ProjectAlerting | null>(null);
   const [projectId, setProjectId] = useState("");
   const [rulesErr, setRulesErr] = useState("");
@@ -79,7 +84,7 @@ export default function Alerting() {
   });
   const loadLog = () => api.alertLog(30).then(setLog).catch(() => setLog([]));
   const load = () => api.channels().then(setItems);
-  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); }, []);
+  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); if (!everything) api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
   const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setAdding(true); };
@@ -140,7 +145,7 @@ export default function Alerting() {
   const enabledN = items?.filter((c) => c.enabled).length ?? 0;
   return (
     <>
-      <PageHeader title={t("Alerting")} description={t("Where we tell you when something breaks, and when it’s back.")}
+      <PageHeader title={<>{t("Alerting")}{everything && <ScopeChip />}</>} description={t("Where we tell you when something breaks, and when it’s back.")}
         actions={<button className="btn primary" onClick={openAdd}>{t("+ Add channel")}</button>} />
       {err && !adding && <p className="err">{err}</p>}
       {note && <p className="ok-note">{note}</p>}
@@ -156,7 +161,7 @@ export default function Alerting() {
               <div className="tr th ch-tr"><span>{t("Channel")}</span><span>{t("Destination")}</span><span>{t("Status")}</span><span /></div>
               {items.map((c) => (
                 <div className="tr ch-tr" key={c.id}>
-                  <div className="nm"><span className="ri ch-ic">{ICONS[c.type] ?? c.type.slice(0, 2).toUpperCase()}</span><div><b style={{ fontWeight: 600 }}>{c.name}</b><small>{c.type}{c.projectId ? ` · ${t("this project only")}` : ""}{c.autoEnable ? ` · ${t("on for new monitors")}` : ""}</small></div></div>
+                  <div className="nm"><span className="ri ch-ic">{ICONS[c.type] ?? c.type.slice(0, 2).toUpperCase()}</span><div><b style={{ fontWeight: 600 }}>{c.name}</b><small>{everything && <ProjectBadge id={c.projectId} projects={projects} />}{c.type}{c.projectId && !everything ? ` · ${t("this project only")}` : ""}{c.autoEnable ? ` · ${t("on for new monitors")}` : ""}</small></div></div>
                   <span className="muted mono ch-dest" title={dest(c)}>{dest(c)}</span>
                   <span>
                     <button className="pill-btn" title={c.enabled ? t("Pause") : t("Resume")} onClick={async () => { try { await api.updateChannel(c.id, { enabled: !c.enabled }); await load(); } catch (e) { setErr((e as Error).message); } }}>
@@ -191,6 +196,7 @@ export default function Alerting() {
                 <div style={{ minWidth: 0, flex: 1 }}>
                   <b style={{ fontWeight: 500 }}>{d.channelName}</b>
                   <small>
+                    {everything && <ProjectBadge id={d.projectId} projects={projects} />}
                     {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
                     {d.monitorName && d.kind !== "test" ? ` · ${d.monitorName}` : ""} · {ago(d.createdAt)}
                   </small>

@@ -5,7 +5,7 @@ import { deliver } from "../alerts";
 import { apnsConfigured } from "../apns";
 import { webPushConfigured } from "../webpush";
 import type { AppEnv } from "../env";
-import { isManager, requireManager, uuidParams } from "../middleware";
+import { isManager, listedProjects, requireManager, uuidParams } from "../middleware";
 import { urlProblem } from "../netguard";
 import { maskConfig, restoreConfig, sameJson } from "../secrets";
 import { webhookConfig } from "../webhook-config";
@@ -72,7 +72,7 @@ const shown = async <T extends { config: unknown }>(c: Parameters<typeof isManag
   (await isManager(c)) ? rows : rows.map((r) => ({ ...r, config: maskConfig(r.config as Record<string, unknown>) }));
 
 export const channels = new Hono<AppEnv>()
-  .get("/", async (c) => c.json(await shown(c, await c.get("repo").listChannels(c.get("orgId"), c.get("projectId")))))
+  .get("/", async (c) => c.json(await shown(c, await c.get("repo").listChannels(c.get("orgId"), await listedProjects(c)))))
   .post("/", zValidator("json", body), async (c) => {
     const v = c.req.valid("json");
     if (v.type === "push" && !apnsConfigured()) return c.json({ error: "Push notifications are not set up on this server. Configure APNs first (see the self-hosting docs).", code: "push_not_configured" }, 400);
@@ -83,7 +83,10 @@ export const channels = new Hono<AppEnv>()
     if (refused) return c.json({ error: refused, code: "target_not_allowed" }, 400);
     if (v.type === "webhook" && !cfg.data.secret) cfg.data.secret = newWebhookSecret();
     // a key limited to some projects cannot create what other projects would share
-    const projectId = v.scope === "project" || c.get("projectScope") ? c.get("projectId") : null;
+    // a workspace-wide channel needs no project, so it can be added in the "All projects" view; a project's own needs one
+    const own = v.scope === "project" || !!c.get("projectScope");
+    if (own && c.get("allProjects")) return c.json({ error: "Choose a project" }, 400);
+    const projectId = own ? c.get("projectId") : null;
     const { scope: _scope, ...channel } = v;
     return c.json((await shown(c, [await c.get("repo").createChannel(c.get("orgId"), projectId, { ...channel, config: cfg.data })]))[0], 201);
   })
