@@ -38,6 +38,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "The Browser notifications row has a switch for the browser you are using in place of Remove, and it stays in the list as Not enabled while it is off.", zh: "“浏览器通知”渠道行用当前浏览器的开关代替了“移除”按钮；关闭时它依然留在列表中，显示为“未启用”。" },
       { en: "If the browser has not allowed notifications, a dialog explains how to allow them.", zh: "如果浏览器尚未授权通知，会弹出对话框说明如何开启。" },
+      { en: "Repeat and escalate now sits right under the channel list, and a long delivery log scrolls inside its own box.", zh: "“重复提醒与升级”移到了渠道列表正下方，发送记录过长时在自己的区域内滚动。" },
     ],
   },
   {
