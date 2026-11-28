@@ -2,15 +2,15 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
-import { requireManager } from "../middleware";
+import { listedProjects, requireManager } from "../middleware";
 
-/** Alert delivery history for the current project, newest first. */
+/** Alert delivery history for the current project (every project in the "All projects" view), newest first. */
 export const alertLog = new Hono<AppEnv>().get(
   "/",
   zValidator("query", z.object({ limit: z.coerce.number().int().min(1).max(200).default(50), before: z.string().datetime().optional() })),
   async (c) => {
     const { limit, before } = c.req.valid("query");
-    return c.json(await c.get("repo").listDeliveries(c.get("orgId"), c.get("projectId"), { limit, before: before ? new Date(before) : undefined }));
+    return c.json(await c.get("repo").listDeliveries(c.get("orgId"), await listedProjects(c), { limit, before: before ? new Date(before) : undefined }));
   },
 );
 

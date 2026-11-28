@@ -78,7 +78,7 @@ describe.skipIf(!url)("All projects view", () => {
       ["DELETE", `/monitors/${m.id}`, undefined],
       ["POST", `/monitors/${m.id}/check`, undefined],
       ["POST", "/incidents", { title: "nope" }],
-      ["POST", "/channels", { type: "email", name: "c", config: { to: "a@example.com" } }],
+      ["POST", "/channels", { type: "email", name: "c", scope: "project", config: { to: "a@example.com" } }],
       ["POST", "/maintenance", {}],
       ["POST", "/status-pages", {}],
     ] as const) {
@@ -96,6 +96,25 @@ describe.skipIf(!url)("All projects view", () => {
     expect((await viaCookie("PATCH", "/settings", { monthlyReport: true })).status).toBe(200);
     expect((await viaCookie("PATCH", "/me/locale", { locale: "en" })).status).toBe(200);
     expect((await viaCookie("POST", "/workspaces", { name: "Another" })).status).toBe(201);
+  });
+
+  it("lists and adds channels workspace-wide in the all view", async () => {
+    const { call, first, second } = await workspace("allc");
+    const mail = (name: string, extra: Record<string, unknown> = {}) => ({ type: "email", name, config: { to: "a@example.com" }, ...extra });
+    // a workspace-wide channel can be added without choosing a project
+    const shared = await call("POST", "/channels", mail("shared"), ALL);
+    expect(shared.status).toBe(201);
+    expect(shared.body.projectId).toBeNull();
+    const a = (await call("POST", "/channels", mail("only-first", { scope: "project" }), { "x-project-id": first })).body;
+    await call("POST", "/channels", mail("only-second", { scope: "project" }), { "x-project-id": second });
+    const names = async (headers: Record<string, string>) => (await call("GET", "/channels", undefined, headers)).body.map((c: any) => c.name).sort();
+    expect(await names({ "x-project-id": first })).toEqual(["only-first", "shared"]);
+    expect(await names(ALL)).toEqual(["only-first", "only-second", "shared"]);
+    expect((await call("GET", "/channels", undefined, ALL)).body.find((c: any) => c.name === "only-first").projectId).toBe(first);
+    // a project's own channel still needs a project, and existing channels can be changed from the all view
+    expect((await call("POST", "/channels", mail("x", { scope: "project" }), ALL)).body.error).toBe("Choose a project");
+    expect((await call("PATCH", `/channels/${a.id}`, { enabled: false }, ALL)).status).toBe(200);
+    expect((await call("GET", "/alert-log", undefined, ALL)).status).toBe(200);
   });
 
   it("never shows another workspace's rows", async () => {

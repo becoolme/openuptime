@@ -29,6 +29,19 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "alerting-all-projects", date: "2026-11-28", edition: "community",
+    title: { en: "Alerting in the All projects view", zh: "“全部项目”视图下的告警" },
+    summary: {
+      en: "The Alerting page now opens when you view all projects, instead of asking you to pick one first.",
+      zh: "查看“全部项目”时，告警页可以直接打开，不必先选择一个项目。",
+    },
+    points: [
+      { en: "It lists every channel and delivery of the workspace, with the project each belongs to.", zh: "页面列出整个工作区的所有渠道和发送记录，并标明所属项目。" },
+      { en: "You can add a workspace-wide channel from this view; a channel for one project still needs that project to be chosen.", zh: "可以在此视图添加工作区级渠道；仅用于某个项目的渠道仍需先选择该项目。" },
+      { en: "Repeat and escalate settings stay per project, so they appear once you choose one.", zh: "重复提醒和升级设置仍按项目配置，选择项目后才会显示。" },
+    ],
+  },
+  {
     id: "monitor-form-hints", date: "2026-11-27", edition: "community",
     title: { en: "A shorter monitor form", zh: "更简洁的监控项表单" },
     summary: {
