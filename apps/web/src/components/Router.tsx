@@ -46,7 +46,7 @@ function internal(a: HTMLAnchorElement, e: MouseEvent) {
 }
 
 /** Pages that work on one project: in the "All projects" view they ask for a choice instead of showing the oldest project. */
-const PER_PROJECT = new Set(["StatusPages", "Alerting", "Maintenance", "Servers", "ServerDetail"]);
+const PER_PROJECT = new Set(["StatusPages", "Maintenance", "Servers", "ServerDetail"]);
 
 function View({ name, params, title }: { name: string; params: string[]; title: string }) {
   if (PER_PROJECT.has(name) && isAllProjects()) return <ChooseProject title={title} />;

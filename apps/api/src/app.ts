@@ -194,8 +194,8 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   // authenticated
   const authed = new Hono<AppEnv>();
   authed.use("*", requireOrg);
-  // routes that act on the active project: in the "All projects" view only their reads work
-  for (const path of ["/monitors", "/incidents", "/channels", "/alert-log", "/maintenance", "/status-pages", "/servers"]) authed.use(`${path}/*`, rejectInAllProjects);
+  // routes that act on the active project: in the "All projects" view only their reads work (channels are workspace-wide and are guarded in their own route)
+  for (const path of ["/monitors", "/incidents", "/alert-log", "/maintenance", "/status-pages", "/servers"]) authed.use(`${path}/*`, rejectInAllProjects);
   authed.route("/projects", projects);
   authed.route("/monitors", monitors);
   authed.route("/incidents", incidents);

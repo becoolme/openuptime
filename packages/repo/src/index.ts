@@ -794,7 +794,7 @@ export interface Repo {
   incidentMuted(id: string): Promise<boolean>;
 
   // ── alerting ─────────────────────────────────────────────────────────────────
-  listChannels(orgId: string, projectId: string): Promise<AlertChannel[]>;
+  listChannels(orgId: string, projectId: string | string[]): Promise<AlertChannel[]>;
   getChannel(orgId: string, id: string, scope: Scope): Promise<AlertChannel | null>;
   /** `projectId` null = a workspace-wide channel, shared by every project. */
   createChannel(orgId: string, projectId: string | null, c: NewChannel): Promise<AlertChannel>;
@@ -863,7 +863,7 @@ export interface Repo {
   getProjectAlerting(orgId: string, projectId: string): Promise<ProjectAlerting | null>;
   saveProjectAlerting(orgId: string, projectId: string, v: ProjectAlerting): Promise<ProjectAlerting | null>;
   /** Deliveries of the project (and workspace-wide ones), newest first. */
-  listDeliveries(orgId: string, projectId: string, o: { limit: number; before?: Date }): Promise<AlertDelivery[]>;
+  listDeliveries(orgId: string, projectId: string | string[], o: { limit: number; before?: Date }): Promise<AlertDelivery[]>;
   /**
    * Confirmed subscribers of the pages showing this monitor. For an incident without a monitor (`monitorId` null) they are
    * those of the pages of `projectId` (a page without a project counts as the workspace's oldest project's).

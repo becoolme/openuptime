@@ -211,7 +211,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export type AlertDelivery = {
   id: string; channelId: string | null; channelName: string; channelType: string;
   kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated" | "test" | string;
-  monitorName: string | null; ok: boolean; error: string | null; createdAt: string;
+  monitorName: string | null; ok: boolean; error: string | null; createdAt: string; projectId?: string | null;
   /** null on rows written before delivery states existed */
   status?: "pending" | "sending" | "sent" | "failed" | "skipped" | null;
   /** why a delivery was skipped or failed, in words */
