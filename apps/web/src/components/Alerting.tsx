@@ -204,32 +204,6 @@ export default function Alerting() {
               })}
             </div>
           )}
-        <div className="card cc">
-          <div className="cc-h">
-            <h3>{t("Delivery log")}</h3>
-            <span className="faint" style={{ fontSize: 13 }}>{t("Kept for")} {days} {t("days")} · <a href="/app/settings">{t("Change")}</a></span>
-          </div>
-          {log === null && <SkeletonLines widths={["82%", "64%", "74%"]} />}
-          {log?.length === 0 && <p className="muted">{t("No alerts sent yet.")}</p>}
-          {log?.map((d) => {
-            const state = deliveryState(d);
-            const reason = deliveryReason(d);
-            return (
-              <div className="route" key={d.id} style={{ alignItems: "flex-start" }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
-                  <b style={{ fontWeight: 500 }}>{d.channelName}</b>
-                  <small>
-                    {everything && <ProjectBadge id={d.projectId} projects={projects} />}
-                    {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
-                    {d.monitorName && d.kind !== "test" ? ` · ${d.monitorName}` : ""} · {ago(d.createdAt)}
-                  </small>
-                  {reason && d.kind !== "incident.muted" && <small className="mono" style={{ color: state === "failed" ? "var(--down)" : "var(--muted)", wordBreak: "break-word" }}>{reason.startsWith("skipped: email allowance") ? t("Skipped: email allowance used up for this period") : reason}</small>}
-                </div>
-                <span className={`pill ${stateClass(state)}`}>{t(state === "sent" ? "Sent" : state === "failed" ? "Failed" : state === "skipped" ? "Skipped" : state === "muted" ? "Muted" : state === "pending" ? "Pending" : "Sending")}</span>
-              </div>
-            );
-          })}
-        </div>
         {rules && items && (
           <div className="card cc">
             <div className="cc-h"><h3>{t("Repeat and escalate")}</h3><span className="faint" style={{ fontSize: 13 }}>{t("Until the incident is acknowledged or resolved")}</span></div>
@@ -267,6 +241,34 @@ export default function Alerting() {
             <div className="formact"><button type="button" className="btn primary sm" disabled={savingRules} onClick={saveRules}>{savingRules ? t("Saving…") : t("Save changes")}</button></div>
           </div>
           )}
+        <div className="card cc">
+          <div className="cc-h">
+            <h3>{t("Delivery log")}</h3>
+            <span className="faint" style={{ fontSize: 13 }}>{t("Kept for")} {days} {t("days")} · <a href="/app/settings">{t("Change")}</a></span>
+          </div>
+          {log === null && <SkeletonLines widths={["82%", "64%", "74%"]} />}
+          {log?.length === 0 && <p className="muted">{t("No alerts sent yet.")}</p>}
+          {!!log?.length && <div className="dlog">
+          {log.map((d) => {
+            const state = deliveryState(d);
+            const reason = deliveryReason(d);
+            return (
+              <div className="route" key={d.id} style={{ alignItems: "flex-start" }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <b style={{ fontWeight: 500 }}>{d.channelName}</b>
+                  <small>
+                    {everything && <ProjectBadge id={d.projectId} projects={projects} />}
+                    {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
+                    {d.monitorName && d.kind !== "test" ? ` · ${d.monitorName}` : ""} · {ago(d.createdAt)}
+                  </small>
+                  {reason && d.kind !== "incident.muted" && <small className="mono" style={{ color: state === "failed" ? "var(--down)" : "var(--muted)", wordBreak: "break-word" }}>{reason.startsWith("skipped: email allowance") ? t("Skipped: email allowance used up for this period") : reason}</small>}
+                </div>
+                <span className={`pill ${stateClass(state)}`}>{t(state === "sent" ? "Sent" : state === "failed" ? "Failed" : state === "skipped" ? "Skipped" : state === "muted" ? "Muted" : state === "pending" ? "Pending" : "Sending")}</span>
+              </div>
+            );
+          })}
+          </div>}
+        </div>
         </div>
         <div className="col">
           <div className="card cc">
