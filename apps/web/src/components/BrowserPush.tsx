@@ -4,7 +4,7 @@ import { api, type Channel } from "../lib/api";
 import { t } from "../lib/i18n";
 import { pushSettingsHelp } from "../lib/push-settings";
 
-type Phase = "checking" | "unsupported" | "blocked" | "off" | "on";
+export type Phase = "checking" | "unsupported" | "blocked" | "off" | "on";
 
 const supported = () => typeof window !== "undefined" && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
 
@@ -34,11 +34,11 @@ async function localSubscription() {
 }
 
 /**
- * The built-in way to get alerts as browser notifications: one switch for the browser you are using. It shows only when
- * the server has browser push set up. Turning it on registers this browser and, for a workspace owner or admin, adds the
- * workspace's browser channel when it has none (the server does that), so alerts start without a visit to "Add channel".
+ * The state of browser notifications in the browser you are using, and the switch for it. Turning it on registers this
+ * browser and, for a workspace owner or admin, adds the workspace's browser channel when it has none (the server does
+ * that), so alerts start without a visit to "Add channel". Without a server push key there is nothing to turn on.
  */
-export default function BrowserPush({ webKey, channels, onChanged, onTest }: { webKey: string; channels: Channel[] | null; onChanged: () => void; onTest: (c: Channel) => void }) {
+export function useBrowserPush(webKey: string, channels: Channel[] | null, onChanged: () => void) {
   const [phase, setPhase] = useState<Phase>("checking");
   const [err, setErr] = useState("");
   const [busy, run] = useBusy();
@@ -52,7 +52,7 @@ export default function BrowserPush({ webKey, channels, onChanged, onTest }: { w
     const known = await api.pushDevices().then((d) => d.some((x) => x.token === sub.endpoint)).catch(() => false);
     setPhase(known ? "on" : "off");
   };
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => { if (webKey) refresh(); }, [webKey]);
 
   // A person fixes a blocked site in another tab or window: notice as soon as they come back, or the moment the browser says the permission changed
   useEffect(() => {
@@ -68,10 +68,6 @@ export default function BrowserPush({ webKey, channels, onChanged, onTest }: { w
       if (status) status.onchange = null;
     };
   }, [phase]);
-  const [copied, setCopied] = useState(false);
-  const copyAddress = async (address: string) => {
-    try { await navigator.clipboard.writeText(address); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* the address stays visible to copy by hand */ }
-  };
 
   // A browser turned on while browsers still shared the phone channel has no channel of its own yet: ask once for it
   const healed = useRef(false);
@@ -86,22 +82,29 @@ export default function BrowserPush({ webKey, channels, onChanged, onTest }: { w
     })().catch(() => {});
   }, [phase, channels]);
 
-  const turnOn = () => run(async () => {
-    setErr("");
-    try {
-      const permission = await Notification.requestPermission();
-      if (permission !== "granted") { setPhase(permission === "denied" ? "blocked" : "off"); return; }
-      const reg = await registration();
-      if (!reg) { setPhase("unsupported"); return; }
-      let sub = await reg.pushManager.getSubscription();
-      // a subscription made for another server key can never receive from this one
-      if (sub && !sameKey(sub, webKey)) { await sub.unsubscribe(); sub = null; }
-      sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(webKey) });
-      await register(sub);
-      setPhase("on");
-      onChanged();
-    } catch (e) { setErr((e as Error).message || t("Could not turn on browser notifications.")); }
-  });
+  /** Resolves to the phase afterwards: "blocked" or "unsupported" mean the person needs the help dialog. */
+  const turnOn = async (): Promise<Phase> => {
+    if (phase === "blocked" || phase === "unsupported") return phase;
+    let next: Phase = phase;
+    await run(async () => {
+      setErr("");
+      try {
+        const permission = await Notification.requestPermission();
+        if (permission !== "granted") { next = permission === "denied" ? "blocked" : "off"; setPhase(next); return; }
+        const reg = await registration();
+        if (!reg) { next = "unsupported"; setPhase(next); return; }
+        let sub = await reg.pushManager.getSubscription();
+        // a subscription made for another server key can never receive from this one
+        if (sub && !sameKey(sub, webKey)) { await sub.unsubscribe(); sub = null; }
+        sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(webKey) });
+        await register(sub);
+        next = "on";
+        setPhase(next);
+        onChanged();
+      } catch (e) { setErr((e as Error).message || t("Could not turn on browser notifications.")); }
+    });
+    return next;
+  };
 
   const turnOff = () => run(async () => {
     setErr("");
@@ -115,30 +118,21 @@ export default function BrowserPush({ webKey, channels, onChanged, onTest }: { w
     } catch (e) { setErr((e as Error).message); }
   });
 
-  if (phase === "checking") return null;
-  const browserChannel = channels?.find((c) => c.type === "browser" && c.enabled);
+  return { phase, err, busy, turnOn, turnOff };
+}
+
+/** What to do when this browser cannot get notifications yet: allow them in the browser's settings, or use another browser. */
+export function BrowserHelp({ phase }: { phase: Phase }) {
+  const [copied, setCopied] = useState(false);
+  const copyAddress = async (address: string) => {
+    try { await navigator.clipboard.writeText(address); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { /* the address stays visible to copy by hand */ }
+  };
+  if (phase === "unsupported") return <p className="muted" style={{ margin: 0 }}>{t("This browser can't receive push notifications here. Open OpenUptime in a current Chrome, Edge, Firefox or Safari over HTTPS.")}</p>;
   return (
-    <div className="card cc">
-      <div className="cc-h">
-        <h3>{t("Browser notifications")}</h3>
-        {phase === "on" && <span className="pill up">{t("On")}</span>}
-      </div>
-      <p className="muted" style={{ margin: "0 0 12px" }}>
-        {phase === "unsupported" ? t("This browser can't receive push notifications here. Open OpenUptime in a current Chrome, Edge, Firefox or Safari over HTTPS.")
-          : phase === "blocked" ? t("Notifications are blocked for this site. Allow them in your browser's site settings, then come back.")
-          : phase === "on" ? t("Down and recovery alerts appear as notifications on this device, even when OpenUptime is closed.")
-          : t("Get down and recovery alerts as notifications on this device, even when OpenUptime is closed.")}
-      </p>
-      {err && <p className="err">{err}</p>}
-      {phase === "blocked" && <BlockedHelp copied={copied} onCopy={copyAddress} />}
-      {(phase === "off" || phase === "on") && (
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          {phase === "off" && <button className="btn primary" disabled={busy} onClick={turnOn}>{busy ? t("Turning on…") : t("Turn on")}</button>}
-          {phase === "on" && browserChannel && <button className="btn" onClick={() => onTest(browserChannel)}>{t("Send a test")}</button>}
-          {phase === "on" && <button className="btn" disabled={busy} onClick={turnOff}>{busy ? t("Turning off…") : t("Turn off")}</button>}
-        </div>
-      )}
-    </div>
+    <>
+      <p className="muted" style={{ margin: "0 0 12px" }}>{t("Notifications are blocked for this site. Allow them in your browser's site settings, then come back.")}</p>
+      <BlockedHelp copied={copied} onCopy={copyAddress} />
+    </>
   );
 }
 

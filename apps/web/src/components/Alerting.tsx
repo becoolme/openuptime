@@ -1,7 +1,7 @@
 import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
-import BrowserPush from "./BrowserPush";
+import { BrowserHelp, useBrowserPush } from "./BrowserPush";
 import { api, ago, type AlertDelivery, type Channel, type ProjectAlerting } from "../lib/api";
 import { deliveryReason, deliveryState, stateClass } from "../lib/delivery";
 import Modal from "@openuptime/ui/modal";
@@ -47,6 +47,9 @@ const ICONS: Record<Channel["type"], React.ReactNode> = {
   webhook: svg(<><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" /><path d="M14 10a4 4 0 0 0-5.7 0l-3 3A4 4 0 0 0 11 18.7l1-1" /></>),
 };
 const REPEATS = [5, 10, 15, 30, 60];
+const VIRTUAL = "browser-here";
+/** The channels a workspace gets by default carry English names; show them in the reader's language. */
+const shownName = (c: Channel) => c.name === "Browser notifications" || c.name === "Mobile app" || c.name === "Email" ? t(c.name) : c.name;
 /** The alerts a webhook can take; none chosen means all of them. */
 const HOOK_EVENTS = [{ id: "incident.opened", label: "Down" }, { id: "incident.resolved", label: "Recovered" }, { id: "incident.escalated", label: "Escalated" }];
 const dest = (c: Channel) => c.type === "push" ? t("App on members' phones") : c.type === "browser" ? t("Members' browsers") : c.type === "bark" ? (c.config.url ?? "api.day.app").replace(/^https?:\/\//, "") : c.type === "ntfy" ? `${(c.config.url ?? "").replace(/^https?:\/\//, "").split("/")[0]}/${c.config.topic ?? ""}` : c.config.url?.replace(/^https?:\/\//, "") ?? c.config.to ?? (c.config.chatId ? `chat ${c.config.chatId}` : c.config.routingKey ? "routing key ••••" : "");
@@ -82,8 +85,11 @@ export default function Alerting() {
     if (rules.escalation.some((x) => !x.channelIds.length)) { setRulesErr(t("Pick at least one channel for each level.")); return; }
     try { setRules(await api.saveProjectAlerting(projectId, rules)); setRulesNote(t("Saved")); } catch (e) { setRulesErr((e as Error).message); }
   });
+  const [browserHelp, setBrowserHelp] = useState(false);
   const loadLog = () => api.alertLog(30).then(setLog).catch(() => setLog([]));
   const load = () => api.channels().then(setItems);
+  const bp = useBrowserPush(webKey, items, load);
+  const turnOnHere = async () => { const next = await bp.turnOn(); if (next === "blocked" || next === "unsupported") setBrowserHelp(true); };
   useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); if (!everything) api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
@@ -142,6 +148,9 @@ export default function Alerting() {
     setTesting("");
     loadLog();
   };
+  // browser notifications always have a row once the server can send them, so turning them on is where the alerts are listed
+  const showBrowserRow = !!webKey && items !== null && !items.some((c) => c.type === "browser") && (bp.phase === "off" || bp.phase === "blocked");
+  const rows: Channel[] = items ? (showBrowserRow ? [...items, { id: VIRTUAL, type: "browser", name: "Browser notifications", enabled: true, autoEnable: false, projectId: null, config: {} } as unknown as Channel] : items) : [];
   const enabledN = items?.filter((c) => c.enabled).length ?? 0;
   return (
     <>
@@ -151,34 +160,48 @@ export default function Alerting() {
       {note && <p className="ok-note">{note}</p>}
       <div className="cols">
         <div className="col">
-          {webKey && <BrowserPush webKey={webKey} channels={items} onChanged={load} onTest={test} />}
+          {bp.err && <p className="err">{bp.err}</p>}
           {items === null && <div className="card tbl"><SkeletonRows cols={4} rows={3} /></div>}
-          {items?.length === 0 ? (
+          {items?.length === 0 && !showBrowserRow ? (
             <EmptyState title={t("No channels yet")} description={t("Add one so you hear about problems first.")}
               action={<button className="btn primary" onClick={openAdd}>{t("+ Add channel")}</button>} />
           ) : items && (
             <div className="card tbl">
               <div className="tr th ch-tr"><span>{t("Channel")}</span><span>{t("Destination")}</span><span>{t("Status")}</span><span /></div>
-              {items.map((c) => (
+              {rows.map((c) => {
+                const virtual = c.id === VIRTUAL;
+                const isBrowser = c.type === "browser";
+                const device = isBrowser && !!webKey && bp.phase !== "checking" && bp.phase !== "unsupported";
+                const deviceOn = device && bp.phase === "on";
+                const off = device && !deviceOn;
+                const statusTitle = off ? t("Turn on in this browser") : deviceOn && c.enabled ? t("Turn off in this browser") : c.enabled ? t("Pause") : t("Resume");
+                const statusClick = async () => {
+                  if (off) return turnOnHere();
+                  if (deviceOn && c.enabled) return bp.turnOff();
+                  try { await api.updateChannel(c.id, { enabled: !c.enabled }); await load(); } catch (e) { setErr((e as Error).message); }
+                };
+                return (
                 <div className="tr ch-tr" key={c.id}>
-                  <div className="nm"><span className="ri ch-ic">{ICONS[c.type] ?? c.type.slice(0, 2).toUpperCase()}</span><div><b style={{ fontWeight: 600 }}>{c.name}</b><small>{everything && <ProjectBadge id={c.projectId} projects={projects} />}{c.type}{c.projectId && !everything ? ` · ${t("this project only")}` : ""}{c.autoEnable ? ` · ${t("on for new monitors")}` : ""}</small></div></div>
+                  <div className="nm"><span className="ri ch-ic">{ICONS[c.type] ?? c.type.slice(0, 2).toUpperCase()}</span><div><b style={{ fontWeight: 600 }}>{shownName(c)}</b><small>{everything && !virtual && <ProjectBadge id={c.projectId} projects={projects} />}{c.type}{c.projectId && !everything ? ` · ${t("this project only")}` : ""}{c.autoEnable ? ` · ${t("on for new monitors")}` : ""}</small></div></div>
                   <span className="muted mono ch-dest" title={dest(c)}>{dest(c)}</span>
                   <span>
-                    <button className="pill-btn" title={c.enabled ? t("Pause") : t("Resume")} onClick={async () => { try { await api.updateChannel(c.id, { enabled: !c.enabled }); await load(); } catch (e) { setErr((e as Error).message); } }}>
-                      <span className={`pill ${c.enabled ? "up" : "pending"}`}>{c.enabled ? t("Active") : t("Paused")}</span>
+                    <button className="pill-btn" title={statusTitle} onClick={statusClick}>
+                      <span className={`pill ${off ? "pending" : c.enabled ? "up" : "pending"}`}>{off ? t("Not enabled") : c.enabled ? t("Active") : t("Paused")}</span>
                     </button>
                   </span>
                   <span className="ch-a">
-                    <button className="btn sm" disabled={testing === c.id} onClick={() => test(c)}>{testing === c.id ? t("Sending…") : t("Test")}</button>
-                    <button className="btn sm" onClick={() => openEdit(c)}>{t("Edit")}</button>
-                    <button className="btn sm" disabled={removing === c.id} onClick={async () => {
+                    {device && <button className={`btn sm ${off ? "primary" : ""}`} disabled={bp.busy} onClick={deviceOn ? bp.turnOff : turnOnHere}>{deviceOn ? (bp.busy ? t("Turning off…") : t("Turn off")) : (bp.busy ? t("Turning on…") : t("Turn on"))}</button>}
+                    {!virtual && <button className="btn sm" disabled={testing === c.id} onClick={() => test(c)}>{testing === c.id ? t("Sending…") : t("Test")}</button>}
+                    {!virtual && <button className="btn sm" onClick={() => openEdit(c)}>{t("Edit")}</button>}
+                    {!virtual && <button className="btn sm" disabled={removing === c.id} onClick={async () => {
                       if (!confirm(t("Remove this channel?"))) return;
                       setRemoving(c.id);
                       try { await api.deleteChannel(c.id); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
-                    }}>{removing === c.id ? t("Removing…") : t("Remove")}</button>
+                    }}>{removing === c.id ? t("Removing…") : t("Remove")}</button>}
                   </span>
                 </div>
-              ))}
+                );
+              })}
             </div>
           )}
         <div className="card cc">
@@ -254,6 +277,13 @@ export default function Alerting() {
           </div>
         </div>
       </div>
+
+      {browserHelp && (
+        <Modal onClose={() => setBrowserHelp(false)} title={t("Turn on browser notifications")}>
+          <BrowserHelp phase={bp.phase} />
+          <div className="formact"><button type="button" className="btn" onClick={() => setBrowserHelp(false)}>{t("Close")}</button></div>
+        </Modal>
+      )}
 
       {adding && (
         <Modal as="form" onClose={() => setAdding(false)} onSubmit={add} title={editId ? t("Edit channel") : t("Add a channel")}>

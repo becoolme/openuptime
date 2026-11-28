@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "browser-notifications-in-list", date: "2026-11-28", edition: "community",
+    title: { en: "Browser notifications live in the channel list", zh: "浏览器通知统一放在渠道列表" },
+    summary: {
+      en: "The Alerting page no longer has a separate browser card; the Browser notifications channel is the one place to turn them on or off.",
+      zh: "告警页不再有单独的浏览器通知卡片，浏览器通知只在渠道列表里开启或关闭。",
+    },
+    points: [
+      { en: "The Browser notifications row has a switch for the browser you are using, and it stays in the list as Not enabled while it is off.", zh: "“浏览器通知”渠道行带有当前浏览器的开关；关闭时它依然留在列表中，显示为“未启用”。" },
+      { en: "If the browser has not allowed notifications, a dialog explains how to allow them.", zh: "如果浏览器尚未授权通知，会弹出对话框说明如何开启。" },
+    ],
+  },
+  {
     id: "default-email-channel", date: "2026-11-28", edition: "community",
     title: { en: "Email alerts on by default", zh: "默认开启邮件告警" },
     summary: {
