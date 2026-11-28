@@ -40,6 +40,8 @@ export const project = pgTable(
     reminderEmail: boolean("reminder_email").notNull().default(false),
     /** Ordered escalation steps: [{ channelIds, escalateAfterMin }], minutes counted from the start of the incident. */
     escalation: jsonb("escalation").$type<{ channelIds: string[]; escalateAfterMin: number }[]>().notNull().default([]),
+    /** true = the three settings above apply; false = the project follows the workspace default in workspace_setting. */
+    alertingCustom: boolean("alerting_custom").notNull().default(false),
     /** Last incident number handed out in this project; bumped atomically when an incident is created. */
     incidentSeq: integer("incident_seq").notNull().default(0),
   },
@@ -363,6 +365,11 @@ export const workspaceSetting = pgTable("workspace_setting", {
   monthlyReport: boolean("monthly_report").notNull().default(false),
   /** the month (YYYY-MM) a report was last claimed for, so each month is sent once */
   lastReportMonth: text("last_report_month"),
+  /** Default repeat and escalation for projects that have no settings of their own (project.alerting_custom = false). */
+  reminderIntervalMin: integer("reminder_interval_min"),
+  reminderEmail: boolean("reminder_email").notNull().default(false),
+  /** Only workspace-wide channels: the default applies to every project. */
+  escalation: jsonb("escalation").$type<{ channelIds: string[]; escalateAfterMin: number }[]>().notNull().default([]),
 });
 
 /** While a window is active, monitors it covers keep being checked but open no incidents and send no alerts. */

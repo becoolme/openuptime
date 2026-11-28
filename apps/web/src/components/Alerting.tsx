@@ -71,10 +71,12 @@ export default function Alerting() {
   const [days, setDays] = useState(30);
   const [push, setPush] = useState(false);
   const [webKey, setWebKey] = useState("");
-  // "All projects": every channel and delivery of the workspace; the repeat and escalate rules belong to one project
+  // "All projects": every channel and delivery of the workspace, and the repeat and escalate rules every project without its own follows
   const everything = isAllProjects();
   const projects = useProjects();
   const [rules, setRules] = useState<ProjectAlerting | null>(null);
+  // the workspace default, shown in a project that follows it and restored when the project switches back to it
+  const [defaults, setDefaults] = useState<ProjectAlerting | null>(null);
   const [projectId, setProjectId] = useState("");
   const [rulesErr, setRulesErr] = useState("");
   const [rulesNote, setRulesNote] = useState("");
@@ -82,15 +84,19 @@ export default function Alerting() {
   const saveRules = () => saveRulesBusy(async () => {
     setRulesErr(""); setRulesNote("");
     if (!rules) return;
-    if (rules.escalation.some((x) => !x.channelIds.length)) { setRulesErr(t("Pick at least one channel for each level.")); return; }
-    try { setRules(await api.saveProjectAlerting(projectId, rules)); setRulesNote(t("Saved")); } catch (e) { setRulesErr((e as Error).message); }
+    if (rules.custom !== false && rules.escalation.some((x) => !x.channelIds.length)) { setRulesErr(t("Pick at least one channel for each level.")); return; }
+    try {
+      if (everything) setRules(await api.saveDefaultAlerting(rules));
+      else { const r = await api.saveProjectAlerting(projectId, rules); setRules(r); if (!r.custom) setDefaults(r); }
+      setRulesNote(t("Saved"));
+    } catch (e) { setRulesErr((e as Error).message); }
   });
   const [browserHelp, setBrowserHelp] = useState(false);
   const loadLog = () => api.alertLog(30).then(setLog).catch(() => setLog([]));
   const load = () => api.channels().then(setItems);
   const bp = useBrowserPush(webKey, items, load);
   const turnOnHere = async () => { const next = await bp.turnOn(); if (next === "blocked" || next === "unsupported") setBrowserHelp(true); };
-  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); if (!everything) api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); }, []);
+  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
   const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setAdding(true); };
@@ -152,6 +158,8 @@ export default function Alerting() {
   const showBrowserRow = !!webKey && items !== null && !items.some((c) => c.type === "browser") && (bp.phase === "off" || bp.phase === "blocked");
   const rows: Channel[] = items ? (showBrowserRow ? [...items, { id: VIRTUAL, type: "browser", name: "Browser notifications", enabled: true, autoEnable: false, projectId: null, config: {} } as unknown as Channel] : items) : [];
   const enabledN = items?.filter((c) => c.enabled).length ?? 0;
+  // channels an escalation level may name: the workspace default reaches every project, so only workspace-wide ones
+  const targets = (items ?? []).filter((c) => !everything || c.projectId === null);
   return (
     <>
       <PageHeader title={<>{t("Alerting")}{everything && <ScopeChip />}</>} description={t("Where we tell you when something breaks, and when it’s back.")}
@@ -206,7 +214,15 @@ export default function Alerting() {
           )}
         {rules && items && (
           <div className="card cc">
-            <div className="cc-h"><h3>{t("Repeat and escalate")}</h3><span className="faint" style={{ fontSize: 13 }}>{t("Until the incident is acknowledged or resolved")}</span></div>
+            <div className="cc-h"><h3>{everything ? t("Default repeat and escalate") : t("Repeat and escalate")}</h3><span className="faint" style={{ fontSize: 13 }}>{t("Until the incident is acknowledged or resolved")}</span></div>
+            {everything && <p className="muted" style={{ margin: "0 0 10px" }}>{t("Every project without its own settings uses these.")}</p>}
+            {!everything && (
+              <button type="button" className="route tog" style={{ marginBottom: 10 }} onClick={() => setRules(rules.custom ? { ...(defaults ?? rules), custom: false } : { ...rules, custom: true })}>
+                <div><b style={{ fontWeight: 500 }}>{t("Use the workspace default")}</b><small>{t("Turn off to give this project its own settings.")}</small></div>
+                <span className={`tg ${rules.custom ? "" : "on"}`} />
+              </button>
+            )}
+            <fieldset disabled={!everything && !rules.custom} style={{ border: 0, padding: 0, margin: 0, opacity: !everything && !rules.custom ? 0.6 : 1 }}>
             <label className="fld">{t("Repeat the alert")}
               <select className="in" value={rules.reminderIntervalMin ?? ""} onChange={(e) => setRules({ ...rules, reminderIntervalMin: e.target.value ? Number(e.target.value) : null })}>
                 <option value="">{t("Off")}</option>
@@ -226,16 +242,17 @@ export default function Alerting() {
                 <input className="in" type="number" min={1} max={1440} style={{ width: 90 }} value={st.escalateAfterMin} onChange={(e) => setRules({ ...rules, escalation: rules.escalation.map((x, j) => j === i ? { ...x, escalateAfterMin: Number(e.target.value) } : x) })} />
                 <span>{t("min, notify")}</span>
                 <span style={{ display: "flex", gap: 6, flexWrap: "wrap", flex: 1 }}>
-                  {items.map((c) => (
+                  {targets.map((c) => (
                     <button type="button" key={c.id} className={`btn sm ${st.channelIds.includes(c.id) ? "primary" : ""}`} onClick={() => setRules({ ...rules, escalation: rules.escalation.map((x, j) => j === i ? { ...x, channelIds: x.channelIds.includes(c.id) ? x.channelIds.filter((id) => id !== c.id) : [...x.channelIds, c.id] } : x) })}>{c.name}</button>
                   ))}
                 </span>
                 <button type="button" className="btn sm" onClick={() => setRules({ ...rules, escalation: rules.escalation.filter((_, j) => j !== i) })}>{t("Remove")}</button>
               </div>
             ))}
-            {rules.escalation.length < 3 && items.length > 0 && (
-              <button type="button" className="btn sm" onClick={() => setRules({ ...rules, escalation: [...rules.escalation, { escalateAfterMin: (rules.escalation.at(-1)?.escalateAfterMin ?? 0) + 15, channelIds: [items[0].id] }] })}>{t("+ Add level")}</button>
+            {rules.escalation.length < 3 && targets.length > 0 && (
+              <button type="button" className="btn sm" onClick={() => setRules({ ...rules, escalation: [...rules.escalation, { escalateAfterMin: (rules.escalation.at(-1)?.escalateAfterMin ?? 0) + 15, channelIds: [targets[0].id] }] })}>{t("+ Add level")}</button>
             )}
+            </fieldset>
             {rulesErr && <p className="err">{rulesErr}</p>}
             {rulesNote && <p className="ok-note">{rulesNote}</p>}
             <div className="formact"><button type="button" className="btn primary sm" disabled={savingRules} onClick={saveRules}>{savingRules ? t("Saving…") : t("Save changes")}</button></div>

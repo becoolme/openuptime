@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "default-repeat-escalation", date: "2026-11-28", edition: "community",
+    title: { en: "Default repeat and escalation rules", zh: "默认重复提醒与升级规则" },
+    summary: { en: "Set repeat and escalation once for the workspace, and give a project its own rules only where it needs them.", zh: "在工作区统一设置一次重复提醒与升级，只有需要的项目才单独设置。" },
+    points: [
+      { en: "In the All projects view, Alerting now shows the default repeat and escalation rules, which every project without its own settings follows.", zh: "在“所有项目”视图下，告警页面会显示默认的重复提醒与升级规则，没有单独设置的项目都按它执行。" },
+      { en: "In a project, switch off \"Use the workspace default\" to give it its own rules; switch it back on to follow the default again.", zh: "在项目中关闭“使用工作区默认设置”即可单独设置；重新打开就会恢复使用默认规则。" },
+      { en: "The default can only escalate to workspace-wide channels, since it applies to every project.", zh: "默认规则会作用于所有项目，因此只能升级到工作区级的渠道。" },
+      { en: "Projects that already had repeats or escalation keep them as their own settings.", zh: "已经设置过重复提醒或升级的项目会保留原有设置，作为项目自己的规则。" },
+    ],
+    upgrade: { en: "Run the database migration.", zh: "需要运行数据库迁移。" },
+  },
+  {
     id: "browser-notifications-in-list", date: "2026-11-28", edition: "community",
     title: { en: "Browser notifications live in the channel list", zh: "浏览器通知统一放在渠道列表" },
     summary: {

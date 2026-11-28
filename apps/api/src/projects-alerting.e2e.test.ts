@@ -36,5 +36,16 @@ describe.skipIf(!url)("project alerting: escalation channels", () => {
     const bad = await put(first, theirs.id);
     expect(bad.status).toBe(400);
     expect(bad.body.error).toMatch(/another project/);
+
+    // the workspace default reaches every project, so it takes workspace-wide channels only
+    const def = (channelId: string) => call("PUT", "/settings/alerting", { reminderIntervalMin: 30, reminderEmail: false, escalation: [{ channelIds: [channelId], escalateAfterMin: 10 }] });
+    expect((await def(mine.id)).status).toBe(400);
+    expect((await def(wide.id)).status).toBe(200);
+    expect((await call("GET", "/settings/alerting")).body.reminderIntervalMin).toBe(30);
+    // the second project has no rules of its own and follows the default; the first keeps its own until it opts back in
+    expect((await call("GET", `/projects/${second}/alerting`)).body).toMatchObject({ custom: false, reminderIntervalMin: 30 });
+    expect((await call("GET", `/projects/${first}/alerting`)).body).toMatchObject({ custom: true, reminderIntervalMin: null });
+    const back = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: null, reminderEmail: false, escalation: [], custom: false });
+    expect(back.body).toMatchObject({ custom: false, reminderIntervalMin: 30 });
   });
 });
