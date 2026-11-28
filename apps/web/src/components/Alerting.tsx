@@ -190,10 +190,10 @@ export default function Alerting() {
                     </button>
                   </span>
                   <span className="ch-a">
-                    {device && <button className={`btn sm ${off ? "primary" : ""}`} disabled={bp.busy} onClick={deviceOn ? bp.turnOff : turnOnHere}>{deviceOn ? (bp.busy ? t("Turning off…") : t("Turn off")) : (bp.busy ? t("Turning on…") : t("Turn on"))}</button>}
-                    {!virtual && <button className="btn sm" disabled={testing === c.id} onClick={() => test(c)}>{testing === c.id ? t("Sending…") : t("Test")}</button>}
-                    {!virtual && <button className="btn sm" onClick={() => openEdit(c)}>{t("Edit")}</button>}
-                    {!virtual && <button className="btn sm" disabled={removing === c.id} onClick={async () => {
+                    <button className="btn sm" disabled={virtual || testing === c.id} onClick={() => test(c)}>{testing === c.id ? t("Sending…") : t("Test")}</button>
+                    <button className="btn sm" disabled={virtual} onClick={() => openEdit(c)}>{t("Edit")}</button>
+                    {device ? <button className={`btn sm ${off ? "primary" : ""}`} disabled={bp.busy} onClick={deviceOn ? bp.turnOff : turnOnHere}>{deviceOn ? (bp.busy ? t("Turning off…") : t("Turn off")) : (bp.busy ? t("Turning on…") : t("Turn on"))}</button>
+                      : <button className="btn sm" disabled={removing === c.id} onClick={async () => {
                       if (!confirm(t("Remove this channel?"))) return;
                       setRemoving(c.id);
                       try { await api.deleteChannel(c.id); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
