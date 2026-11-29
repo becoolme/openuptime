@@ -642,7 +642,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
 
   describe("reminders", () => {
     beforeAll(async () => {
-      await db.update(schema.project).set({ reminderIntervalMin: 5 }).where(eq(schema.project.id, projectId));
+      await db.update(schema.project).set({ reminderIntervalMin: 5, alertingCustom: true }).where(eq(schema.project.id, projectId));
     });
     const due = async (id: string, patch: Partial<typeof schema.incident.$inferInsert> = {}) =>
       db.update(schema.incident).set({ nextReminderAt: ago(1), ...patch }).where(eq(schema.incident.id, id));
@@ -787,6 +787,38 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
       await repo.scheduleFollowUps(inc, projectId);
       await repo.resolveIncident(inc.id, "ok");
       expect(await claim(inc.id)).toHaveLength(0);
+    });
+
+    it("uses the workspace default for a project without its own rules, and the project's own when it has them", async () => {
+      const own = { reminderIntervalMin: null, reminderEmail: false, escalation: [{ channelIds: [channelId], escalateAfterMin: 10 }] };
+      await repo.saveProjectAlerting(orgId, projectId, { ...own, custom: false });
+      expect(await repo.getDefaultAlerting(orgId)).toEqual({ reminderIntervalMin: null, reminderEmail: false, escalation: [] });
+      // following an empty default: nothing escalates
+      const quiet = await incident({ startedAt: ago(20) });
+      await repo.scheduleFollowUps(quiet, projectId);
+      expect((await get(quiet.id)).nextEscalationAt).toBeNull();
+      await repo.resolveIncident(quiet.id, "ok");
+
+      const def = { reminderIntervalMin: 15, reminderEmail: true, escalation: [{ channelIds: [channelId], escalateAfterMin: 5 }] };
+      expect(await repo.saveDefaultAlerting(orgId, def)).toEqual(def);
+      expect(await repo.getProjectAlerting(orgId, projectId)).toEqual({ ...def, custom: false });
+      const inc = await incident({ startedAt: ago(20) });
+      await repo.scheduleFollowUps(inc, projectId);
+      const got = await claim(inc.id);
+      expect(got).toHaveLength(1);
+      expect(got[0].step.channelIds).toEqual([channelId]);
+      expect((await get(inc.id)).nextReminderAt).not.toBeNull();
+      await repo.resolveIncident(inc.id, "ok");
+
+      // its own rules win over the default, and the default survives untouched
+      expect(await repo.saveProjectAlerting(orgId, projectId, own)).toEqual({ ...own, custom: true });
+      const mine = await incident({ startedAt: ago(5) });
+      await repo.scheduleFollowUps(mine, projectId);
+      expect(await claim(mine.id)).toHaveLength(0);
+      expect((await get(mine.id)).nextReminderAt).toBeNull();
+      await repo.resolveIncident(mine.id, "ok");
+      expect(await repo.getDefaultAlerting(orgId)).toEqual(def);
+      await repo.saveDefaultAlerting(orgId, { reminderIntervalMin: null, reminderEmail: false, escalation: [] });
     });
   });
 

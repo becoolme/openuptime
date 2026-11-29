@@ -224,6 +224,8 @@ export type ProjectAlerting = {
   reminderIntervalMin: number | null;
   reminderEmail: boolean;
   escalation: { channelIds: string[]; escalateAfterMin: number }[];
+  /** a project's rules: true when it has its own, false when it follows the workspace default */
+  custom?: boolean;
 };
 
 export type TimeCoverage = {
@@ -301,6 +303,8 @@ export const api = {
   channels: () => req<Channel[]>("/channels"),
   projectAlerting: (projectId: string) => req<ProjectAlerting>(`/projects/${projectId}/alerting`),
   saveProjectAlerting: (projectId: string, b: ProjectAlerting) => req<ProjectAlerting>(`/projects/${projectId}/alerting`, { method: "PUT", body: JSON.stringify(b) }),
+  defaultAlerting: () => req<ProjectAlerting>("/settings/alerting"),
+  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation }) }),
   alertLog: (limit = 30) => req<AlertDelivery[]>(`/alert-log?limit=${limit}`),
   settings: () => req<WorkspaceSettings>("/settings"),
   updateSettings: (b: Partial<WorkspaceSettings>) =>

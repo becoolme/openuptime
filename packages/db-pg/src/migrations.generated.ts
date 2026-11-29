@@ -289,5 +289,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0057_lowly_domino",
     "when": 1795833952851,
     "sql": "ALTER TYPE \"public\".\"channel_type\" ADD VALUE 'browser';"
+  },
+  {
+    "tag": "0058_narrow_vindicator",
+    "when": 1795906304966,
+    "sql": "ALTER TABLE \"project\" ADD COLUMN \"alerting_custom\" boolean DEFAULT false NOT NULL;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"reminder_interval_min\" integer;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"reminder_email\" boolean DEFAULT false NOT NULL;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"escalation\" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint\n-- projects that already have repeats or escalation keep them as their own settings; the rest follow the workspace default (off until set)\nUPDATE \"project\" SET \"alerting_custom\" = true WHERE \"reminder_interval_min\" IS NOT NULL OR \"reminder_email\" OR \"escalation\" <> '[]'::jsonb;\n"
   }
 ];

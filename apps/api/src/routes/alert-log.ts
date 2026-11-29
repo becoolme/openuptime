@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { listedProjects, requireManager } from "../middleware";
+import { alerting } from "./projects";
 
 /** Alert delivery history for the current project (every project in the "All projects" view), newest first. */
 export const alertLog = new Hono<AppEnv>().get(
@@ -27,4 +28,20 @@ export const settings = new Hono<AppEnv>()
       if (Object.values(v).every((x) => x === undefined)) return c.json({ error: "No changes" }, 400);
       return c.json(await c.get("repo").saveSettings(c.get("orgId"), v));
     },
-  );
+  )
+  // repeat and escalation rules for every project that has none of its own
+  .get("/alerting", async (c) => c.json(await c.get("repo").getDefaultAlerting(c.get("orgId"))))
+  .put("/alerting", requireManager, zValidator("json", alerting), async (c) => {
+    if (c.get("projectScope")) return c.json({ error: "This API key is limited to specific projects" }, 403);
+    const v = c.req.valid("json");
+    if (v.escalation.some((s, i) => i > 0 && s.escalateAfterMin <= v.escalation[i - 1].escalateAfterMin)) return c.json({ error: "Each escalation level must come later than the one before" }, 400);
+    const repo = c.get("repo");
+    const ids = [...new Set(v.escalation.flatMap((s) => s.channelIds))];
+    if (ids.length) {
+      const found = await repo.channelsByIds(c.get("orgId"), ids);
+      if (found.length !== ids.length) return c.json({ error: "An escalation level names a channel that does not exist" }, 400);
+      // the default applies to every project, so only workspace-wide channels fit
+      if (found.some((ch) => ch.projectId)) return c.json({ error: "The workspace default can only escalate to workspace-wide channels" }, 400);
+    }
+    return c.json(await repo.saveDefaultAlerting(c.get("orgId"), v));
+  });

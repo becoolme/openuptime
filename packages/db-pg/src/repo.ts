@@ -3,6 +3,8 @@ import {
   PUSH_DEVICE_STALE_DAYS,
   DEFAULT_CHECK_RETENTION_DAYS,
   MAX_REMINDERS,
+  NO_FOLLOW_UPS,
+  type ProjectAlerting,
   ROLLUP_RETENTION_DAYS,
   type AlertDelivery,
   type FalseAlarmResult,
@@ -30,6 +32,12 @@ import { purgeServerMetrics, serverRepo } from "./servers";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `col in (scope)` for a limited API key, nothing otherwise; spread into `and(...)`. */
+type AlertingRow = { reminderIntervalMin: number | null; reminderEmail: boolean; escalation: { channelIds: string[]; escalateAfterMin: number }[] };
+const pickAlerting = (r: AlertingRow): ProjectAlerting => ({ reminderIntervalMin: r.reminderIntervalMin, reminderEmail: r.reminderEmail, escalation: r.escalation });
+/** The repeat and escalation rules in force for a project: its own, or else the workspace default (no row = none). */
+const alertingOf = (p: AlertingRow & { alertingCustom: boolean }, ws: AlertingRow | null | undefined): ProjectAlerting =>
+  p.alertingCustom ? pickAlerting(p) : ws ? pickAlerting(ws) : NO_FOLLOW_UPS;
+
 const inScope = (scope: Scope, col: Parameters<typeof inArray>[0]): SQL | undefined => (scope ? inArray(col, scope) : undefined);
 
 /** True when the last "resolved" update of the incident was written by a person (not by the checks); survives the account being deleted. */
@@ -1545,8 +1553,11 @@ export function createRepo(db: DbExecutor): Repo {
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
-      const [p] = await db.select().from(schema.project).where(eq(schema.project.id, projectId));
-      if (!p) return;
+      const [row] = await db.select({ p: schema.project, ws: schema.workspaceSetting }).from(schema.project)
+        .leftJoin(schema.workspaceSetting, eq(schema.workspaceSetting.organizationId, schema.project.organizationId))
+        .where(eq(schema.project.id, projectId));
+      if (!row) return;
+      const p = alertingOf(row.p, row.ws);
       const first = p.escalation[0];
       const set: Partial<typeof schema.incident.$inferInsert> = {};
       if (p.reminderIntervalMin) set.nextReminderAt = new Date(Date.now() + p.reminderIntervalMin * 60_000);
@@ -1573,10 +1584,11 @@ export function createRepo(db: DbExecutor): Repo {
       try {
         for (let page = 0; page < 20 && out.length < limit; page++) {
           const candidates = await db
-            .select({ incident: i, monitor: schema.monitor, project: schema.project })
+            .select({ incident: i, monitor: schema.monitor, project: schema.project, ws: schema.workspaceSetting })
             .from(i)
             .innerJoin(schema.monitor, eq(schema.monitor.id, i.monitorId))
             .innerJoin(schema.project, eq(schema.project.id, schema.monitor.projectId))
+            .leftJoin(schema.workspaceSetting, eq(schema.workspaceSetting.organizationId, schema.project.organizationId))
             .where(and(lte(i.nextReminderAt, sql`now()`), isNull(i.acknowledgedAt), isNull(i.resolvedAt), sql`not ${underMaintenance}`, seen.length ? notInArray(i.id, seen) : undefined))
             .orderBy(asc(i.nextReminderAt))
             .limit(pageSize);
@@ -1590,7 +1602,8 @@ export function createRepo(db: DbExecutor): Repo {
               }
               if (skipped.get(c.monitor.id)) continue;
             }
-            const interval = c.project.reminderIntervalMin;
+            const rules = alertingOf(c.project, c.ws);
+            const interval = rules.reminderIntervalMin;
             const last = c.incident.reminderCount + 1 >= MAX_REMINDERS;
             // One conditional UPDATE decides who sends: it only matches the exact count and due time that were read, so a
             // second worker sees no row. The next repeat is counted from now, which folds any missed intervals into this one.
@@ -1604,7 +1617,7 @@ export function createRepo(db: DbExecutor): Repo {
               .where(and(eq(i.id, c.incident.id), eq(i.reminderCount, c.incident.reminderCount), lte(i.nextReminderAt, sql`now()`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
               .returning();
             // repeats switched off since the incident opened: the clock is simply cleared
-            if (won && interval) out.push({ incident: won, monitor: c.monitor, project: { reminderIntervalMin: interval, reminderEmail: c.project.reminderEmail, escalation: c.project.escalation }, number: won.reminderCount });
+            if (won && interval) out.push({ incident: won, monitor: c.monitor, project: rules, number: won.reminderCount });
           }
           if (candidates.length < pageSize) break;
         }
@@ -1617,16 +1630,17 @@ export function createRepo(db: DbExecutor): Repo {
     async claimEscalations(limit) {
       const i = schema.incident;
       const candidates = await db
-        .select({ incident: i, monitor: schema.monitor, project: schema.project })
+        .select({ incident: i, monitor: schema.monitor, project: schema.project, ws: schema.workspaceSetting })
         .from(i)
         .innerJoin(schema.monitor, eq(schema.monitor.id, i.monitorId))
         .innerJoin(schema.project, eq(schema.project.id, schema.monitor.projectId))
+        .leftJoin(schema.workspaceSetting, eq(schema.workspaceSetting.organizationId, schema.project.organizationId))
         .where(and(lte(i.nextEscalationAt, sql`now()`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
         .orderBy(asc(i.nextEscalationAt))
         .limit(limit);
       const out: EscalationDue[] = [];
       for (const c of candidates) {
-        const steps = c.project.escalation;
+        const steps = alertingOf(c.project, c.ws).escalation;
         const step = steps[c.incident.escalationLevel];
         const after = steps[c.incident.escalationLevel + 1];
         const [won] = await db
@@ -1640,12 +1654,25 @@ export function createRepo(db: DbExecutor): Repo {
       return out;
     },
     async getProjectAlerting(orgId, projectId) {
-      const [p] = await db.select().from(schema.project).where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId)));
-      return p ? { reminderIntervalMin: p.reminderIntervalMin, reminderEmail: p.reminderEmail, escalation: p.escalation } : null;
+      const [row] = await db.select({ p: schema.project, ws: schema.workspaceSetting }).from(schema.project)
+        .leftJoin(schema.workspaceSetting, eq(schema.workspaceSetting.organizationId, schema.project.organizationId))
+        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId)));
+      return row ? { ...alertingOf(row.p, row.ws), custom: row.p.alertingCustom } : null;
     },
-    async saveProjectAlerting(orgId, projectId, v) {
-      const [p] = await db.update(schema.project).set(v).where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId))).returning();
-      return p ? { reminderIntervalMin: p.reminderIntervalMin, reminderEmail: p.reminderEmail, escalation: p.escalation } : null;
+    async saveProjectAlerting(orgId, projectId, { custom = true, ...v }) {
+      const [p] = await db.update(schema.project).set(custom ? { ...pickAlerting(v), alertingCustom: true } : { alertingCustom: false })
+        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId))).returning({ id: schema.project.id });
+      return p ? this.getProjectAlerting(orgId, projectId) : null;
+    },
+    async getDefaultAlerting(orgId) {
+      const [row] = await db.select().from(schema.workspaceSetting).where(eq(schema.workspaceSetting.organizationId, orgId));
+      return row ? pickAlerting(row) : NO_FOLLOW_UPS;
+    },
+    async saveDefaultAlerting(orgId, v) {
+      const set = pickAlerting(v);
+      const [row] = await db.insert(schema.workspaceSetting).values({ organizationId: orgId, ...set })
+        .onConflictDoUpdate({ target: schema.workspaceSetting.organizationId, set }).returning();
+      return pickAlerting(row);
     },
     listDeliveries: (orgId, projectId, o) =>
       db

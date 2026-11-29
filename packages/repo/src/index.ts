@@ -30,6 +30,8 @@ export interface Project {
   reminderIntervalMin: number | null;
   reminderEmail: boolean;
   escalation: EscalationStep[];
+  /** true = the settings above apply; false = the project follows the workspace default */
+  alertingCustom: boolean;
 }
 /** One escalation level: these channels are alerted when the incident is still unacknowledged `escalateAfterMin` minutes after it started. */
 export interface EscalationStep {
@@ -37,6 +39,9 @@ export interface EscalationStep {
   escalateAfterMin: number;
 }
 export type ProjectAlerting = Pick<Project, "reminderIntervalMin" | "reminderEmail" | "escalation">;
+/** What a project's page shows: the rules in force, and whether they are the project's own or the workspace default. */
+export type ProjectAlertingState = ProjectAlerting & { custom: boolean };
+export const NO_FOLLOW_UPS: ProjectAlerting = { reminderIntervalMin: null, reminderEmail: false, escalation: [] };
 /** Repeats stop after this many, whatever the interval. */
 export const MAX_REMINDERS = 10;
 export const REMINDER_INTERVALS = [5, 10, 15, 30, 60] as const;
@@ -860,8 +865,13 @@ export interface Repo {
   /** Claim up to `limit` repeats that are due; each is returned to exactly one caller, and only the latest missed one is sent. Monitors for which `skip` answers true are left unclaimed (and uncounted). */
   claimReminders(limit: number, skip?: (monitor: Monitor) => Promise<boolean>): Promise<ReminderDue[]>;
   claimEscalations(limit: number): Promise<EscalationDue[]>;
-  getProjectAlerting(orgId: string, projectId: string): Promise<ProjectAlerting | null>;
-  saveProjectAlerting(orgId: string, projectId: string, v: ProjectAlerting): Promise<ProjectAlerting | null>;
+  /** The rules in force for the project: its own when it has them, otherwise the workspace default. */
+  getProjectAlerting(orgId: string, projectId: string): Promise<ProjectAlertingState | null>;
+  /** `custom: false` puts the project back on the workspace default (the values are then ignored); omitted means true. */
+  saveProjectAlerting(orgId: string, projectId: string, v: ProjectAlerting & { custom?: boolean }): Promise<ProjectAlertingState | null>;
+  /** Repeat and escalation for projects without settings of their own. */
+  getDefaultAlerting(orgId: string): Promise<ProjectAlerting>;
+  saveDefaultAlerting(orgId: string, v: ProjectAlerting): Promise<ProjectAlerting>;
   /** Deliveries of the project (and workspace-wide ones), newest first. */
   listDeliveries(orgId: string, projectId: string | string[], o: { limit: number; before?: Date }): Promise<AlertDelivery[]>;
   /**

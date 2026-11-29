@@ -1007,4 +1007,8 @@ export const zh: Record<string, string> = {
   "Turn on in this browser": "在此浏览器中开启",
   "Turn off in this browser": "在此浏览器中关闭",
   "Turn on browser notifications": "开启浏览器通知",
+  "Default repeat and escalate": "默认重复提醒与升级",
+  "Every project without its own settings uses these.": "没有单独设置的项目都使用这里的规则。",
+  "Use the workspace default": "使用工作区默认设置",
+  "Turn off to give this project its own settings.": "关闭后可为这个项目单独设置。",
 };

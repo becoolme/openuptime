@@ -8,7 +8,7 @@ import type { AppEnv } from "../env";
 
 const body = z.object({ name: z.string().trim().min(1).max(60) });
 
-const alerting = z.object({
+export const alerting = z.object({
   /** minutes between repeats of an unacknowledged alert; null = no repeats */
   reminderIntervalMin: z.union([z.literal(null), ...REMINDER_INTERVALS.map((n) => z.literal(n))]),
   reminderEmail: z.boolean(),
@@ -37,11 +37,15 @@ export const projects = new Hono<AppEnv>()
     const row = await c.get("repo").getProjectAlerting(c.get("orgId"), c.req.param("id"));
     return row ? c.json(row) : c.json({ error: "Not found" }, 404);
   })
-  .put("/:id/alerting", uuidParams, requireManager, zValidator("json", alerting), async (c) => {
+  .put("/:id/alerting", uuidParams, requireManager, zValidator("json", alerting.extend({ /** false = follow the workspace default */ custom: z.boolean().optional() })), async (c) => {
     const scope = c.get("projectScope");
     const id = c.req.param("id");
     if (scope && !scope.includes(id)) return c.json({ error: "Not found" }, 404);
     const v = c.req.valid("json");
+    if (v.custom === false) {
+      const row = await c.get("repo").saveProjectAlerting(c.get("orgId"), id, v);
+      return row ? c.json(row) : c.json({ error: "Not found" }, 404);
+    }
     if (v.escalation.some((s, i) => i > 0 && s.escalateAfterMin <= v.escalation[i - 1].escalateAfterMin)) return c.json({ error: "Each escalation level must come later than the one before" }, 400);
     const repo = c.get("repo");
     const ids = [...new Set(v.escalation.flatMap((s) => s.channelIds))];
