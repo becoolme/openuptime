@@ -114,11 +114,13 @@ type BulkAction = "pause" | "resume" | "delete" | "add_channels" | "remove_chann
 /** The bar above the list while monitors are ticked: one action for all of them, with a report of the ones it missed. */
 function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; onClear: () => void }) {
   const [channels, setChannels] = useState<Channel[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [running, setRunning] = useState<BulkAction | null>(null);
+  const busy = running !== null;
   useEffect(() => { api.channels().then(setChannels).catch(() => {}); }, []);
   async function run(action: BulkAction, channelIds?: string[]) {
+    if (running) return;
     if (action === "delete" && !confirm(t("Delete {n} monitors and their history? This cannot be undone.").replace("{n}", String(ids.length)))) return;
-    setBusy(true);
+    setRunning(action);
     try {
       const r = await api.bulkMonitors({ ids, action, ...(channelIds ? { channelIds } : {}) });
       const done = t("{n} monitors updated").replace("{n}", String(r.done.length));
@@ -129,19 +131,19 @@ function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; 
       const x = e as Error & { code?: string };
       toast(x.code === "monitor_limit" ? t("You have reached your plan's active monitor limit. Pause a monitor or upgrade your plan.") : x.message, "err");
     }
-    setBusy(false);
+    setRunning(null);
   }
   const channelOptions = [{ value: "", label: "" }, ...channels.map((c) => ({ value: c.id, label: c.name }))];
   return (
-    <div className="bulk" role="toolbar" aria-label={t("Selected monitors")}>
+    <div className="bulk" role="toolbar" aria-label={t("Selected monitors")} aria-busy={busy}>
       <b>{t("{n} selected").replace("{n}", String(ids.length))}</b>
-      <button className="btn sm" disabled={busy} onClick={() => run("pause")}>{t("Pause")}</button>
-      <button className="btn sm" disabled={busy} onClick={() => run("resume")}>{t("Resume")}</button>
+      <button className="btn sm" disabled={busy} onClick={() => run("pause")}>{running === "pause" ? t("Pausing…") : t("Pause")}</button>
+      <button className="btn sm" disabled={busy} onClick={() => run("resume")}>{running === "resume" ? t("Resuming…") : t("Resume")}</button>
       {channels.length > 0 && <>
         <Select compact className="in" value="" label={t("Add alert channel")} options={channelOptions.map((o) => (o.value ? o : { ...o, label: t("Add alert channel") }))} onChange={(v) => v && run("add_channels", [v])} />
         <Select compact className="in" value="" label={t("Remove alert channel")} options={channelOptions.map((o) => (o.value ? o : { ...o, label: t("Remove alert channel") }))} onChange={(v) => v && run("remove_channels", [v])} />
       </>}
-      <button className="btn sm danger-l" disabled={busy} onClick={() => run("delete")}>{t("Delete")}</button>
+      <button className="btn sm danger-l" disabled={busy} onClick={() => run("delete")}>{running === "delete" ? t("Deleting…") : t("Delete")}</button>
       <button className="btn sm" disabled={busy} onClick={onClear}>{t("Clear selection")}</button>
     </div>
   );

@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "bulk-progress-incident-count", date: "2026-12-01", edition: "community",
+    title: { en: "Smaller improvements", zh: "细节改进" },
+    summary: {
+      en: "Bulk actions on monitors show that they are running, and the sidebar incident count follows status changes.",
+      zh: "批量操作监控时会显示进度，侧边栏的事件数量也会随状态变化及时更新。",
+    },
+    points: [
+      { en: "Deleting, pausing or resuming several monitors at once now shows the action in progress on its button until it finishes.", zh: "批量删除、暂停或恢复监控时，按钮会显示正在进行的操作，直到完成为止。" },
+      { en: "Resolving an incident, or posting any status update to it, updates the incident count in the sidebar straight away instead of after the next page change.", zh: "解决事件或发布状态更新后，侧边栏的事件数量会立即更新，不必等到切换页面。" },
+    ],
+  },
+  {
     id: "default-repeat-escalation", date: "2026-11-28", edition: "community",
     title: { en: "Default repeat and escalation rules", zh: "默认重复提醒与升级规则" },
     summary: { en: "Set repeat and escalation once for the workspace, and give a project its own rules only where it needs them.", zh: "在工作区统一设置一次重复提醒与升级，只有需要的项目才单独设置。" },

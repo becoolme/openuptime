@@ -42,7 +42,7 @@ export default function IncidentDetail({ id }: { id: string }) {
   const post = (s: Incident["status"], text: string, hidden = false) =>
     run(async () => {
       setErr("");
-      try { await api.postUpdate(id, { status: s, body: text, visibility: hidden ? "internal" : "public" }); setBody(""); setInternal(false); await load(); } catch (x) { setErr((x as Error).message); }
+      try { await api.postUpdate(id, { status: s, body: text, visibility: hidden ? "internal" : "public" }); setBody(""); setInternal(false); window.dispatchEvent(new Event("ou:changed")); await load(); } catch (x) { setErr((x as Error).message); }
     });
   // a resolution is what subscribers are mailed about, so it is always public
   const hidden = internal && status !== "resolved";

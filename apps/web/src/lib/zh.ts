@@ -274,6 +274,7 @@ export const zh: Record<string, string> = {
   "Adding…": "添加中…",
   "Checking…": "检查中…",
   "Deleting…": "删除中…",
+  "Pausing…": "暂停中…", "Resuming…": "恢复中…",
   "Subscribing…": "订阅中…",
   "Workspace": "工作区",
   "Projects": "项目",
