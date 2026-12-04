@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "delete-server-with-monitor", date: "2026-12-04", edition: "community",
+    title: { en: "Deleting a server's monitor deletes the server", zh: "删除服务器的监控会一并删除服务器" },
+    summary: {
+      en: "A server no longer stays in the Servers list after its monitor is deleted from the Monitors page.",
+      zh: "在监控页面删除服务器对应的监控后，该服务器不会再留在服务器列表里。",
+    },
+    points: [
+      { en: "Deleting a server's monitor, on its own or in a bulk delete, now removes the server and its metrics as well, the same as deleting the server from the Servers page.", zh: "无论单独删除还是批量删除服务器对应的监控，服务器及其指标数据都会一起删除，效果与在服务器页面删除服务器相同。" },
+      { en: "If the agent on that machine keeps reporting, the server is registered again on its next report, with a new monitor.", zh: "如果该机器上的 Agent 仍在上报，下一次上报时服务器会重新注册，并带有新的监控。" },
+    ],
+  },
+  {
     id: "bulk-progress-incident-count", date: "2026-12-01", edition: "community",
     title: { en: "Smaller improvements", zh: "细节改进" },
     summary: {

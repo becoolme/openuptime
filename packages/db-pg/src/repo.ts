@@ -600,6 +600,8 @@ export function createRepo(db: DbExecutor): Repo {
         const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: new Date() }).where(and(inArray(schema.incident.monitorId, owned), isNull(schema.incident.resolvedAt))).returning({ id: schema.incident.id });
         // the timeline says why it ended, as it does when checks pass again
         if (closed.length) await tx.insert(schema.incidentUpdate).values(closed.map((inc) => ({ incidentId: inc.id, status: "resolved" as const, body: "The monitor was deleted." })));
+        // a server's monitor is the server's offline alert: deleting it deletes the server too, never leaves it unwatched
+        await tx.delete(schema.server).where(inArray(schema.server.monitorId, owned));
         await tx.delete(schema.monitor).where(mine);
       });
     },

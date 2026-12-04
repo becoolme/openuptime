@@ -233,6 +233,20 @@ describe.skipIf(!url)("Server monitoring", () => {
     expect((await call("GET", "/servers")).body.servers).toHaveLength(0);
     expect((await call("GET", `/monitors/${s.monitorId}`)).status).toBe(404);
   });
+  it("deletes the server with its monitor, one at a time or in bulk", async () => {
+    const call = await signUp();
+    const { key } = (await call("GET", "/servers/agent-key")).body;
+    await report(key, sample("machine-cccc"));
+    await report(key, sample("machine-dddd"));
+    const [a, b] = (await call("GET", "/servers")).body.servers;
+
+    expect((await call("DELETE", `/monitors/${a.monitorId}`)).status).toBe(204);
+    expect((await call("GET", `/servers/${a.id}`)).status).toBe(404);
+    expect((await call("GET", "/servers")).body.servers.map((s: { id: string }) => s.id)).toEqual([b.id]);
+
+    expect((await call("POST", "/monitors/bulk", { ids: [b.monitorId], action: "delete" })).body.done).toEqual([b.monitorId]);
+    expect((await call("GET", "/servers")).body.servers).toHaveLength(0);
+  });
 });
 
 describe.skipIf(!url)("Server limits of a plan", () => {
