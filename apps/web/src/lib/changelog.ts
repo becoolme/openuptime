@@ -29,6 +29,19 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "http-field-change-alerts", date: "2026-12-07", edition: "community",
+    title: { en: "HTTP field change alerts", zh: "HTTP 字段变化提醒" },
+    summary: { en: "Get notified when selected JSON response fields or the whole response content changes.", zh: "JSON 响应中指定字段的值或整个响应内容变化时，发送提醒。" },
+    points: [
+      { en: "Watch up to 10 JSON paths on an HTTP monitor; the first valid response establishes the baseline without notifying.", zh: "每个 HTTP 监控可监听最多 10 个 JSON 路径，首次有效响应只建立基准，不发送通知。" },
+      { en: "Changes show previous and current values through the monitor's alert channels, with delivery retries and no outage incident.", zh: "变化通过监控的通知渠道发送，包含变化前后的值，发送失败会重试，不创建故障事件。" },
+      { en: "Use $ for the whole JSON response, plain text or HTML; text changes include whitespace, while JSON ignores object key order.", zh: "使用 $ 监听整个 JSON 响应、纯文本或 HTML；文本比较包含空白差异，JSON 比较忽略对象键顺序。" },
+      { en: "Invalid JSON preserves subfield baselines; multi-region checks update values only when every selected region succeeds and agrees.", zh: "无效 JSON 保留子字段的上次基准；多区域检测仅在所选区域均成功且结果一致时更新基准。" },
+    ],
+    upgrade: { en: "Update remote probes before enabling field change alerts on monitors that use them.", zh: "使用远程探针的监控启用字段变化提醒前，需要先更新探针。" },
+    link: { href: "/docs/troubleshoot-200-but-broken#field-changes", label: { en: "Read the response monitoring guide", zh: "阅读响应监控指南" } },
+  },
+  {
     id: "delete-server-with-monitor", date: "2026-12-04", edition: "community",
     title: { en: "Deleting a server's monitor deletes the server", zh: "删除服务器的监控会一并删除服务器" },
     summary: {

@@ -1,4 +1,4 @@
-import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type McpAlertTask } from "@openuptime/repo";
+import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
 import { sendPush } from "./apns";
 import { isWebDevice, sendWebPush } from "./webpush";
 import { actionEmail, appUrl, sendEmail } from "./email";
@@ -499,6 +499,177 @@ export async function sweepDeliveries(repo: Repo) {
   return repo.sweepStuckDeliveries({ stuckSec: STUCK_SEC, maxAttempts: MAX_ATTEMPTS });
 }
 
+/**
+ * A field-change notification, delivered through workspace channels by the durable outbox.
+ * `title`, `body`, `badge.label`, `cta` and the row labels are English keys of the mail dictionary, translated per recipient.
+ */
+export type Notice = {
+  /** Logged as an independent content-change event. */
+  kind: string;
+  monitor: { id?: string; projectId?: string | null; name: string; target: string };
+  emoji: string;
+  title: string;
+  body: string;
+  /** Values for the `{placeholders}` of title and body. */
+  vars?: Record<string, string>;
+  badge: { label: string; tone: "down" | "up" | "warn" | "neutral" };
+  rows?: [label: string, value: string][];
+  cta: string;
+  url: string;
+  /** Extra fields of the webhook payload. */
+  data?: Record<string, unknown>;
+  deliveryId?: string;
+  /** PagerDuty: an event with the same key resolves the earlier one. `resolves` sends a resolve instead of a trigger. */
+  dedup?: string;
+  resolves?: boolean;
+};
+
+/** Send one notice to one channel; throws when the provider rejects it. */
+export async function deliverNotice(c: { type: string; name?: string; config: unknown; organizationId?: string }, n: Notice, lang: Lang = "en", repo?: Repo, pushed?: PushedDevices) {
+  const cfg = c.config as Record<string, string | undefined>;
+  const text = `${n.emoji} ${tr("en", n.title, n.vars)}. ${tr("en", n.body, n.vars)}`;
+  switch (c.type) {
+    case "push":
+    case "browser": {
+      const web = c.type === "browser";
+      await deliverToDevices(repo, c.organizationId, pushed, (r, devices, orgId) => (web ? sendWebPush : sendPush)(r, devices,
+        { kind: "monitor.changed", title: n.title, body: n.body, vars: n.vars, monitor: n.monitor }, orgId), web);
+      break;
+    }
+    case "slack":
+      if (cfg.url) await post(cfg.url, { text });
+      break;
+    case "lark":
+      if (cfg.url) await postLark(cfg.url, text, cfg.secret || undefined);
+      break;
+    case "webhook":
+      if (n.kind === "monitor.changed") {
+        if (!cfg.url) throw new Skipped("skipped: the channel has no webhook URL");
+        if (!webhookWants(c.config as Record<string, unknown>, n.kind)) throw new Skipped(`skipped: the channel does not take ${n.kind} alerts`);
+        await postWebhook(c.config as Record<string, unknown>, {
+          kind: n.kind, status: "up", message: text, incident: null, monitor: n.monitor,
+          url: n.url, payload: { kind: n.kind, monitor: n.monitor, ...n.data },
+        }, n.deliveryId ?? crypto.randomUUID());
+      } else if (cfg.url) await post(cfg.url, { kind: n.kind, monitor: { name: n.monitor.name, target: n.monitor.target }, ...n.data });
+      break;
+    case "telegram":
+      if (cfg.botToken && cfg.chatId) await post(`https://api.telegram.org/bot${cfg.botToken}/sendMessage`, { chat_id: cfg.chatId, text });
+      break;
+    case "pagerduty":
+      if (cfg.routingKey)
+        await post("https://events.pagerduty.com/v2/enqueue", {
+          routing_key: cfg.routingKey,
+          event_action: n.resolves ? "resolve" : "trigger",
+          dedup_key: n.dedup ?? `${n.kind}:${n.monitor.id ?? n.monitor.name}`,
+          payload: { summary: text, source: n.monitor.target || n.monitor.name, severity: "warning" },
+        });
+      break;
+    case "email":
+      if (cfg.to) {
+        const L = (k: string) => tr(lang, k, n.vars);
+        const mail = actionEmail({
+          title: L(n.title),
+          body: L(n.body),
+          badge: { label: tr(lang, n.badge.label), tone: n.badge.tone },
+          rows: [[tr(lang, "Monitor"), n.monitor.name], ...(n.monitor.target ? ([[tr(lang, "Target"), n.monitor.target]] as [string, string][]) : []), ...(n.rows ?? []).map(([k, v]) => [tr(lang, k), v] as [string, string])],
+          cta: tr(lang, n.cta),
+          url: n.url,
+          footer: tr(lang, "You get this because {name} is an alert channel in your workspace.", { name: c.name ?? tr(lang, "this email") }),
+          footerUrl: { text: tr(lang, "Manage alerting"), url: `${appUrl()}/app/alerting` },
+          lang,
+        });
+        await sendEmail({ to: cfg.to, subject: `${n.emoji} ${L(n.title)} · OpenUptime`, fromName: "OpenUptime Alerts", ...mail });
+      }
+      break;
+    case "discord":
+      if (cfg.url) {
+        const endpoint = new URL(cfg.url);
+        endpoint.searchParams.set("wait", "true");
+        await post(endpoint.href, { content: `${cutText(text, 2000 - n.url.length - 1)}\n${n.url}`, allowed_mentions: { parse: [] } });
+      }
+      break;
+    case "teams":
+      if (cfg.url) await postTeams(cfg.url, text, n.url);
+      break;
+    case "ntfy":
+      if (cfg.url && cfg.topic) await postGuarded(cfg.url, json({ topic: cfg.topic, message: `${cutBytes(text, 4000 - new TextEncoder().encode(n.url).length - 1)}\n${n.url}`, title: "OpenUptime", priority: Number(cfg.priority || "3") }), cfg.token);
+      break;
+    case "bark":
+      if (cfg.deviceKey) await postGuarded(`${(cfg.url || "https://api.day.app").replace(/\/$/, "")}/push`, json({ device_key: cfg.deviceKey, title: "OpenUptime", body: `${cutText(text, 1000 - n.url.length - 1)}\n${n.url}`, group: "OpenUptime", level: "active" }));
+      break;
+    case "apprise":
+      if (cfg.url) await postGuarded(cfg.url, json({ title: "OpenUptime", body: `${cutText(text, 4000 - n.url.length - 1)}\n${n.url}`, type: n.badge.tone === "up" ? "success" : n.badge.tone === "down" ? "failure" : n.badge.tone === "warn" ? "warning" : "info", ...(cfg.tag ? { tag: cfg.tag } : {}) }), cfg.token);
+      break;
+    default:
+      throw new Error(`Unsupported notice channel: ${c.type}`);
+  }
+}
+
+async function deliverToDevices(repo: Repo | undefined, orgId: string | undefined, pushed: PushedDevices | undefined, send: (repo: Repo, devices: PushDevice[], orgId: string) => Promise<void>, web = false) {
+  // devices belong to people: every member of the workspace who registered one is reached, each in their own language
+  if (!repo || !orgId) throw new Error("Push channel has no workspace to look devices up in");
+  const devices = (await repo.pushDevicesForOrganization(orgId)).filter(device => isWebDevice(device) === web);
+  if (!devices.length) throw new Skipped("skipped: no phone has registered for push alerts");
+  // devices another push channel is already handling are claimed by it; they are taken over only if that push fails
+  const mine = pushed ? devices.filter((d) => !pushed.has(d.id)) : devices;
+  const theirs = pushed ? devices.filter((d) => pushed.has(d.id)).map((d) => ({ d, done: pushed.get(d.id)! })) : [];
+  let settle: (ok: boolean) => void = () => {};
+  const mineDone = new Promise<boolean>((r) => { settle = r; });
+  mine.forEach((d) => pushed?.set(d.id, mineDone));
+  try {
+    if (mine.length) await send(repo, mine, orgId);
+    settle(true);
+  } catch (e) {
+    mine.forEach((d) => pushed?.delete(d.id));
+    settle(false);
+    throw e;
+  }
+  const retake = [];
+  for (const { d, done } of theirs) if (!(await done)) retake.push(d);
+  if (!mine.length && !retake.length) throw new Skipped("skipped: every phone was already notified through another push channel");
+  if (retake.length) await send(repo, retake, orgId);
+}
+
+/** POSTs to a user-chosen server without following redirects; errors name the host only, never the response. */
+async function postGuarded(url: string, init: RequestInit & { headers?: Record<string, string> }, token?: string) {
+  let res: Response;
+  try {
+    res = (await guardedFetch(url, { ...init, headers: { ...init.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } }, { follow: false })).res;
+  } catch (e) {
+    throw new Error((e as Error).name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);
+  }
+  await res.body?.cancel().catch(() => {});
+  if (!res.ok) throw new Error(`${hostOf(url)} responded HTTP ${res.status}`);
+}
+
+/** The text cut to `budget` UTF-8 bytes (what ntfy counts), on a character boundary, with an ellipsis. */
+const cutBytes = (text: string, budget: number) => {
+  let content = "";
+  let bytes = 0;
+  for (const character of text) {
+    const size = new TextEncoder().encode(character).length;
+    if (bytes + size > budget) return `${content}…`;
+    content += character;
+    bytes += size;
+  }
+  return content;
+};
+
+/** Microsoft Teams: one Adaptive Card whose text is escaped, since TextBlock renders Markdown. */
+async function postTeams(url: string, text: string, link: string) {
+  try {
+    await post(url, { type: "message", attachments: [{
+      contentType: "application/vnd.microsoft.card.adaptive", contentUrl: null,
+      content: { $schema: "http://adaptivecards.io/schemas/adaptive-card.json", type: "AdaptiveCard", version: "1.2",
+        body: [{ type: "TextBlock", text: link ? `${teamsText(text, TEAMS_LIMIT - teamsText(link).length - 1)}\n${teamsText(link)}` : teamsText(text), wrap: true }], msteams: { width: "Full" } },
+    }] });
+  } catch (e) {
+    // The Workflow trigger must allow "Anyone"; a tenant/user-authenticated trigger answers 401 or 403 to us.
+    if (/HTTP (401|403)\b/.test((e as Error).message)) throw new Error(`${(e as Error).message} (the Teams Workflow must be triggerable by “Anyone”; authenticated triggers are not supported)`);
+    throw e;
+  }
+}
+
 /** Send one alert to one channel; throws when the provider rejects it. */
 export async function deliver(c: { type: string; name?: string; config: unknown; organizationId?: string }, ev: Event, text: string, lang: Lang = "en", repo?: Repo, pushed?: PushedDevices) {
   const L = (k: string, v?: Record<string, string>) => tr(lang, k, v);
@@ -816,7 +987,31 @@ export async function mcpSubscriberRecipient(token: string): Promise<string> {
 }
 
 /** One already-leased durable task. Throws on transient errors so the task remains retriable. */
-export async function deliverMcpAlertTask(repo: Repo, task: McpAlertTask, entitlements: Entitlements, pushed: PushedDevices = new Map()) {
+export async function deliverMcpAlertTask(repo: Repo, task: DurableAlertTask, entitlements: Entitlements, pushed: PushedDevices = new Map()) {
+  if (task.event.kind === "monitor.changed") {
+    if (!task.channelId) throw new Skipped("skipped: field changes only notify workspace channels");
+    const channels = await repo.channelsToAlert(task.organizationId, { channelIds: [task.channelId], projectId: task.event.monitor.projectId, withDisabled: true });
+    const channel = channels.find(channel => channel.id === task.channelId);
+    if (!channel?.enabled) throw new Skipped("skipped: channel removed or disabled");
+    if (entitlements.allowAlertChannel && await entitlements.allowAlertChannel(task.organizationId, {
+      projectId: task.event.monitor.projectId, monitorId: task.monitorId, incidentId: null,
+      kind: "monitor.changed", at: task.createdAt, channelId: channel.id,
+    }) !== true) throw new Skipped("skipped: not selected by alert routing policy");
+    if (channel.type === "email") {
+      if (task.quotaDecision === "denied") throw new Skipped(SKIPPED);
+      if (task.quotaDecision !== "granted") {
+        if (!(await repo.markMcpAlertQuota(task.id, task.leaseToken))) throw new Error("Alert lease lost");
+        const decision = (await withinEmails(entitlements, task.organizationId, [task])).skipped ? "denied" : "granted";
+        if (!(await repo.settleMcpAlertQuota(task.id, task.leaseToken, decision))) throw new Error("Quota decision not persisted");
+        if (decision === "denied") throw new Skipped(SKIPPED);
+      }
+    }
+    if (!(await repo.renewMcpAlertLease(task.id, task.leaseToken))) throw new Error("Alert lease lost");
+    const { fieldChangeNotice } = await import("./field-change-alerts");
+    const lang = await languageFor(repo, channel);
+    await deliverNotice(channel, fieldChangeNotice(task.event, task.id, lang), lang, repo, pushed);
+    return;
+  }
   const current = await repo.incidentDetail(task.organizationId, task.event.incident.id);
   if (!current) throw new Skipped("skipped: incident removed");
   if ((task.event.kind === "incident.opened" && current.incident.resolvedAt) || (task.event.kind === "incident.resolved" && !current.incident.resolvedAt)) throw new Skipped("skipped: incident changed before delivery");

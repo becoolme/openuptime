@@ -23,7 +23,7 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
     ]
   }'`;
 ---
-<Doc title="200 OK, but the page is broken" titleZh="返回 200，页面却坏了" description="An endpoint answers 200 while it shows an error, stale data or an empty list. Spot it with curl and jq, then check the body on every run with keyword and JSON assertions." descriptionZh="接口返回 200，内容却是错误、过期数据或空列表。用 curl 和 jq 发现问题，再用关键词和 JSON 断言在每次检测时检查响应体。" updated="2026-11-16" toc>
+<Doc title="200 OK, but the page is broken" titleZh="返回 200，页面却坏了" description="An endpoint answers 200 while it shows an error, stale data or an empty list. Spot it with curl and jq, then check the body on every run with keyword and JSON assertions." descriptionZh="接口返回 200，内容却是错误、过期数据或空列表。用 curl 和 jq 发现问题，再用关键词和 JSON 断言在每次检测时检查响应体。" updated="2026-12-07" toc>
   <div lang="en">
     <h1>200 OK, but the page is broken</h1>
     <p class="lede">A status code says the server answered, not that the answer is right. Error pages served with 200, cached fallbacks, empty lists and "degraded" flags all pass a check that only looks at the status. This guide shows how to catch them.</p>
@@ -51,6 +51,11 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
     <p>Under <strong>JSON assertions (optional)</strong>, add up to 10 rules. Each reads a value with a path such as <code>$.data.items[0].status</code> and compares it with <code>equals</code>, <code>not_equals</code>, <code>contains</code>, <code>exists</code>, <code>not_exists</code>, <code>greater_than</code> or <code>less_than</code>. Numbers, true, false and null compare as typed. Every rule must hold for the check to pass. The same monitor over the API:</p>
     <pre><code set:text={monitor} /></pre>
     <p>When a rule fails, the check reports the first one that did not hold, for example <code>Expected JSON $.data.status to equal "ok", got "degraded"</code>, so the incident tells you what broke before you open a log. Values are written as text, as in <code>"1000"</code>, and compared by type.</p>
+
+    <h2 id="field-changes">Notify when a field changes</h2>
+    <p>Under <strong>Field change alerts</strong>, add up to 10 JSON paths such as <code>$.version</code>, or set <code>"changePaths": ["$.version"]</code> through the API. Use <code>$</code> to watch the whole response: JSON compares by content; plain text and HTML compare exactly, including whitespace. The first valid response establishes a baseline. Later changes notify the monitor's workspace channels with the previous and current values, without creating an incident or changing uptime. Failed deliveries are retried.</p>
+    <p>Missing fields differ from null. Objects compare by content, regardless of key order; arrays retain their order and values retain their JSON types. Non-JSON responses preserve JSON subfield baselines while <code>$</code> can still update. Failed checks and a serialized field snapshot larger than 16,384 characters preserve the last baseline. In API flows, paths read the first response and update only after every step passes. HEAD requests cannot watch fields.</p>
+    <p>All selected regions must succeed and agree before the baseline advances. A fallback check does not update it. Editing request or detection settings resets the baseline. During maintenance or an outage of a dependency, values update silently. Field changes do not notify public status-page subscribers. Webhook channels can select <code>monitor.changed</code> events; update remote probes before enabling this feature.</p>
 
     <h2 id="tips">Make the check meaningful</h2>
     <ul>
@@ -88,6 +93,11 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
     <p>在 <strong>JSON 断言（可选）</strong>中最多添加 10 条规则。每条用 <code>$.data.items[0].status</code> 这样的路径读取一个值，再用 <code>equals</code>、<code>not_equals</code>、<code>contains</code>、<code>exists</code>、<code>not_exists</code>、<code>greater_than</code> 或 <code>less_than</code> 比较。数字、true、false 和 null 按类型比较。所有规则都成立，检测才算通过。通过 API 创建同样的监控：</p>
     <pre><code set:text={monitor} /></pre>
     <p>规则失败时，检测会报告第一条不成立的规则，例如 <code>Expected JSON $.data.status to equal "ok", got "degraded"</code>，你在打开日志之前就能从事件里看出哪里坏了。期望值以文本形式填写，如 <code>"1000"</code>，比较时按类型进行。</p>
+
+    <h2 id="field-changes-zh">字段变化时提醒</h2>
+    <p>在<strong>字段变化提醒</strong>中添加最多 10 个 JSON 路径，例如 <code>$.version</code>；也可以通过 API 设置 <code>"changePaths": ["$.version"]</code>。使用 <code>$</code> 监听整个响应：JSON 按内容比较，纯文本和 HTML 逐字比较，包含空白差异。首次有效响应只建立基准，后续变化会通过监控的工作区通知渠道发送变化前后的值，不创建故障事件，也不影响在线率。发送失败会重试。</p>
+    <p>字段缺失与 null 不同。对象忽略键的顺序，数组保留顺序，数值和字符串按各自类型比较。响应不是有效 JSON 时，子字段保留上次基准，<code>$</code> 仍可更新。检测失败，或字段快照序列化后超过 16,384 个字符时，保留上次基准。API 多步骤检测读取首次响应中的字段，全部步骤通过后才更新基准。HEAD 请求无法监听字段。</p>
+    <p>多区域检测要求所选区域全部成功且字段值一致；回退到其他位置的检测不更新基准。修改请求或检测设置后会重新建立基准。维护期间或上游依赖故障时，静默更新字段值。变化提醒不发送给公开状态页订阅者。Webhook 可选择 <code>monitor.changed</code> 事件；使用远程探针时需先更新探针。</p>
 
     <h2 id="tips-zh">让检测有意义</h2>
     <ul>

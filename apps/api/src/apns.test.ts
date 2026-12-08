@@ -31,6 +31,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("field change push", () => {
+  it("uses monitor identity, localized text and normal priority without an incident", async () => {
+    const notice = { kind: "monitor.changed" as const, monitor: ev.monitor, title: "{name}: fields changed", body: "{changes}", vars: { name: "API", changes: "$.version: 1 → 2" } };
+    expect(buildPayload(notice, "org1", "zh-CN", true)).toMatchObject({
+      incidentId: null, monitorId: "m1", kind: "monitor.changed",
+      aps: { alert: { title: "API：字段发生变化", body: "$.version: 1 → 2" }, sound: "default", "interruption-level": "active" },
+    });
+    const sent: ApnsRequest[] = [];
+    setApnsTransport(async request => { sent.push(request); return { status: 200, body: "" }; });
+    await sendPush({ deletePushDeviceByToken: async () => {} }, [device(TOKEN_A)], notice, "org1");
+    expect(sent[0].headers["apns-collapse-id"]).toBe("change:m1");
+    expect(JSON.parse(sent[0].body).incidentId).toBeNull();
+  });
+});
+
 describe("configuration", () => {
   it("is configured only when all four values are set, and accepts literal \\n in the key", async () => {
     expect(apnsConfigured()).toBe(true);

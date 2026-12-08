@@ -103,6 +103,9 @@ export const monitor = pgTable(
     expectedLocation: text("expected_location"),
     /** http: assertions on the JSON response body, all of which must hold */
     jsonAssertions: jsonb("json_assertions").$type<JsonAssertion[]>().notNull().default([]),
+    changePaths: jsonb("change_paths").$type<string[]>().notNull().default([]),
+    changeBaseline: jsonb("change_baseline").$type<Record<string, import("@openuptime/repo").FieldValue>>(),
+    changeGeneration: integer("change_generation").notNull().default(0),
     /** http: further requests made after the first one, using values read from earlier answers */
     apiFlow: jsonb("api_flow").$type<ApiFlow>(),
     /** http: extra request headers (also used for bearer / basic auth) */
@@ -333,7 +336,7 @@ export const alertDelivery = pgTable(
   (t) => [index("alert_delivery_org_time_idx").on(t.organizationId, t.createdAt), index("alert_delivery_retry_idx").on(t.nextAttemptAt), index("alert_delivery_status_idx").on(t.status, t.claimedAt), index("alert_delivery_incident_idx").on(t.incidentId)],
 );
 
-/** Persistent recipient-specific MCP notifications, committed with the incident transition. */
+/** Recipient notifications committed with their incident transition or field baseline; legacy table name retained. */
 export const mcpAlertOutbox = pgTable("mcp_alert_outbox", {
   id: uuid("id").primaryKey().defaultRandom(),
   sequence: bigserial("sequence", { mode: "number" }).notNull(),
@@ -343,7 +346,7 @@ export const mcpAlertOutbox = pgTable("mcp_alert_outbox", {
   deliveryId: uuid("delivery_id").notNull().references(() => alertDelivery.id, { onDelete: "cascade" }),
   recipient: text("recipient").notNull(),
   channelId: uuid("channel_id"),
-  event: jsonb("event").$type<McpAlertEvent>().notNull(),
+  event: jsonb("event").$type<McpAlertEvent | import("@openuptime/repo").FieldAlertEvent>().notNull(),
   status: text("status").$type<"pending" | "leased" | "sent" | "skipped" | "failed">().notNull().default("pending"),
   attempts: integer("attempts").notNull().default(0),
   quotaAttempted: boolean("quota_attempted").notNull().default(false),

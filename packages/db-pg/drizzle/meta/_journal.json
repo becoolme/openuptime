@@ -414,6 +414,13 @@
       "when": 1795906304966,
       "tag": "0058_narrow_vindicator",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796687831485,
+      "tag": "0059_aspiring_madame_masque",
+      "breakpoints": true
     }
   ]
 }

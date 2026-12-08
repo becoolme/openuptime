@@ -115,10 +115,10 @@ export function buildWebPayload(ev: PushEvent, orgId: string, lang: Lang) {
   return {
     title: clip(aps.alert.title, 160),
     body: clip(aps.alert.body, 300),
-    url: ev.test ? `${appUrl()}/app/alerting` : `${appUrl()}/app/incidents/${ev.incident.id}`,
-    tag: ev.monitor.id ?? ev.incident.id,
+    url: ev.kind === "monitor.changed" ? `${appUrl()}/app/monitors/${ev.monitor.id}` : ev.test ? `${appUrl()}/app/alerting` : `${appUrl()}/app/incidents/${ev.incident.id}`,
+    tag: ev.monitor.id ?? (ev.kind === "monitor.changed" ? "changes" : ev.incident.id),
     kind,
-    incidentId: ev.incident.id,
+    incidentId: ev.kind === "monitor.changed" ? null : ev.incident.id,
     organizationId: orgId,
   };
 }
@@ -185,7 +185,7 @@ export async function sendWebPush(repo: Pick<Repo, "deletePushDeviceByToken">, d
   if (!devices.length) return;
   const v = vapid;
   if (!v) throw new Error("Browser push is not configured on this server");
-  const topic = ev.incident.id.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  const topic = (ev.kind === "monitor.changed" ? ev.monitor.id ?? "changes" : ev.incident.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
   const results = await Promise.all(
     devices.map(async (d) => {
       const lang: Lang = isLang(d.locale) ? d.locale : "en";

@@ -2,6 +2,7 @@ import type { IncidentDiagnostics, Monitor, RegionResult, Repo, McpCheckDiagnost
 import { dispatchAlert, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
 import type { CheckOutcome } from "./checker";
 import { enqueueMcpAlert, drainMcpAlerts } from "./mcp-outbox";
+import { acceptFieldValues } from "./field-change-alerts";
 import { sendMonthlyReports } from "./reports";
 import { measure, type Measured } from "./probes";
 import { creditCost, unmetered, type Entitlements } from "./entitlements";
@@ -202,6 +203,14 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
     // Failure here cannot lose the notification: its recipient tasks committed with the incident.
     await step("MCP alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
     return;
+  }
+  if (m.type === "http" && m.changePaths?.length && out.ok && out.fieldValues) {
+    await repo.withFieldResult(m, async (tx, current) => {
+      // Both baseline and delivery tasks are durable before any provider is called.
+      const suppressed = await tx.underMaintenance(current) || await dependencyDown(tx, current);
+      await acceptFieldValues(tx, current, out.fieldValues!, suppressed);
+    });
+    await step("field change alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
   }
   await applyMeasured(repo, m, { out, results, note: regionNote }, entitlements, scheduled);
 }

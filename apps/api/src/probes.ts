@@ -4,6 +4,7 @@ import { mcpObservationSchema } from "./mcp-config";
 import { readCapped } from "./netguard";
 import { sanitizeDiagnosis, sanitizeSteps } from "./diagnosis";
 import { HTTP_REQUEST_CAPABILITY } from "./http-request";
+import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, fieldValuesSchema, canonicalValue } from "./field-changes";
 import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, needsAssertV2 } from "./json-assert";
 import { STATUS_SPEC_CAPABILITY } from "./status-spec";
 import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
@@ -81,7 +82,7 @@ export const isRegionConfigured = (id: string) => id === AUTO || regions.has(id)
 export type RegionRun = { region: string; outcome: CheckOutcome } | { region: string; unreachable: string };
 
 const outcomeOf = (v: unknown): CheckOutcome | null => {
-  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown } | null;
+  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown; fieldValues?: unknown } | null;
   if (!o || typeof o.ok !== "boolean") return null;
   // a probe's diagnosis is checked and cut to size like everything else it sends; older probes send none
   const diagnosis = o.ok ? undefined : sanitizeDiagnosis(o.diagnosis);
@@ -89,6 +90,7 @@ const outcomeOf = (v: unknown): CheckOutcome | null => {
   return {
     ...(diagnosis ? { diagnosis } : {}),
     ...(steps ? { steps } : {}),
+    ...(o.ok && o.fieldValues && fieldValuesSchema.safeParse(o.fieldValues).success ? { fieldValues: fieldValuesSchema.parse(o.fieldValues) } : {}),
     ok: o.ok,
     ...(typeof o.degraded === "boolean" ? { degraded: o.degraded } : {}),
     ...(o.mcp && mcpObservationSchema.safeParse(o.mcp).success ? { mcp: mcpObservationSchema.parse(o.mcp) } : {}),
@@ -126,6 +128,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,
     keyword: input.keyword ?? null, keywordMode: input.keywordMode ?? "contains", expectedLocation: input.expectedLocation ?? null, headers: input.headers ?? {},
     wsMessage: input.wsMessage ?? null, requestBody: input.requestBody ?? null,
+    ...(input.type === "http" && input.changePaths?.length ? { changePaths: input.changePaths } : {}),
     ...(input.type === "http" && input.jsonAssertions?.length ? { jsonAssertions: input.jsonAssertions } : {}),
     ...(input.type === "http" && input.acceptedStatuses ? { acceptedStatuses: input.acceptedStatuses } : {}),
     ...(input.type === "http" && input.apiFlow?.steps.length ? { apiFlow: input.apiFlow } : {}),
@@ -142,6 +145,8 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     // briefly so every check does not pay for a second request; a rolled-back probe is noticed within CAPABILITY_TTL_MS.
     const needs: [string, string][] = [];
     if (input.type === "http" && (input.requestBody || !["GET", "HEAD", "POST"].includes(input.method))) needs.push([HTTP_REQUEST_CAPABILITY, "Probe upgrade required for HTTP request bodies and methods"]);
+    if (input.type === "http" && input.changePaths?.includes("$")) needs.push([BODY_CHANGES_CAPABILITY, "Probe upgrade required for whole-response change alerts"]);
+    if (input.type === "http" && input.changePaths?.length) needs.push([FIELD_CHANGES_CAPABILITY, "Probe upgrade required for field change alerts"]);
     if (input.type === "http" && input.jsonAssertions?.length) needs.push([JSON_ASSERT_CAPABILITY, "Probe upgrade required for JSON assertions"]);
     if (input.type === "http" && input.jsonAssertions?.some(needsAssertV2)) needs.push([JSON_ASSERT_V2_CAPABILITY, "Probe upgrade required for typed JSON assertions and assertions limited to a status"]);
     if (input.type === "http" && input.acceptedStatuses) needs.push([STATUS_SPEC_CAPABILITY, "Probe upgrade required for status lists and ranges"]);
@@ -209,6 +214,7 @@ export function combine(runs: RegionRun[], minFailing = 0): Measured | null {
   const results: RegionResult[] = answered.map(regionResult);
   if (answered.length === 1) {
     const { region: _, ...out } = answered[0];
+    if (runs.length > 1) delete out.fieldValues;
     return { out, results };
   }
   const failed = answered.filter((a) => !a.ok);
@@ -226,7 +232,10 @@ export function combine(runs: RegionRun[], minFailing = 0): Measured | null {
   const latencyMs = lat.length ? Math.round(lat.reduce((n, v) => n + v, 0) / lat.length) : undefined;
   const best = answered.find((a) => a.ok)!;
   return {
-    out: { ok: true, statusCode: best.statusCode, latencyMs },
+    out: { ok: true, statusCode: best.statusCode, latencyMs,
+      // Compare only a complete, agreeing set of healthy regions; partial runs must not move the baseline.
+      ...(answered.length === runs.length && answered.every(a => a.ok && a.fieldValues && canonicalValue(a.fieldValues) === canonicalValue(best.fieldValues)) ? { fieldValues: best.fieldValues } : {}),
+    },
     results,
     ...(failed.length ? { note: `${failed.length} of ${answered.length} regions failed, ${needed} needed` } : {}),
   };
@@ -261,6 +270,8 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
   if (m.type === "mcp") return inconclusive({ ok: false, inconclusive: true, error: "No MCP probe could execute this check" });
   const out = await runCheck(m, repo);
   if (out.inconclusive) return inconclusive(out);
+  // A fallback location must not replace the configured regions' field baseline.
+  delete out.fieldValues;
   return { out, results: [regionResult({ region: AUTO, ...out })] };
 }
 

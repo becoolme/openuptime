@@ -748,6 +748,8 @@ export const zh: Record<string, string> = {
   "{n} monitors updated": "已处理 {n} 个监控", "{n} failed": "{n} 个失败", "Selected monitors": "已选监控", "{n} selected": "已选 {n} 个",
   "Add alert channel": "添加告警渠道", "Remove alert channel": "移除告警渠道", "Clear selection": "取消选择",
   "Select all shown monitors": "选择当前显示的全部监控", "Select {name}": "选择 {name}",
+  "Field change alerts": "字段变化提醒",
+  "Add field": "添加字段",
   "JSON assertions (optional)": "JSON 断言（可选）", "JSON path": "JSON 路径", "Comparison": "比较方式", "Expected value": "期望值",
   "equals": "等于", "does not equal": "不等于", "contains": "包含", "exists": "存在", "does not exist": "不存在", "greater than": "大于", "less than": "小于",
   "Each one reads a value from the JSON body, e.g. $.data.items[0].status, and must hold for the check to pass. Without a value type, 200 also matches the text \"200\" and true matches \"true\"; pick Text, Number or Boolean to compare strictly. When the monitor accepts several statuses, fill Only when the status is (such as 2xx) to skip an assertion for the others. Up to 10.": "每条断言从 JSON 响应体中读取一个值（如 $.data.items[0].status），全部成立检测才算通过。不选值类型时，200 也能匹配文本 \"200\"，true 也能匹配 \"true\"；选择“文本”“数字”或“布尔值”则严格比较。监控接受多个状态码时，在“仅当状态码为”中填写（如 2xx），即可让断言跳过其他状态码。最多 10 条。",

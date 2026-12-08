@@ -95,14 +95,24 @@ export type McpCheckHistory = CheckResult & { mcp: McpCheckDiagnostics };
 export type McpChangeEvent = { id: string; checkedAt: Date; severity: "breaking" | "warning" | "info"; changes: string[]; drift: McpDrift[] };
 export type McpMetrics = { samples: number; p50: number | null; p95: number | null; stages: Record<string, { samples: number; p50: number | null; p95: number | null }> };
 export type McpHistory = { results: McpCheckHistory[]; metrics: McpMetrics; changes: McpChangeEvent[] };
+export type FieldValue = { found: boolean; value?: unknown; format?: "text" };
+export type FieldChange = { path: string; previous: FieldValue; current: FieldValue };
 export type McpAlertEvent = {
   kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated";
   incident: { id: string; title: string; startedAt?: string; resolvedAt?: string | null };
   monitor: { id: string; projectId: string | null; name: string; target: string; type: "mcp" };
   reason?: string; slow?: true; schemaDrift?: true; reopened?: true; count?: number;
 };
+/** Independent HTTP change notification; no incident or status-page subscriber event. */
+export type FieldAlertEvent = {
+  kind: "monitor.changed";
+  monitor: { id: string; projectId: string | null; name: string; target: string; type: "http" };
+  changes: FieldChange[];
+};
 export type NewMcpAlertTask = { eventKey: string; organizationId: string; monitorId: string; recipient: string; channelId: string | null; event: McpAlertEvent };
 export type McpAlertTask = NewMcpAlertTask & { id: string; deliveryId: string; sequence: number; leaseToken: string; attempts: number; quotaAttempted: boolean; quotaDecision: "granted" | "denied" | null; createdAt: Date };
+export type NewFieldAlertTask = Omit<NewMcpAlertTask, "event"> & { event: FieldAlertEvent };
+export type DurableAlertTask = Omit<McpAlertTask, "event"> & { event: McpAlertEvent | FieldAlertEvent };
 export interface Monitor {
   /** Immutable import provenance; scoped to this organization and project. */
   importSource?: string | null;
@@ -150,6 +160,11 @@ export interface Monitor {
   expectedLocation: string | null;
   /** http: every assertion must hold on the JSON response body */
   jsonAssertions: JsonAssertion[];
+  /** HTTP response fields to compare with the last valid response. */
+  changePaths?: string[];
+  /** Internal baseline, never exported as monitor configuration. */
+  changeBaseline?: Record<string, FieldValue> | null;
+  changeGeneration?: number;
   /** http: further requests made after this one, using values read from earlier answers; null = a single request */
   apiFlow: ApiFlow | null;
   headers: Record<string, string>;
@@ -175,7 +190,7 @@ export interface Monitor {
 export type MonitorInput = Pick<
   Monitor,
   | "name" | "type" | "target" | "method" | "mcpConfig" | "requestBody" | "domainExpiryWarnDays" | "expectedStatus" | "acceptedStatuses" | "intervalSec" | "timeoutMs" | "failureThreshold" | "recoveryThreshold" | "regions"
-  | "dnsRecordType" | "dnsExpectedValue" | "dnsMatchMode" | "keyword" | "keywordMode" | "expectedLocation" | "jsonAssertions" | "apiFlow" | "headers" | "wsMessage" | "graceSec" | "channelIds" | "tags" | "slowThresholdMs" | "slowAlertAfter"
+  | "dnsRecordType" | "dnsExpectedValue" | "dnsMatchMode" | "keyword" | "keywordMode" | "expectedLocation" | "jsonAssertions" | "changePaths" | "apiFlow" | "headers" | "wsMessage" | "graceSec" | "channelIds" | "tags" | "slowThresholdMs" | "slowAlertAfter"
   | "dependsOnMonitorId" | "minRegionsFailing"
 >;
 export type ImportMonitor = { source: string; sourceId: string; input: NewMonitor };
@@ -729,6 +744,9 @@ export interface Repo {
    * request may be slow). Returns null when another refresh holds the lease or the configuration changed.
    */
   withMcpOAuth<T>(snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null>;
+  /** Serialize field baselines and durable notification tasks against edits and concurrent results. */
+  withFieldResult<T>(snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null>;
+  setFieldBaseline(id: string, values: Record<string, FieldValue>, generation: number): Promise<void>;
   /** Serialize MCP result application on its monitor row; external notifications must wait for commit. */
   withMcpResult<T>(snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null>;
   /** Accept bounded MCP diagnostics and, once, the discovery baseline, only for the current configuration. */
@@ -740,8 +758,9 @@ export interface Repo {
   rotateMcpRefreshToken(snapshot: Monitor, oldToken: string, newToken: string): Promise<boolean>;
   mcpHistory(orgId: string, id: string, scope: Scope, options?: { days?: 7 | 30; limit?: number; before?: Date }): Promise<McpHistory | null>;
   enqueueMcpAlerts(tasks: NewMcpAlertTask[]): Promise<void>;
+  enqueueFieldAlerts(tasks: NewFieldAlertTask[]): Promise<void>;
   /** An expired lease counts as an attempt; once that uses up `maxAttempts` (default 3) the task fails for good instead of being leased again. */
-  claimMcpAlerts(limit: number, monitorId?: string, options?: { maxAttempts?: number }): Promise<McpAlertTask[]>;
+  claimMcpAlerts(limit: number, monitorId?: string, options?: { maxAttempts?: number }): Promise<DurableAlertTask[]>;
   /** "failed" is terminal: the task stops blocking later alerts to the same recipient and its log row ages out normally. */
   finishMcpAlert(id: string, leaseToken: string, result: { status: "sent" | "skipped" | "retry" | "failed"; error?: string; retryInSec?: number }): Promise<boolean>;
   renewMcpAlertLease(id: string, leaseToken: string): Promise<boolean>;
