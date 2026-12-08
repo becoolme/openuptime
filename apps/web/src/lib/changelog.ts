@@ -37,6 +37,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "Changes show previous and current values through the monitor's alert channels, with delivery retries and no outage incident.", zh: "变化通过监控的通知渠道发送，包含变化前后的值，发送失败会重试，不创建故障事件。" },
       { en: "Use $ for the whole JSON response, plain text or HTML; text changes include whitespace, while JSON ignores object key order.", zh: "使用 $ 监听整个 JSON 响应、纯文本或 HTML；文本比较包含空白差异，JSON 比较忽略对象键顺序。" },
       { en: "Invalid JSON preserves subfield baselines; multi-region checks update values only when every selected region succeeds and agrees.", zh: "无效 JSON 保留子字段的上次基准；多区域检测仅在所选区域均成功且结果一致时更新基准。" },
+      { en: "Webhooks receive changes only when they select the monitor.changed event, PagerDuty gets them as change events that do not page, and pausing or rescheduling a monitor keeps its baseline.", zh: "Webhook 需明确选择 monitor.changed 事件才会收到变化；PagerDuty 以不触发呼叫的变更事件接收；暂停或调整检测频率不会重置基准。" },
     ],
     upgrade: { en: "Update remote probes before enabling field change alerts on monitors that use them.", zh: "使用远程探针的监控启用字段变化提醒前，需要先更新探针。" },
     link: { href: "/docs/troubleshoot-200-but-broken#field-changes", label: { en: "Read the response monitoring guide", zh: "阅读响应监控指南" } },

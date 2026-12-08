@@ -608,7 +608,11 @@ export function createRepo(db: DbExecutor): Repo {
           && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
         const resetMcpObservation = resetMcpBaseline || (current.type === "mcp" && effective.mcpConfig !== undefined
           && comparable("mcpConfig", effective.mcpConfig) !== comparable("mcpConfig", current.mcpConfig));
-        const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changed ? { changeBaseline: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+        // Field values depend on what is requested, not on when or where: pausing, the interval or regions keep the
+        // baseline, so a change made while paused is still reported on the first check after resuming.
+        const resetFieldBaseline = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key)
+          && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+        const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
           .where(eq(schema.monitor.id, id)).returning();
         if (changed) {
           const at = await coverageTime(tx, id);

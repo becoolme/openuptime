@@ -1,6 +1,6 @@
 import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
-import { sendPush } from "./apns";
-import { isWebDevice, sendWebPush } from "./webpush";
+import { sendNoticePush, sendPush } from "./apns";
+import { isWebDevice, sendWebNotice, sendWebPush } from "./webpush";
 import { actionEmail, appUrl, sendEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
 import { isLang, orgLang, tr, userLang, type Lang } from "./mail-i18n";
@@ -500,11 +500,12 @@ export async function sweepDeliveries(repo: Repo) {
 }
 
 /**
- * A field-change notification, delivered through workspace channels by the durable outbox.
+ * A notification that is not an incident (for example a certificate about to expire). It goes to the same channels as an
+ * incident alert, is logged in the delivery log, and is neither retried nor mailed to status page subscribers.
  * `title`, `body`, `badge.label`, `cta` and the row labels are English keys of the mail dictionary, translated per recipient.
  */
 export type Notice = {
-  /** Logged as an independent content-change event. */
+  /** Logged as the delivery kind, e.g. "ssl.expiring". */
   kind: string;
   monitor: { id?: string; projectId?: string | null; name: string; target: string };
   emoji: string;
@@ -518,6 +519,7 @@ export type Notice = {
   url: string;
   /** Extra fields of the webhook payload. */
   data?: Record<string, unknown>;
+  /** The webhook-id of a durable delivery, so a retried send can be recognised by the receiver. */
   deliveryId?: string;
   /** PagerDuty: an event with the same key resolves the earlier one. `resolves` sends a resolve instead of a trigger. */
   dedup?: string;
@@ -532,8 +534,7 @@ export async function deliverNotice(c: { type: string; name?: string; config: un
     case "push":
     case "browser": {
       const web = c.type === "browser";
-      await deliverToDevices(repo, c.organizationId, pushed, (r, devices, orgId) => (web ? sendWebPush : sendPush)(r, devices,
-        { kind: "monitor.changed", title: n.title, body: n.body, vars: n.vars, monitor: n.monitor }, orgId), web);
+      await deliverToDevices(repo, c.organizationId, pushed, web, (r, devices, orgId) => (web ? sendWebNotice : sendNoticePush)(r, devices, n, orgId));
       break;
     }
     case "slack":
@@ -544,6 +545,7 @@ export async function deliverNotice(c: { type: string; name?: string; config: un
       break;
     case "webhook":
       if (n.kind === "monitor.changed") {
+        // a webhook takes field changes only when it lists the event: receivers built for incidents never get incident: null
         if (!cfg.url) throw new Skipped("skipped: the channel has no webhook URL");
         if (!webhookWants(c.config as Record<string, unknown>, n.kind)) throw new Skipped(`skipped: the channel does not take ${n.kind} alerts`);
         await postWebhook(c.config as Record<string, unknown>, {
@@ -556,7 +558,14 @@ export async function deliverNotice(c: { type: string; name?: string; config: un
       if (cfg.botToken && cfg.chatId) await post(`https://api.telegram.org/bot${cfg.botToken}/sendMessage`, { chat_id: cfg.chatId, text });
       break;
     case "pagerduty":
-      if (cfg.routingKey)
+      // a field change is informational: a PagerDuty change event shows on the service timeline and pages no one
+      if (cfg.routingKey && n.kind === "monitor.changed")
+        await post("https://events.pagerduty.com/v2/change/enqueue", {
+          routing_key: cfg.routingKey,
+          payload: { summary: cutText(text, 1024), source: n.monitor.target || n.monitor.name, timestamp: new Date().toISOString() },
+          links: [{ href: n.url, text: "OpenUptime" }],
+        });
+      else if (cfg.routingKey)
         await post("https://events.pagerduty.com/v2/enqueue", {
           routing_key: cfg.routingKey,
           event_action: n.resolves ? "resolve" : "trigger",
@@ -605,12 +614,12 @@ export async function deliverNotice(c: { type: string; name?: string; config: un
   }
 }
 
-async function deliverToDevices(repo: Repo | undefined, orgId: string | undefined, pushed: PushedDevices | undefined, send: (repo: Repo, devices: PushDevice[], orgId: string) => Promise<void>, web = false) {
+async function deliverToDevices(repo: Repo | undefined, orgId: string | undefined, pushed: PushedDevices | undefined, web: boolean, send: (repo: Repo, devices: PushDevice[], orgId: string) => Promise<void>) {
   // devices belong to people: every member of the workspace who registered one is reached, each in their own language
-  if (!repo || !orgId) throw new Error("Push channel has no workspace to look devices up in");
-  const devices = (await repo.pushDevicesForOrganization(orgId)).filter(device => isWebDevice(device) === web);
-  if (!devices.length) throw new Skipped("skipped: no phone has registered for push alerts");
-  // devices another push channel is already handling are claimed by it; they are taken over only if that push fails
+  if (!repo || !orgId) throw new Error(`${web ? "Browser" : "Push"} channel has no workspace to look devices up in`);
+  const devices = (await repo.pushDevicesForOrganization(orgId)).filter((d) => isWebDevice(d) === web);
+  if (!devices.length) throw new Skipped(web ? "skipped: no browser has turned on notifications" : "skipped: no phone has registered for push alerts");
+  // devices another channel of the same kind is already handling are claimed by it; they are taken over only if that push fails
   const mine = pushed ? devices.filter((d) => !pushed.has(d.id)) : devices;
   const theirs = pushed ? devices.filter((d) => pushed.has(d.id)).map((d) => ({ d, done: pushed.get(d.id)! })) : [];
   let settle: (ok: boolean) => void = () => {};
@@ -626,7 +635,7 @@ async function deliverToDevices(repo: Repo | undefined, orgId: string | undefine
   }
   const retake = [];
   for (const { d, done } of theirs) if (!(await done)) retake.push(d);
-  if (!mine.length && !retake.length) throw new Skipped("skipped: every phone was already notified through another push channel");
+  if (!mine.length && !retake.length) throw new Skipped(`skipped: every ${web ? "browser" : "phone"} was already notified through another channel`);
   if (retake.length) await send(repo, retake, orgId);
 }
 

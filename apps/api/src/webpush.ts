@@ -1,6 +1,6 @@
 import type { PushDevice, Repo } from "@openuptime/repo";
 import { appUrl } from "./email";
-import { buildPayload, type PushEvent } from "./apns";
+import { buildNoticePayload, buildPayload, type PushEvent, type PushNotice } from "./apns";
 import { isLang, type Lang } from "./mail-i18n";
 import { guardedFetch } from "./netguard";
 
@@ -115,10 +115,10 @@ export function buildWebPayload(ev: PushEvent, orgId: string, lang: Lang) {
   return {
     title: clip(aps.alert.title, 160),
     body: clip(aps.alert.body, 300),
-    url: ev.kind === "monitor.changed" ? `${appUrl()}/app/monitors/${ev.monitor.id}` : ev.test ? `${appUrl()}/app/alerting` : `${appUrl()}/app/incidents/${ev.incident.id}`,
-    tag: ev.monitor.id ?? (ev.kind === "monitor.changed" ? "changes" : ev.incident.id),
+    url: ev.test ? `${appUrl()}/app/alerting` : `${appUrl()}/app/incidents/${ev.incident.id}`,
+    tag: ev.monitor.id ?? ev.incident.id,
     kind,
-    incidentId: ev.kind === "monitor.changed" ? null : ev.incident.id,
+    incidentId: ev.incident.id,
     organizationId: orgId,
   };
 }
@@ -177,19 +177,23 @@ async function sendOne(v: Vapid, d: PushDevice, payload: Uint8Array, topic: stri
   }
 }
 
+/** What the service worker shows. */
+export type WebMessage = ReturnType<typeof buildWebPayload>;
+
 /**
- * Push one event to the browsers in `devices`. Browsers whose subscription is gone are removed. Throws only when every
- * browser that was tried failed for a reason worth retrying (or the sender is misconfigured); the message never holds an endpoint.
+ * Push one message (built per browser language) to the browsers in `devices`. Browsers whose subscription is gone are removed.
+ * Throws only when every browser that was tried failed for a reason worth retrying (or the sender is misconfigured); the
+ * message never holds an endpoint.
  */
-export async function sendWebPush(repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], ev: PushEvent, orgId: string) {
+async function sendWebMessage(repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], build: (lang: Lang) => WebMessage, topic: string) {
   if (!devices.length) return;
   const v = vapid;
   if (!v) throw new Error("Browser push is not configured on this server");
-  const topic = (ev.kind === "monitor.changed" ? ev.monitor.id ?? "changes" : ev.incident.id).replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
+  const slug = topic.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 32);
   const results = await Promise.all(
     devices.map(async (d) => {
       const lang: Lang = isLang(d.locale) ? d.locale : "en";
-      const r = await sendOne(v, d, text(JSON.stringify(buildWebPayload(ev, orgId, lang))), topic);
+      const r = await sendOne(v, d, text(JSON.stringify(build(lang))), slug);
       if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => console.error("could not remove a dead browser subscription", (e as Error).message));
       return r;
     }),
@@ -198,3 +202,19 @@ export async function sendWebPush(repo: Pick<Repo, "deletePushDeviceByToken">, d
   if (failed.length && failed.length === results.length) throw new Error(`${failed[0].detail}${failed.length > 1 ? ` (${failed.length} browsers)` : ""}`);
   if (failed.length) console.error(`web push: ${failed.length}/${results.length} browsers failed (${failed[0].detail})`);
 }
+
+/** Push one incident event to the browsers in `devices`. */
+export const sendWebPush = (repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], ev: PushEvent, orgId: string) =>
+  sendWebMessage(repo, devices, (lang) => buildWebPayload(ev, orgId, lang), ev.incident.id);
+
+/** A notice has no incident: it opens the app (or the page the notice names). */
+export const sendWebNotice = (repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], n: PushNotice & { url?: string }, orgId: string) =>
+  sendWebMessage(
+    repo,
+    devices,
+    (lang) => {
+      const { aps, kind } = buildNoticePayload(n, orgId, lang);
+      return { title: clip(aps.alert.title, 160), body: clip(aps.alert.body, 300), url: n.url ?? `${appUrl()}/app`, tag: n.monitor.id ?? "notices", kind, incidentId: "", organizationId: orgId };
+    },
+    `notice-${n.monitor.id ?? "workspace"}`,
+  );

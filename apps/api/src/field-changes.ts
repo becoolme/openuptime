@@ -22,12 +22,17 @@ export function readFieldValues(body: string, paths: string[], contentType?: str
     try { doc = JSON.parse(body); } catch { isJson = false; }
     const mediaType = contentType?.split(";", 1)[0].trim().toLowerCase();
     const textRoot = !!mediaType && mediaType !== "application/json" && mediaType !== "text/json" && !mediaType.endsWith("+json");
-    const values = Object.fromEntries(paths.flatMap(path => {
-      if (path === "$" && (textRoot || !isJson)) return [[path, { found: true, value: body, format: "text" as const }]];
+    const read = paths.flatMap((path): [string, FieldValue][] => {
+      if (path === "$" && (textRoot || !isJson)) return [[path, { found: true, value: body, format: "text" }]];
       return isJson ? [[path, jsonValueAt(doc, path)]] : [];
-    }));
-    if (!Object.keys(values).length) return undefined;
-    return values && fieldValuesSchema.safeParse(values).success ? values : undefined;
+    });
+    // a value too large for the snapshot is left out on its own: the other watched paths keep being compared
+    const values: Record<string, FieldValue> = {};
+    for (const [path, value] of read) {
+      values[path] = value;
+      if (!fieldValuesSchema.safeParse(values).success) delete values[path];
+    }
+    return Object.keys(values).length ? values : undefined;
   } catch { return undefined; }
 }
 

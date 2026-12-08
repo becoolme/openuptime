@@ -625,6 +625,8 @@ export const monitors = new Hono<AppEnv>()
         || (v.method !== undefined && v.method !== current.method)
         || (v.wsMessage !== undefined && v.wsMessage !== current.wsMessage)
         || (v.requestBody !== undefined && v.requestBody !== (current.requestBody ?? null))
+        // watched paths send parts of the authenticated response to the alert channels
+        || (v.changePaths !== undefined && !sameJson(v.changePaths, current.changePaths ?? []))
         || !sameJson(nextHeaders, current.headers)
         || !sameJson(nextFlow, current.apiFlow ?? null);
       if (retainsStored && changesRequest && !(await isManager(c))) {

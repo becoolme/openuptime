@@ -48,6 +48,10 @@ describe("field change comparisons", () => {
     expect(readFieldValues("<html>", ["$.a"])).toBeUndefined();
     expect(readFieldValues('{"a":', ["$.a"])).toBeUndefined();
     expect(readFieldValues(JSON.stringify({ a: "x".repeat(17000) }), ["$.a"])).toBeUndefined();
+    // one oversized value leaves the others watched
+    const big = JSON.stringify({ version: "v2", page: "x".repeat(17000) });
+    expect(readFieldValues(big, ["$", "$.version"])).toEqual({ "$.version": { found: true, value: "v2" } });
+    expect(readFieldValues(big, ["$.page", "$.version"])).toEqual({ "$.version": { found: true, value: "v2" } });
     expect(fieldConfigProblem({ type: "http", method: "HEAD", changePaths: ["$.a"] })).toMatch(/body/);
     expect(fieldConfigProblem({ type: "tcp", method: "GET", changePaths: ["$.a"] })).toMatch(/HTTP/);
   });

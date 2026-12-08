@@ -107,8 +107,10 @@ describe.skipIf(!url)("field change notifications", () => {
     expect(messages[0]).not.toHaveProperty("incident");
     expect((await load(m.id)).status).toBe("up");
     expect(await db.query("select id from incident where monitor_id=$1", [m.id])).toEqual([]);
-    await checkOne(db.repo, await load(m.id));
+    const settled = await load(m.id);
+    await checkOne(db.repo, settled);
     expect(messages).toHaveLength(1);
+    expect((await load(m.id)).changeGeneration).toBe(settled.changeGeneration);
     body = 'invalid JSON';
     await checkOne(db.repo, await load(m.id));
     expect((await load(m.id)).changeBaseline).toEqual({ "$.version": { found: true, value: "v2" } });
@@ -178,5 +180,29 @@ describe.skipIf(!url)("field change notifications", () => {
     await db.query("delete from maintenance_window where id=$1", [window.id]);
     await checkOne(db.repo, await load(m.id));
     expect(messages).toHaveLength(0);
+  });
+  it("keeps the baseline across a pause or a schedule change, so a change in between is still reported", async () => {
+    const m = await monitor(); await checkOne(db.repo, m);
+    await db.repo.updateMonitor(org, m.id, null, { paused: true });
+    body = '{"version":"v2"}';
+    await db.repo.updateMonitor(org, m.id, null, { paused: false, intervalSec: 120 });
+    expect((await load(m.id)).changeBaseline).toEqual({ "$.version": { found: true, value: "v1" } });
+    await checkOne(db.repo, await load(m.id));
+    expect(messages).toHaveLength(1);
+    await db.repo.updateMonitor(org, m.id, null, { target: base + "/other" });
+    expect((await load(m.id)).changeBaseline).toBeNull();
+  });
+  it("sends field changes only to webhooks that subscribe to them by name", async () => {
+    const all = await db.repo.createChannel(org, projectId, { name: "All", type: "webhook", enabled: true, autoEnable: false,
+      config: { url: base + "/hook", secret: newWebhookSecret() } });
+    const off = await db.repo.createChannel(org, projectId, { name: "Off", type: "webhook", enabled: false, autoEnable: false,
+      config: { url: base + "/hook", events: ["monitor.changed"], secret: newWebhookSecret() } });
+    const m = await monitor();
+    await db.query("update monitor set channel_ids=array[$1::uuid,$2::uuid,$3::uuid] where id=$4", [channelId, all.id, off.id, m.id]);
+    await checkOne(db.repo, await load(m.id));
+    body = '{"version":"v2"}';
+    await checkOne(db.repo, await load(m.id));
+    expect(messages).toHaveLength(1);
+    expect(await db.query("select channel_id from mcp_alert_outbox where monitor_id=$1", [m.id])).toEqual([{ channel_id: channelId }]);
   });
 });

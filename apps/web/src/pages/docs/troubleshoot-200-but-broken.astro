@@ -54,8 +54,8 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
 
     <h2 id="field-changes">Notify when a field changes</h2>
     <p>Under <strong>Field change alerts</strong>, add up to 10 JSON paths such as <code>$.version</code>, or set <code>"changePaths": ["$.version"]</code> through the API. Use <code>$</code> to watch the whole response: JSON compares by content; plain text and HTML compare exactly, including whitespace. The first valid response establishes a baseline. Later changes notify the monitor's workspace channels with the previous and current values, without creating an incident or changing uptime. Failed deliveries are retried.</p>
-    <p>Missing fields differ from null. Objects compare by content, regardless of key order; arrays retain their order and values retain their JSON types. Non-JSON responses preserve JSON subfield baselines while <code>$</code> can still update. Failed checks and a serialized field snapshot larger than 16,384 characters preserve the last baseline. In API flows, paths read the first response and update only after every step passes. HEAD requests cannot watch fields.</p>
-    <p>All selected regions must succeed and agree before the baseline advances. A fallback check does not update it. Editing request or detection settings resets the baseline. During maintenance or an outage of a dependency, values update silently. Field changes do not notify public status-page subscribers. Webhook channels can select <code>monitor.changed</code> events; update remote probes before enabling this feature.</p>
+    <p>Missing fields differ from null. Objects compare by content, regardless of key order; arrays retain their order and values retain their JSON types. Non-JSON responses preserve JSON subfield baselines while <code>$</code> can still update. Failed checks preserve the last baseline. Values are kept in a snapshot of at most 16,384 characters; a field that does not fit keeps its last baseline while the other fields still update. In API flows, paths read the first response and update only after every step passes. HEAD requests cannot watch fields.</p>
+    <p>All selected regions must succeed and agree before the baseline advances. A fallback check does not update it. Editing the request, its target or the watched paths resets the baseline; pausing, resuming or changing the interval or regions keeps it. During maintenance or an outage of a dependency, values update silently. Field changes do not notify public status-page subscribers. Disabled channels are skipped. A webhook receives field changes only when its event list names <code>monitor.changed</code>; a webhook left on all events does not. PagerDuty receives them as change events, which do not page anyone. Update remote probes before enabling this feature.</p>
 
     <h2 id="tips">Make the check meaningful</h2>
     <ul>
@@ -96,8 +96,8 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
 
     <h2 id="field-changes-zh">字段变化时提醒</h2>
     <p>在<strong>字段变化提醒</strong>中添加最多 10 个 JSON 路径，例如 <code>$.version</code>；也可以通过 API 设置 <code>"changePaths": ["$.version"]</code>。使用 <code>$</code> 监听整个响应：JSON 按内容比较，纯文本和 HTML 逐字比较，包含空白差异。首次有效响应只建立基准，后续变化会通过监控的工作区通知渠道发送变化前后的值，不创建故障事件，也不影响在线率。发送失败会重试。</p>
-    <p>字段缺失与 null 不同。对象忽略键的顺序，数组保留顺序，数值和字符串按各自类型比较。响应不是有效 JSON 时，子字段保留上次基准，<code>$</code> 仍可更新。检测失败，或字段快照序列化后超过 16,384 个字符时，保留上次基准。API 多步骤检测读取首次响应中的字段，全部步骤通过后才更新基准。HEAD 请求无法监听字段。</p>
-    <p>多区域检测要求所选区域全部成功且字段值一致；回退到其他位置的检测不更新基准。修改请求或检测设置后会重新建立基准。维护期间或上游依赖故障时，静默更新字段值。变化提醒不发送给公开状态页订阅者。Webhook 可选择 <code>monitor.changed</code> 事件；使用远程探针时需先更新探针。</p>
+    <p>字段缺失与 null 不同。对象忽略键的顺序，数组保留顺序，数值和字符串按各自类型比较。响应不是有效 JSON 时，子字段保留上次基准，<code>$</code> 仍可更新。检测失败时保留上次基准。字段值保存在不超过 16,384 个字符的快照中；放不下的字段保留上次基准，其他字段照常更新。API 多步骤检测读取首次响应中的字段，全部步骤通过后才更新基准。HEAD 请求无法监听字段。</p>
+    <p>多区域检测要求所选区域全部成功且字段值一致；回退到其他位置的检测不更新基准。修改请求、目标地址或监听路径后会重新建立基准；暂停、恢复，或修改检测间隔、区域时保留基准。维护期间或上游依赖故障时，静默更新字段值。变化提醒不发送给公开状态页订阅者。已停用的渠道不会收到提醒。Webhook 只有在事件列表中明确选择 <code>monitor.changed</code> 时才会收到字段变化，接收全部事件的 Webhook 不会收到。PagerDuty 以变更事件（change event）接收，不会触发呼叫。使用远程探针时需先更新探针。</p>
 
     <h2 id="tips-zh">让检测有意义</h2>
     <ul>

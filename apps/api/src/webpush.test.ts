@@ -109,11 +109,6 @@ describe("VAPID", () => {
 });
 
 describe("the notification", () => {
-  it("opens the monitor for independent field changes", () => {
-    expect(buildWebPayload({ kind: "monitor.changed", monitor: ev.monitor, title: "{name}: fields changed", body: "{changes}", vars: { name: "API", changes: "v1 → v2" } }, "org1", "en")).toMatchObject({
-      title: "API: fields changed", body: "v1 → v2", url: "https://app.example.com/app/monitors/m1", tag: "m1", incidentId: null, kind: "monitor.changed",
-    });
-  });
   it("carries the alert's words in the browser's language and opens the incident", () => {
     const en = buildWebPayload(ev, "org1", "en");
     expect(en).toMatchObject({ title: "API is down", body: "HTTP 503", url: `https://app.example.com/app/incidents/${ev.incident.id}`, tag: "m1", kind: "incident.opened" });
