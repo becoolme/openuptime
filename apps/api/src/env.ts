@@ -4,6 +4,10 @@ import type { Entitlements } from "./entitlements";
 import type { CheckQueue } from "./scheduler";
 
 export type Bindings = {
+  /** Deployment storage choice; omitted keeps the existing PostgreSQL backend. */
+  DATABASE_PROVIDER?: "postgres" | "d1";
+  /** Cloudflare D1 binding; required only when DATABASE_PROVIDER=d1. */
+  DB?: D1Database;
   /** Cloudflare Hyperdrive binding (production). */
   HYPERDRIVE?: { connectionString: string };
   /** Direct connection string (local dev / non-Cloudflare). */
@@ -125,6 +129,9 @@ export type Variables = {
 export type AppEnv = { Bindings: Bindings; Variables: Variables };
 
 export function connectionString(env: Bindings): string {
+  if (env.DATABASE_PROVIDER && env.DATABASE_PROVIDER !== "postgres") {
+    throw new Error(env.DATABASE_PROVIDER === "d1" ? "D1 requires a Cloudflare Workers DB binding; Node and Docker use PostgreSQL" : "Unknown DATABASE_PROVIDER");
+  }
   const cs = env.HYPERDRIVE?.connectionString ?? env.DATABASE_URL;
   if (!cs) throw new Error("No database configured: bind HYPERDRIVE or set DATABASE_URL");
   return cs;

@@ -1,0 +1,25 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "openuptime-api",
+  "main": "src/worker.ts",
+  "compatibility_date": "2026-09-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "triggers": { "crons": ["* * * * *"] },
+  "d1_databases": [{
+    "binding": "DB",
+    "database_name": "openuptime",
+    // Run: pnpm exec wrangler d1 create openuptime --config wrangler.d1.jsonc
+    "database_id": "replace-with-your-database-id",
+    "migrations_dir": "../../packages/db-d1/drizzle"
+  }],
+  "queues": {
+    "producers": [{ "binding": "CHECK_QUEUE", "queue": "openuptime-checks" }],
+    "consumers": [{ "queue": "openuptime-checks", "max_batch_size": 1, "max_batch_timeout": 1, "max_retries": 2, "max_concurrency": 20 }]
+  },
+  "send_email": [{ "name": "EMAIL", "remote": true }],
+  "vars": {
+    "DATABASE_PROVIDER": "d1",
+    "BETTER_AUTH_URL": "https://status.example.com",
+    "WEB_ORIGIN": "https://status.example.com"
+  }
+}

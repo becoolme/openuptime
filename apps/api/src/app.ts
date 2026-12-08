@@ -1,11 +1,11 @@
-import type { OpenDatabase } from "@openuptime/repo";
+import type { Database, OpenDatabase } from "@openuptime/repo";
 import { isLang } from "./mail-i18n";
 import { pingAvailable } from "./ping";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, turnstile } from "./auth";
-import { connectionString, type AppEnv } from "./env";
+import { connectionString, type AppEnv, type Bindings } from "./env";
 import { lazy } from "./lazy";
 import { mountMcp } from "./mcp-route";
 import { rejectInAllProjects, requireOrg } from "./middleware";
@@ -31,7 +31,7 @@ import { runDueChecks } from "./scheduler";
 import { acceptHeartbeat } from "./heartbeat";
 import { agent, servers } from "./routes/servers";
 
-export function createApp(openDatabase: OpenDatabase, options: { edition?: Edition } = {}) {
+export function createApp(openDatabase: OpenDatabase, options: { edition?: Edition; resolveDatabase?: (env: Bindings, opts: { max: number }) => Database } = {}) {
   const edition = options.edition ?? community;
   const app = new Hono<AppEnv>();
 
@@ -48,7 +48,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     configureProbes(c.env);
     configureApns(c.env);
     configureWebPush(c.env);
-    const database = openDatabase(connectionString(c.env), { max: 1 });
+    const database = options.resolveDatabase ? options.resolveDatabase(c.env, { max: 1 }) : openDatabase(connectionString(c.env), { max: 1 });
     c.set("repo", database.repo);
     c.set("database", database);
     // most requests (heartbeats, public status pages, API keys) never touch the session library: build it on first use

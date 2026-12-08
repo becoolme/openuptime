@@ -8,7 +8,8 @@
     "db:generate": "pnpm --filter @openuptime/db-pg generate",
     "db:migrate": "pnpm --filter @openuptime/db-pg migrate",
     "typecheck": "pnpm -r typecheck",
-    "dev:ui-docs": "pnpm --filter @openuptime/ui-docs dev"
+    "dev:ui-docs": "pnpm --filter @openuptime/ui-docs dev",
+    "db:d1:generate": "pnpm --filter @openuptime/db-d1 generate && node scripts/gen-d1-migrations.mjs"
   },
   "license": "MIT",
   "repository": {

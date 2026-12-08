@@ -30,6 +30,8 @@
   // Cloudflare Email Service: onboard your sending domain in the dashboard (Email Sending), then set EMAIL_FROM.
   "send_email": [{ "name": "EMAIL", "remote": true }],
   "vars": {
+    // D1 deployment: use wrangler.d1.jsonc instead.
+    "DATABASE_PROVIDER": "postgres",
     // sender address; optional (without it emails are written to the log)
     "EMAIL_FROM": "alerts@example.com",
     // days a team invitation stays valid (default 7)
