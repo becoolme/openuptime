@@ -2,6 +2,7 @@ import type { IncidentDiagnostics, Monitor, RegionResult, Repo, McpCheckDiagnost
 import { dispatchAlert, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
 import type { CheckOutcome } from "./checker";
 import { enqueueMcpAlert, drainMcpAlerts } from "./mcp-outbox";
+import { acceptFieldValues, fieldValuesUnchanged } from "./field-change-alerts";
 import { sendMonthlyReports } from "./reports";
 import { measure, type Measured } from "./probes";
 import { creditCost, unmetered, type Entitlements } from "./entitlements";
@@ -202,6 +203,16 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
     // Failure here cannot lose the notification: its recipient tasks committed with the incident.
     await step("MCP alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
     return;
+  }
+  // the common case, an unchanged response, needs no row lock: the baseline it matches cannot have been lost
+  if (m.type === "http" && m.changePaths?.length && out.ok && out.fieldValues && !fieldValuesUnchanged(m, out.fieldValues)) {
+    const queued = await repo.withFieldResult(m, async (tx, current) => {
+      // Both baseline and delivery tasks are durable before any provider is called.
+      const suppressed = await tx.underMaintenance(current) || await dependencyDown(tx, current);
+      return acceptFieldValues(tx, current, out.fieldValues!, suppressed);
+    });
+    // tasks a crashed run left behind are picked up by the periodic outbox sweep
+    if (queued) await step("field change alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
   }
   await applyMeasured(repo, m, { out, results, note: regionNote }, entitlements, scheduled);
 }

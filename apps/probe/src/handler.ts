@@ -1,6 +1,7 @@
 import { mcpConfigSchema, mcpToolsSchema } from "../../api/src/mcp-config";
 import { HTTP_METHODS, HTTP_REQUEST_CAPABILITY, requestBodyProblem } from "../../api/src/http-request";
 import { runCheck, type CheckInput } from "../../api/src/checker";
+import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, changePathsSchema, fieldConfigProblem } from "../../api/src/field-changes";
 import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, jsonAssertionsSchema } from "../../api/src/json-assert";
 import { KEYWORD_MODES, KEYWORD_REGEX_CAPABILITY, keywordProblem, MAX_KEYWORD_LENGTH } from "../../api/src/keyword";
 import { API_FLOW_CAPABILITY, apiFlowSchema } from "../../api/src/api-flow";
@@ -51,6 +52,10 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
   if (entries.length > 50 || entries.some(([k, v]) => typeof v !== "string" || k.length > 100 || v.length > (o.type === "mcp" && k.toLowerCase() === "authorization" ? 8200 : 2000))) return { error: "headers are not acceptable" };
   const wsMessage = o.wsMessage ?? null;
   if (wsMessage !== null && (typeof wsMessage !== "string" || wsMessage.length > 2000)) return { error: "wsMessage must be a string" };
+  const changePaths = changePathsSchema.safeParse(o.changePaths ?? []);
+  if (!changePaths.success) return { error: "changePaths are not acceptable" };
+  const fieldProblem = fieldConfigProblem({ type: String(o.type), method: String(method), changePaths: changePaths.data });
+  if (fieldProblem) return { error: fieldProblem };
   const jsonAssertions = jsonAssertionsSchema.safeParse(o.jsonAssertions ?? []);
   if (!jsonAssertions.success) return { error: "jsonAssertions are not acceptable" };
   const apiFlow = o.type === "http" && o.apiFlow != null ? apiFlowSchema.safeParse(o.apiFlow) : null;
@@ -65,7 +70,7 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
     input: {
       type: o.type, target: o.target, method, expectedStatus: expectedStatus as number, acceptedStatuses: acceptedStatuses as string | null, timeoutMs: timeoutMs as number,
       keyword: keyword as string | null, keywordMode, expectedLocation: expectedLocation as string | null, headers: Object.fromEntries(entries) as Record<string, string>,
-      wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data,
+      wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data, changePaths: changePaths.data,
       ...(apiFlow?.success ? { apiFlow: apiFlow.data } : {}),
       ...(mcpConfig?.success ? { mcpConfig: mcpConfig.data } : {}),
       ...(mcpBaseline?.success ? { mcpBaseline: mcpBaseline.data } : {}),
@@ -79,7 +84,7 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
  * function is deployed to.
  */
 export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string }): Promise<Response> {
-  if (req.method === "GET") return json(200, { ok: true, region: o.region ?? null, capabilities: [HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
+  if (req.method === "GET") return json(200, { ok: true, region: o.region ?? null, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
   if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint" });
   if (!o.secret) return json(503, { error: "Probe has no PROBE_SECRET configured" });
   const declared = req.headers.get("content-length");

@@ -51,7 +51,7 @@ const VIRTUAL = "browser-here";
 /** The channels a workspace gets by default carry English names; show them in the reader's language. */
 const shownName = (c: Channel) => c.name === "Browser notifications" || c.name === "Mobile app" || c.name === "Email" ? t(c.name) : c.name;
 /** The alerts a webhook can take; none chosen means all of them. */
-const HOOK_EVENTS = [{ id: "incident.opened", label: "Down" }, { id: "incident.resolved", label: "Recovered" }, { id: "incident.escalated", label: "Escalated" }];
+const HOOK_EVENTS = [{ id: "incident.opened", label: "Down" }, { id: "incident.resolved", label: "Recovered" }, { id: "incident.escalated", label: "Escalated" }, { id: "monitor.changed", label: "Field change alerts" }];
 const dest = (c: Channel) => c.type === "push" ? t("App on members' phones") : c.type === "browser" ? t("Members' browsers") : c.type === "bark" ? (c.config.url ?? "api.day.app").replace(/^https?:\/\//, "") : c.type === "ntfy" ? `${(c.config.url ?? "").replace(/^https?:\/\//, "").split("/")[0]}/${c.config.topic ?? ""}` : c.config.url?.replace(/^https?:\/\//, "") ?? c.config.to ?? (c.config.chatId ? `chat ${c.config.chatId}` : c.config.routingKey ? "routing key ••••" : "");
 
 export default function Alerting() {
@@ -275,7 +275,7 @@ export default function Alerting() {
                   <b style={{ fontWeight: 500 }}>{d.channelName}</b>
                   <small>
                     {everything && <ProjectBadge id={d.projectId} projects={projects} />}
-                    {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
+                    {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "monitor.changed" ? t("Field change alerts") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
                     {d.monitorName && d.kind !== "test" ? ` · ${d.monitorName}` : ""} · {ago(d.createdAt)}
                   </small>
                   {reason && d.kind !== "incident.muted" && <small className="mono" style={{ color: state === "failed" ? "var(--down)" : "var(--muted)", wordBreak: "break-word" }}>{reason.startsWith("skipped: email allowance") ? t("Skipped: email allowance used up for this period") : reason}</small>}

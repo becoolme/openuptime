@@ -294,5 +294,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0058_narrow_vindicator",
     "when": 1795906304966,
     "sql": "ALTER TABLE \"project\" ADD COLUMN \"alerting_custom\" boolean DEFAULT false NOT NULL;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"reminder_interval_min\" integer;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"reminder_email\" boolean DEFAULT false NOT NULL;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"escalation\" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint\n-- projects that already have repeats or escalation keep them as their own settings; the rest follow the workspace default (off until set)\nUPDATE \"project\" SET \"alerting_custom\" = true WHERE \"reminder_interval_min\" IS NOT NULL OR \"reminder_email\" OR \"escalation\" <> '[]'::jsonb;\n"
+  },
+  {
+    "tag": "0059_aspiring_madame_masque",
+    "when": 1796687831485,
+    "sql": "ALTER TABLE \"monitor\" ADD COLUMN \"change_paths\" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint\nALTER TABLE \"monitor\" ADD COLUMN \"change_baseline\" jsonb;--> statement-breakpoint\nALTER TABLE \"monitor\" ADD COLUMN \"change_generation\" integer DEFAULT 0 NOT NULL;"
   }
 ];

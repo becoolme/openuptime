@@ -16,7 +16,9 @@ import {
   type Repo,
   type ImportResult,
   type Scope,
-  type McpAlertTask,
+  type DurableAlertTask,
+  type NewMcpAlertTask,
+  type NewFieldAlertTask,
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
@@ -52,6 +54,32 @@ const notMcpOutbox = sql`not exists (select 1 from mcp_alert_outbox q where q.id
 
 /** Seconds into its interval at which a monitor is checked: stable per monitor, spread evenly across monitors. */
 const phaseSec = sql`mod(('x' || substr(md5(${schema.monitor.id}::text), 1, 8))::bit(32)::bigint, ${schema.monitor.intervalSec})`;
+
+/** Legacy MCP and independent HTTP notifications share recipient leases, quotas and retry history. */
+async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldAlertTask)[]) {
+  if (!tasks.length) return;
+  // Deterministic IDs make retries idempotent without serializing thousands of subscriber inserts.
+  const pending = await Promise.all(tasks.map(async task => ({ ...task, id: await mcpTaskId(task.eventKey, task.recipient) })));
+  pending.sort((a, b) => a.id.localeCompare(b.id));
+  const ids = [...new Set(tasks.flatMap(task => task.channelId ? [task.channelId] : []))];
+  const channels = ids.length ? await db.select({ id: schema.alertChannel.id, orgId: schema.alertChannel.organizationId, name: schema.alertChannel.name, type: schema.alertChannel.type })
+    .from(schema.alertChannel).where(inArray(schema.alertChannel.id, ids)) : [];
+  const byId = new Map(channels.map(channel => [channel.id, channel]));
+  await db.transaction(async tx => {
+    for (let offset = 0; offset < pending.length; offset += 200) {
+      const batch = pending.slice(offset, offset + 200);
+      await tx.insert(schema.alertDelivery).values(batch.map(task => {
+        const found = task.channelId ? byId.get(task.channelId) : undefined;
+        const channel = found?.orgId === task.organizationId ? found : undefined;
+        return { id: task.id, organizationId: task.organizationId, projectId: task.event.monitor.projectId, channelId: task.channelId,
+          channelName: channel?.name ?? (task.channelId ? "Removed channel" : "Status page subscriber"), channelType: channel?.type ?? "email",
+          kind: task.event.kind, incidentId: task.event.kind === "monitor.changed" ? null : task.event.incident.id, monitorName: task.event.monitor.name, ok: false, status: "pending" as const, attempts: 0 };
+      })).onConflictDoNothing({ target: schema.alertDelivery.id });
+      await tx.insert(schema.mcpAlertOutbox).values(batch.map(task => ({ ...task, deliveryId: task.id })))
+        .onConflictDoNothing({ target: [schema.mcpAlertOutbox.eventKey, schema.mcpAlertOutbox.recipient] });
+    }
+  });
+}
 
 /** Postgres implementation of the storage contract, on drizzle + postgres.js. */
 export function createRepo(db: DbExecutor): Repo {
@@ -564,7 +592,7 @@ export function createRepo(db: DbExecutor): Repo {
           delete effective.status;
           delete effective.nextCheckAt;
         }
-        const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "apiFlow", "headers", "wsMessage", "mcpConfig"];
+        const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
         const comparable = (key: string, value: unknown) => JSON.stringify(
           key === "regions" && Array.isArray(value) ? [...value].sort()
             : key === "mcpConfig" ? comparableMcpConfig(value as import("@openuptime/repo").McpConfig | null | undefined) : value,
@@ -580,7 +608,11 @@ export function createRepo(db: DbExecutor): Repo {
           && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
         const resetMcpObservation = resetMcpBaseline || (current.type === "mcp" && effective.mcpConfig !== undefined
           && comparable("mcpConfig", effective.mcpConfig) !== comparable("mcpConfig", current.mcpConfig));
-        const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+        // Field values depend on what is requested, not on when or where: pausing, the interval or regions keep the
+        // baseline, so a change made while paused is still reported on the first check after resuming.
+        const resetFieldBaseline = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key)
+          && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+        const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
           .where(eq(schema.monitor.id, id)).returning();
         if (changed) {
           const at = await coverageTime(tx, id);
@@ -789,6 +821,19 @@ export function createRepo(db: DbExecutor): Repo {
         await db.delete(t).where(and(eq(t.monitorId, snapshot.id), eq(t.leaseToken, leaseToken)));
       }
     },
+    async withFieldResult(snapshot, apply) {
+      return db.transaction(async tx => {
+        const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
+          eq(schema.monitor.organizationId, snapshot.organizationId))).for("update");
+        if (!current || current.type !== "http" || current.paused || current.coverageRevision !== (snapshot.coverageRevision ?? 0)
+          || current.runGeneration !== (snapshot.runGeneration ?? 0)
+          || current.changeGeneration !== (snapshot.changeGeneration ?? 0)) return null;
+        return apply(createRepo(tx), current);
+      });
+    },
+    async setFieldBaseline(id, values, generation) {
+      await db.update(schema.monitor).set({ changeBaseline: values, changeGeneration: generation + 1 }).where(eq(schema.monitor.id, id));
+    },
     async withMcpResult(snapshot, apply) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
@@ -896,30 +941,8 @@ export function createRepo(db: DbExecutor): Repo {
         severity: row.mcp?.changes.length || row.mcp?.drift?.some(d => d.severity === "breaking") ? "breaking" : row.mcp?.drift?.some(d => d.severity === "warning") ? "warning" : "info",
         changes: row.mcp?.changes ?? [], drift: row.mcp?.drift ?? [] })) } satisfies McpHistory;
     },
-    async enqueueMcpAlerts(tasks) {
-      if (!tasks.length) return;
-      // Deterministic IDs make retries idempotent without serializing thousands of subscriber inserts.
-      const pending = await Promise.all(tasks.map(async task => ({ ...task, id: await mcpTaskId(task.eventKey, task.recipient) })));
-      pending.sort((a, b) => a.id.localeCompare(b.id));
-      const ids = [...new Set(tasks.flatMap(task => task.channelId ? [task.channelId] : []))];
-      const channels = ids.length ? await db.select({ id: schema.alertChannel.id, orgId: schema.alertChannel.organizationId, name: schema.alertChannel.name, type: schema.alertChannel.type })
-        .from(schema.alertChannel).where(inArray(schema.alertChannel.id, ids)) : [];
-      const byId = new Map(channels.map(channel => [channel.id, channel]));
-      await db.transaction(async tx => {
-        for (let offset = 0; offset < pending.length; offset += 200) {
-          const batch = pending.slice(offset, offset + 200);
-          await tx.insert(schema.alertDelivery).values(batch.map(task => {
-            const found = task.channelId ? byId.get(task.channelId) : undefined;
-            const channel = found?.orgId === task.organizationId ? found : undefined;
-            return { id: task.id, organizationId: task.organizationId, projectId: task.event.monitor.projectId, channelId: task.channelId,
-              channelName: channel?.name ?? (task.channelId ? "Removed channel" : "Status page subscriber"), channelType: channel?.type ?? "email",
-              kind: task.event.kind, incidentId: task.event.incident.id, monitorName: task.event.monitor.name, ok: false, status: "pending" as const, attempts: 0 };
-          })).onConflictDoNothing({ target: schema.alertDelivery.id });
-          await tx.insert(schema.mcpAlertOutbox).values(batch.map(task => ({ ...task, deliveryId: task.id })))
-            .onConflictDoNothing({ target: [schema.mcpAlertOutbox.eventKey, schema.mcpAlertOutbox.recipient] });
-        }
-      });
-    },
+    enqueueMcpAlerts: tasks => enqueueAlerts(db, tasks),
+    enqueueFieldAlerts: tasks => enqueueAlerts(db, tasks),
     async claimMcpAlerts(limit, monitorId, options) {
       const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
       return db.transaction(async tx => {
@@ -955,7 +978,7 @@ export function createRepo(db: DbExecutor): Repo {
               ${monitorId ? sql`and q.monitor_id = ${monitorId}` : sql``}
               and not exists (select 1 from mcp_alert_outbox prior where prior.monitor_id = q.monitor_id and prior.recipient = q.recipient
                 and prior.sequence < q.sequence and prior.status in ('pending','leased'))
-            order by q.sequence limit ${Math.min(100, Math.max(1, limit))} for update of q skip locked)`)).returning() as McpAlertTask[];
+            order by q.sequence limit ${Math.min(100, Math.max(1, limit))} for update of q skip locked)`)).returning() as DurableAlertTask[];
       });
     },
     async finishMcpAlert(id, leaseToken, result) {

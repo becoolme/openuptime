@@ -18,6 +18,7 @@ import { KEYWORD_MODES, keywordProblem, MAX_KEYWORD_LENGTH } from "../keyword";
 import { IMPORT_FORMATS, convertRecord, detectFormat, monitorsOf, type ImportFormat } from "../import-formats";
 
 import { mcpConfigPatchSchema, mcpConfigSchema } from "../mcp-config";
+import { changePathsSchema, fieldConfigProblem } from "../field-changes";
 import { jsonAssertionsSchema } from "../json-assert";
 import { MAX_STATUS_SPEC_LENGTH, parseStatusSpec } from "../status-spec";
 import { apiFlowSchema, fillBlank, flowHasMask, flowHasSecrets, maskFlow, restoreFlow } from "../api-flow";
@@ -67,6 +68,7 @@ const fields = {
   keywordMode: z.enum(KEYWORD_MODES).describe("contains or absent: the HTTP response body (or the WebSocket message) must or must not contain keyword as plain text. matches or not_matches: keyword is an RE2 regular expression that must or must not match somewhere in it; (?i) at the start ignores case. Backreferences and lookarounds are not supported."),
   // an absolute http(s) URL or a path; blank means "any destination"
   expectedLocation: z.string().trim().max(2048).refine((v) => v === "" || v.startsWith("/") || /^https?:\/\/\S+$/i.test(v), "Use a full http(s) URL or a path starting with /").transform((v) => v || null).nullable().describe("For an expected HTTP redirect (3xx), require this Location URL or path; null or empty string accepts any destination."),
+  changePaths: changePathsSchema.describe("HTTP only: up to 10 paths. $ watches the whole response (JSON, plain text or HTML); other paths select JSON fields. Notify when a value changes since the last valid response, without changing uptime status. First response establishes the baseline."),
   jsonAssertions: jsonAssertionsSchema.describe("HTTP only: up to 10 checks on the JSON response body, all of which must hold. path is like $.data.status or $.items[0].id; op is equals, not_equals, contains, exists, not_exists, greater_than or less_than; value is compared as text, number, boolean or null to match the JSON value. Optional type (any, string, number or boolean) makes equals, not_equals and contains strict about the JSON type; optional status is a status list such as 2xx or 200,429 that limits the assertion to those response statuses, so one monitor can accept 200 and 429 and only assert on the 200 body. A supplied list replaces the existing one."),
   apiFlow: apiFlowSchema.nullable().describe("HTTP only: a multi-step API check. The monitor's own request runs first, then up to 5 steps in order; the check fails at the first request that fails. extract reads values ({ name, from: json with a $.path, or header with a header name }) from an answer; a later step uses them as {{name}} in its URL path or query, header values and body, never in the host. Each step has name, method, url, headers, body, expectedStatus, jsonAssertions and extract. The monitor's timeout covers all requests together. Read values are treated as secrets and removed from errors. Step header values and bodies are masked for members who are not owners or admins; masked values keep the stored ones of the step at the same position. Null removes the steps."),
   headers: z.record(z.string().max(100), z.string().max(2000)).describe("HTTP (or WebSocket handshake) request headers; replaces the header map. An empty object removes all custom headers. Existing masked values preserve stored secrets."),
@@ -106,6 +108,7 @@ const body = z.object({
   keywordMode: fields.keywordMode.default("contains"),
   expectedLocation: fields.expectedLocation.default(null),
   jsonAssertions: fields.jsonAssertions.default([]),
+  changePaths: fields.changePaths.default([]),
   apiFlow: fields.apiFlow.default(null),
   headers: fields.headers.default({}),
   wsMessage: fields.wsMessage.default(null),
@@ -182,7 +185,7 @@ const pingProblem = (v: { type: string; target: string }) => v.type === "ping" &
 const flowProblem = (v: { type: string; apiFlow?: unknown }) => v.apiFlow && v.type !== "http" ? "API steps are available for HTTP monitors only" : null;
 const creationProblem = (v: z.infer<typeof body>) => v.requestBody === MASK ? "A masked request body cannot be imported or created; supply the original body"
   : flowHasMask(v.apiFlow) ? "Masked step headers or bodies cannot be imported or created; supply the original values"
-  : pingProblem(v) ?? flowProblem(v) ?? rpcProblem(v) ?? mcpProblem(v) ?? requestBodyProblem(v) ?? (v.keyword ? keywordProblem(v.keyword, v.keywordMode) : null);
+  : fieldConfigProblem(v) ?? pingProblem(v) ?? flowProblem(v) ?? rpcProblem(v) ?? mcpProblem(v) ?? requestBodyProblem(v) ?? (v.keyword ? keywordProblem(v.keyword, v.keywordMode) : null);
 
 /** Every step URL is held to the same target rules as the monitor's own; placeholders cannot reach the host. */
 async function flowTargetProblem(type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[]) {
@@ -307,8 +310,17 @@ function withoutOAuthSecrets(config: McpConfig | null | undefined, o: { clientSe
   return { ...config, oauth: { ...oauth, ...(o.clientSecret || clientSecret === undefined ? {} : { clientSecret }) } };
 }
 /** Request headers and bodies (often tokens) are shown to owners and admins only. */
-const shown = async <T extends { headers?: Record<string, string> | null; requestBody?: string | null; type?: string; mcpConfig?: McpConfig | null; apiFlow?: import("@openuptime/repo").ApiFlow | null }>(c: Context<AppEnv>, rows: T[]): Promise<T[]> =>
-  (await isManager(c)) ? rows.map((m) => m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) : rows.map((m) => ({ ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}), ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}), ...(m.apiFlow ? { apiFlow: maskFlow(m.apiFlow) } : {}) }));
+const shown = async <T extends { headers?: Record<string, string> | null; requestBody?: string | null; type?: string; mcpConfig?: McpConfig | null; apiFlow?: import("@openuptime/repo").ApiFlow | null }>(c: Context<AppEnv>, rows: T[]): Promise<T[]> => {
+  const manager = await isManager(c);
+  return rows.map(row => {
+    // Response values are runtime state, not public monitor configuration.
+    const { changeBaseline: _baseline, changeGeneration: _generation, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number };
+    if (manager) return (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) as T;
+    return { ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}),
+      ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}),
+      ...(m.apiFlow ? { apiFlow: maskFlow(m.apiFlow) } : {}) } as T;
+  });
+};
 
 /** Source fields that look like credentials: a record carrying one is refused rather than imported without its authentication. */
 const CREDENTIAL_KEY = /auth|user|pass|secret|token|cred|bearer|oauth/i;
@@ -588,8 +600,14 @@ export const monitors = new Hono<AppEnv>()
       if (!current) return c.json({ error: "Not found" }, 404);
       if (current.type !== "dns") Object.assign(v, DNS_DEFAULTS);
     }
+    if (v.changePaths !== undefined || v.method !== undefined) {
+      const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
+      if (!current) return c.json({ error: "Not found" }, 404);
+      const invalid = fieldConfigProblem({ ...current, ...v });
+      if (invalid) return c.json({ error: invalid }, 400);
+    }
     // Retaining stored headers or a body also retains their access rights: only managers may change the request around them.
-    if (v.headers !== undefined || v.target !== undefined || v.method !== undefined || v.wsMessage !== undefined || v.requestBody !== undefined || v.apiFlow !== undefined) {
+    if (v.headers !== undefined || v.target !== undefined || v.method !== undefined || v.wsMessage !== undefined || v.requestBody !== undefined || v.apiFlow !== undefined || v.changePaths !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (!current) return c.json({ error: "Not found" }, 404);
       if (v.headers) v.headers = restoreHeaders(v.headers, current.headers);
@@ -607,6 +625,8 @@ export const monitors = new Hono<AppEnv>()
         || (v.method !== undefined && v.method !== current.method)
         || (v.wsMessage !== undefined && v.wsMessage !== current.wsMessage)
         || (v.requestBody !== undefined && v.requestBody !== (current.requestBody ?? null))
+        // watched paths send parts of the authenticated response to the alert channels
+        || (v.changePaths !== undefined && !sameJson(v.changePaths, current.changePaths ?? []))
         || !sameJson(nextHeaders, current.headers)
         || !sameJson(nextFlow, current.apiFlow ?? null);
       if (retainsStored && changesRequest && !(await isManager(c))) {
@@ -714,5 +734,6 @@ export const monitors = new Hono<AppEnv>()
     }
     const run = await runInRegion(region, m, repo);
     if ("unreachable" in run) return c.json({ error: run.unreachable, code: "probe_unreachable", region }, 502);
-    return c.json({ ok: true, region, result: run.outcome });
+    const { fieldValues: _values, ...result } = run.outcome;
+    return c.json({ ok: true, region, result });
   });

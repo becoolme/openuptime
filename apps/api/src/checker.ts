@@ -12,6 +12,7 @@ import { apiFlowCheck } from "./api-flow";
 import { pingCheck, pingHost } from "./ping";
 import { assertionsForStatus, jsonAssertionProblem, NOT_JSON } from "./json-assert";
 import { statusAccepted, statusRule, statusRuleText } from "./status-spec";
+import { readFieldValues } from "./field-changes";
 import { keywordOutcome } from "./keyword";
 import type { ApiFlow, ApiStepResult, CheckDiagnosis, JsonAssertion } from "@openuptime/repo";
 import { bodyExcerpt, classifyError, DIAG_READ_BYTES, keptHeaders, safeHops, secretsOf } from "./diagnosis";
@@ -35,6 +36,7 @@ export type CheckInput = {
   expectedLocation?: string | null;
   /** http: checks on the JSON response body, all of which must hold */
   jsonAssertions?: JsonAssertion[];
+  changePaths?: string[];
   /** http: further requests made after this one, which can use values read from earlier answers */
   apiFlow?: ApiFlow | null;
   headers?: Record<string, string>;
@@ -46,6 +48,7 @@ export type CheckInput = {
 };
 export type CheckOutcome = {
   mcp?: McpObservation;
+  fieldValues?: Record<string, import("@openuptime/repo").FieldValue>;
   degraded?: boolean;
   domainExpiry?: DomainExpiry;
   ok: boolean;
@@ -183,7 +186,7 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
   }
   // an assertion with a status list (say 2xx) is skipped for other accepted statuses, whose body has other fields
   const asserts = assertionsForStatus(m.jsonAssertions ?? [], res.status);
-  if ((!m.keyword && !asserts.length && !seen) || m.method === "HEAD") {
+  if ((!m.keyword && !asserts.length && !m.changePaths?.length && !seen) || m.method === "HEAD") {
     if (!statusOk) {
       // the start of an error page usually names the cause; nothing more than that is downloaded
       const body = m.method === "HEAD" ? undefined : await readCapped(res, DIAG_READ_BYTES).catch(() => undefined);
@@ -209,7 +212,7 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
   if (failed === NOT_JSON && new TextEncoder().encode(body).byteLength >= MAX_BODY_BYTES) failed = `Response is larger than ${MAX_BODY_BYTES / 1_000_000} MB, too large to check as JSON`;
   if (failed) return fail("assertion", failed, latencyMs, body);
   if (seen) { seen.body = body; seen.headers = res.headers; }
-  return { ok: true, statusCode: res.status, latencyMs };
+  return { ok: true, statusCode: res.status, latencyMs, ...(m.changePaths?.length ? { fieldValues: readFieldValues(body, m.changePaths, res.headers.get("content-type")) } : {}) };
 }
 
 /** Cloudflare's socket API. The import fails anywhere else (Node, tests), whatever the runtime words the error as. */
