@@ -959,6 +959,8 @@ export interface Repo {
 
 /** An open database: the repo plus the pieces that are tied to a specific backend. */
 export interface Database {
+  /** SQL dialect for backend-specific authentication queries; omitted means PostgreSQL. */
+  dialect?: "postgres" | "sqlite";
   repo: Repo;
   /** The `database` option of Better Auth, built for this backend. */
   authDatabase: unknown;

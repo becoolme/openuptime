@@ -11,13 +11,16 @@
     "test": "vitest run",
     "build:node": "esbuild src/server.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/server.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\"",
     "start": "node dist/server.mjs",
-    "build:glama": "esbuild scripts/glama-api.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/glama-api.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\""
+    "build:glama": "esbuild scripts/glama-api.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/glama-api.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\"",
+    "dev:d1": "wrangler dev --config wrangler.d1.jsonc",
+    "deploy:d1": "wrangler deploy --config wrangler.d1.jsonc"
   },
   "dependencies": {
     "@better-auth/api-key": "1.7.7",
     "@better-auth/oauth-provider": "1.7.7",
     "@hono/node-server": "^2.1.4",
     "@hono/zod-validator": "^0.9.1",
+    "@openuptime/db-d1": "workspace:*",
     "@openuptime/db-pg": "workspace:*",
     "@openuptime/kit": "workspace:*",
     "@openuptime/mcp-rest": "workspace:*",

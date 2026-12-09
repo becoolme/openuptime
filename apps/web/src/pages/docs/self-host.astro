@@ -4,7 +4,7 @@ import Doc from "../../layouts/Doc.astro";
 <Doc titleZh="自托管：Cloudflare Workers 或 Docker" descriptionZh="在 Cloudflare Workers 加 Postgres 上运行 OpenUptime，或用一个 Docker 容器部署。" description="Run OpenUptime on Cloudflare Workers with Postgres, or in one Docker container." title="Self-host" updated="2026-11-02" toc>
   <div lang="en">
     <h1>Self-host OpenUptime</h1>
-    <p class="lede">Run your own copy on Cloudflare Workers or in Docker. Both use the same code and a Postgres database you control.</p>
+    <p class="lede">Run your own copy on Cloudflare Workers or in Docker. Docker uses PostgreSQL; Workers can use PostgreSQL or <a href="/docs/d1">D1</a>.</p>
     <p>Pick one:</p>
     <ul>
       <li><a href="#docker"><strong>Docker</strong></a>: one container plus Postgres, on any machine. Quickest to try.</li>
@@ -64,6 +64,7 @@ docker compose up -d --build</code></pre>
     </ul>
 
     <h2 id="cloudflare">Cloudflare Workers</h2>
+    <p>This section uses PostgreSQL. For D1, follow <a href="/docs/d1">the D1 deployment guide</a>.</p>
     <p>Two Workers: <code>openuptime-api</code> (the API under <code>/api/*</code>, the minute cron and the queue consumer) and <code>openuptime-web</code> (the site, which reaches the API through a service binding).</p>
     <h3>Requirements</h3>
     <ul>
@@ -240,7 +241,7 @@ PROBE_REGIONS={"us-east":"https://probe.example.app/api/probe/us-east","eu-centr
 
   <div lang="zh-CN">
     <h1>自托管 OpenUptime</h1>
-    <p class="lede">在 Cloudflare Workers 或 Docker 上运行你自己的实例。两种方式使用同一套代码和一个由你掌控的 Postgres 数据库。</p>
+    <p class="lede">在 Cloudflare Workers 或 Docker 上运行你自己的实例。Docker 使用 PostgreSQL，Workers 可选择 PostgreSQL 或 <a href="/docs/d1">D1</a>。</p>
     <p>二选一：</p>
     <ul>
       <li><a href="#docker-zh"><strong>Docker</strong></a>：一个容器加 Postgres，任意机器可跑，最适合快速试用。</li>
@@ -300,6 +301,7 @@ docker compose up -d --build</code></pre>
     </ul>
 
     <h2 id="cloudflare-zh">Cloudflare Workers</h2>
+    <p>本节使用 PostgreSQL。选择 D1 时，请参照 <a href="/docs/d1">D1 部署指南</a>。</p>
     <p>两个 Worker：<code>openuptime-api</code>（<code>/api/*</code> 下的 API、每分钟的 cron 和队列消费者）和 <code>openuptime-web</code>（站点本身，通过 service binding 访问 API）。</p>
     <h3>环境要求</h3>
     <ul>

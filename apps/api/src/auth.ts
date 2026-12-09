@@ -221,7 +221,9 @@ export function createAuth(database: Database, env: Bindings) {
             if (asked.includes("offline_access")) {
               const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(body.refresh_token)));
               const stored = btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-              const rows = await database.query<{ scopes: string }>("select array_to_string(scopes, ' ') as scopes from oauth_refresh_token where token = $1", [stored]);
+              const rows = await database.query<{ scopes: string }>(database.dialect === "sqlite"
+                ? "select (select group_concat(value, ' ') from json_each(scopes)) as scopes from oauth_refresh_token where token = $1"
+                : "select array_to_string(scopes, ' ') as scopes from oauth_refresh_token where token = $1", [stored]);
               const held = rows[0] ? String(rows[0].scopes).split(" ").filter(Boolean) : undefined;
               const kept = asked.filter((x) => x !== "offline_access");
               if (held && (!held.includes("offline_access") || !kept.length)) {

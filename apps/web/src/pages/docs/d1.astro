@@ -1,0 +1,83 @@
+---
+import Doc from "../../layouts/Doc.astro";
+---
+<Doc title="Cloudflare D1" titleZh="Cloudflare D1" description="Choose D1 as the storage provider for a self-hosted OpenUptime Worker." descriptionZh="自托管 OpenUptime 时，选择 Cloudflare D1 作为存储数据库。" updated="2026-12-07" toc>
+  <div lang="en">
+    <h1>Cloudflare D1</h1>
+    <p class="lede">Self-hosted Workers can use PostgreSQL or D1. PostgreSQL remains the default; D1 uses its own schema and migrations.</p>
+    <h2 id="deploy">Deploy with D1</h2>
+    <p>Follow the <a href="/docs/self-host#cloudflare">Workers setup</a> for the web Worker, origin, secrets, email and check queue. The bundled queue configuration uses Workers Paid. Replace the PostgreSQL and Hyperdrive steps with these:</p>
+    <pre><code is:raw>cd apps/api
+pnpm exec wrangler d1 create openuptime --config wrangler.d1.jsonc</code></pre>
+    <p>Copy the returned database ID into <code>apps/api/wrangler.d1.jsonc</code>. Set <code>BETTER_AUTH_URL</code> and <code>WEB_ORIGIN</code> to your public web origin. Keep <code>DATABASE_PROVIDER</code> set to <code>d1</code> and the database binding named <code>DB</code>.</p>
+    <pre><code is:raw>pnpm exec wrangler queues create openuptime-checks
+pnpm exec wrangler d1 migrations apply openuptime --remote --config wrangler.d1.jsonc
+pnpm exec wrangler secret put BETTER_AUTH_SECRET --config wrangler.d1.jsonc
+pnpm deploy:d1</code></pre>
+    <p>The API Worker name is <code>openuptime-api</code>, matching the web Worker's service binding. No <code>DATABASE_URL</code> or Hyperdrive binding is needed for D1.</p>
+    <h2 id="local">Local development</h2>
+    <p>In <code>apps/api/.dev.vars</code>, set <code>DATABASE_PROVIDER=d1</code>, <code>BETTER_AUTH_SECRET</code>, <code>BETTER_AUTH_URL=http://localhost:4321</code> and <code>WEB_ORIGIN=http://localhost:4321</code>. Values in this file override Wrangler's vars.</p>
+    <pre><code is:raw>cd apps/api
+pnpm exec wrangler d1 migrations apply openuptime --local --config wrangler.d1.jsonc
+pnpm dev:d1
+# In another terminal, from the repository root:
+pnpm dev:web</code></pre>
+    <h2 id="selection">Provider selection</h2>
+    <table><thead><tr><th>Deployment</th><th>Provider</th><th>Configuration</th></tr></thead><tbody>
+      <tr><td>Workers + PostgreSQL</td><td><code>postgres</code>, or unset</td><td><code>wrangler.jsonc</code>; Hyperdrive or <code>DATABASE_URL</code></td></tr>
+      <tr><td>Workers + D1</td><td><code>d1</code></td><td><code>wrangler.d1.jsonc</code>; <code>DB</code> binding</td></tr>
+      <tr><td>Node / Docker</td><td><code>postgres</code></td><td>Existing PostgreSQL setup</td></tr>
+    </tbody></table>
+    <p>Choosing a provider opens a separate database; it does not transfer existing users, history or settings. Keep backups before changing an existing deployment. The hosted service continues to use PostgreSQL.</p>
+    <h2 id="reads">Read costs</h2>
+    <ul>
+      <li>List sparklines use indexed seeks for the latest 30 samples per monitor.</li>
+      <li>Hourly and daily totals serve uptime summaries and status pages. Region totals are maintained when checks are recorded.</li>
+      <li>Continuous observations with the same state are merged only while their validity windows overlap. Gaps, configuration changes and maintenance boundaries remain distinct.</li>
+      <li>Scheduler claims use the due-time index; expiry cleanup uses time ranges and bounded deletes.</li>
+      <li>MCP results, incidents and recipient tasks commit together. Version checks discard a conflicting plan before any writes become visible.</li>
+    </ul>
+    <p>Exact P95 and MCP history percentiles still read raw samples within their requested time window. Check actual <code>rows_read</code> in <a href="https://developers.cloudflare.com/d1/observability/metrics-analytics/">D1 metrics</a>. Indexes and rollups also add writes and storage, so assess those alongside reads.</p>
+    <h2 id="upgrades">Upgrades</h2>
+    <p>Before deploying a new API version, run <code>wrangler d1 migrations apply openuptime --remote --config wrangler.d1.jsonc</code> from <code>apps/api</code>. D1 migrations live in <code>packages/db-d1/drizzle</code>; PostgreSQL migrations remain separate.</p>
+  </div>
+  <div lang="zh-CN">
+    <h1>Cloudflare D1</h1>
+    <p class="lede">自托管 Worker 可选择 PostgreSQL 或 D1。默认仍使用 PostgreSQL，D1 有独立的 schema 和迁移。</p>
+    <h2 id="deploy-zh">使用 D1 部署</h2>
+    <p>Web Worker、域名、密钥、邮件和检测队列沿用<a href="/docs/self-host#cloudflare-zh">Workers 部署指南</a>，随附的队列配置使用 Workers 付费版。将 PostgreSQL 和 Hyperdrive 的步骤替换为：</p>
+    <pre><code is:raw>cd apps/api
+pnpm exec wrangler d1 create openuptime --config wrangler.d1.jsonc</code></pre>
+    <p>把返回的数据库 ID 填入 <code>apps/api/wrangler.d1.jsonc</code>，将 <code>BETTER_AUTH_URL</code> 和 <code>WEB_ORIGIN</code> 设为网站的公开地址。保留 <code>DATABASE_PROVIDER=d1</code>，数据库绑定名称为 <code>DB</code>。</p>
+    <pre><code is:raw>pnpm exec wrangler queues create openuptime-checks
+pnpm exec wrangler d1 migrations apply openuptime --remote --config wrangler.d1.jsonc
+pnpm exec wrangler secret put BETTER_AUTH_SECRET --config wrangler.d1.jsonc
+pnpm deploy:d1</code></pre>
+    <p>API Worker 名称为 <code>openuptime-api</code>，与 Web Worker 的服务绑定一致。D1 无需配置 <code>DATABASE_URL</code> 或 Hyperdrive。</p>
+    <h2 id="local-zh">本地开发</h2>
+    <p>在 <code>apps/api/.dev.vars</code> 中设置 <code>DATABASE_PROVIDER=d1</code>、<code>BETTER_AUTH_SECRET</code>、<code>BETTER_AUTH_URL=http://localhost:4321</code> 和 <code>WEB_ORIGIN=http://localhost:4321</code>。此文件中的值会覆盖 Wrangler 的 vars。</p>
+    <pre><code is:raw>cd apps/api
+pnpm exec wrangler d1 migrations apply openuptime --local --config wrangler.d1.jsonc
+pnpm dev:d1
+# 另开终端，在仓库根目录运行：
+pnpm dev:web</code></pre>
+    <h2 id="selection-zh">选择 provider</h2>
+    <table><thead><tr><th>部署方式</th><th>Provider</th><th>配置</th></tr></thead><tbody>
+      <tr><td>Workers + PostgreSQL</td><td><code>postgres</code> 或不设置</td><td><code>wrangler.jsonc</code>；Hyperdrive 或 <code>DATABASE_URL</code></td></tr>
+      <tr><td>Workers + D1</td><td><code>d1</code></td><td><code>wrangler.d1.jsonc</code>；<code>DB</code> 绑定</td></tr>
+      <tr><td>Node / Docker</td><td><code>postgres</code></td><td>沿用现有 PostgreSQL 配置</td></tr>
+    </tbody></table>
+    <p>选择 provider 会连接另一份数据库，不会自动迁移已有账号、历史和设置。切换已有部署前请保留备份。托管服务继续使用 PostgreSQL。</p>
+    <h2 id="reads-zh">减少读取行数</h2>
+    <ul>
+      <li>列表迷你图通过索引读取每个监控最近 30 条采样。</li>
+      <li>可用率和状态页读取小时、日汇总；区域统计随检测结果写入时维护。</li>
+      <li>相同状态的连续观测只在有效期重叠时合并，保留采样空档、配置变化和维护边界。</li>
+      <li>调度按到期时间索引领取任务；过期清理按时间范围限量删除。</li>
+      <li>MCP 结果、事件和告警任务一起提交；版本检查会在写入可见之前拒绝有冲突的操作。</li>
+    </ul>
+    <p>精确 P95 和 MCP 历史分位数仍需读取指定时间窗内的原始采样。请通过 <a href="https://developers.cloudflare.com/d1/observability/metrics-analytics/">D1 指标</a>观察实际 <code>rows_read</code>，同时评估索引和汇总带来的写入与存储开销。</p>
+    <h2 id="upgrades-zh">升级</h2>
+    <p>部署新版 API 之前，在 <code>apps/api</code> 运行 <code>wrangler d1 migrations apply openuptime --remote --config wrangler.d1.jsonc</code>。D1 迁移位于 <code>packages/db-d1/drizzle</code>，与 PostgreSQL 迁移分开维护。</p>
+  </div>
+</Doc>
