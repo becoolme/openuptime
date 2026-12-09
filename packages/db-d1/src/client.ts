@@ -6,6 +6,8 @@ import * as schema from "./schema";
 export const createDb = (binding: D1Database) => drizzle(binding, { schema });
 export type Db = ReturnType<typeof createDb>;
 export const clock = sql`(cast(unixepoch('subsec') * 1000 as integer))`;
+/** A random version 4 UUID built in SQL from a hex column `h` holding hex(randomblob(16)), for INSERT … SELECT rows. */
+export const uuidFromHex = sql.raw(`lower(substr(h, 1, 8) || '-' || substr(h, 9, 4) || '-4' || substr(h, 14, 3) || '-' || substr('89ab', 1 + (abs(random()) % 4), 1) || substr(h, 18, 3) || '-' || substr(h, 21, 12))`);
 const dialect = new SQLiteSyncDialect();
 export function statement(db: Db, query: SQL) {
   const compiled = dialect.sqlToQuery(query);

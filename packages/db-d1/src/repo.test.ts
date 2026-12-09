@@ -78,6 +78,13 @@ describe("D1 storage", () => {
     const ping = await test.repo.recordHeartbeatObservation(m);
     expect(ping?.status).toBe("up"); expect(await test.repo.recordObservation(m, { ok: false })).toBe(false);
   });
+  it("expects the next heartbeat after the interval plus grace period", async () => {
+    const [m] = await test.db.insert(s.monitor).values({ organizationId: org, projectId, name: "hourly heartbeat", type: "heartbeat", target: "https://1.1.1.1/", intervalSec: 3600, graceSec: 60 }).returning();
+    const before = Date.now();
+    const row = await test.repo.recordHeartbeatSuccess(m.id);
+    const wait = +row!.nextCheckAt! - before;
+    expect(wait).toBeGreaterThanOrEqual(3660 * 1000 - 1000); expect(wait).toBeLessThanOrEqual(3660 * 1000 + 1000);
+  });
   it("shares rate limits and RDAP cache fills across callers", async () => {
     const results = await Promise.all(Array.from({ length: 8 }, () => test.repo.withinLimit("test", 3, 60)));
     expect(results.filter(Boolean)).toHaveLength(3);
@@ -223,6 +230,15 @@ describe("D1 lifecycle paths", () => {
     expect(await test.repo.getMonitor(org, m.id, null)).toBeNull();
     const detail = await test.repo.incidentDetail(org, i!.id);
     expect(detail?.incident.status).toBe("resolved"); expect(detail?.updates.some(u => u.body === "The monitor was deleted.")).toBe(true);
+    const update = detail!.updates.find(u => u.body === "The monitor was deleted.")!;
+    expect(update.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  });
+  it("deletes a server together with its monitor", async () => {
+    const m = await monitor("server agent");
+    const host = { hostname: "watched", os: "linux", platform: "linux", kernel: "fixture", arch: "arm64", cpuModel: "fixture", cores: 2, memTotal: 1000, swapTotal: 0, bootTime: null, agentVersion: "fixture" };
+    const { server } = await test.repo.createServer(org, projectId, { machineId: "watched-machine", name: "Watched server", intervalSec: 60, monitorId: m.id, host });
+    await test.repo.deleteMonitor(org, m.id, null);
+    expect(await test.repo.server(org, projectId, server.id)).toBeNull();
   });
 });
 

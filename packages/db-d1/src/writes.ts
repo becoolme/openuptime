@@ -1,6 +1,6 @@
 import type { Repo, ImportResult, Monitor } from "@openuptime/repo";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
-import { type Db, inArray, batch, clock, insertWhere, decode, assertion, clearAssertion, isConflict } from "./client";
+import { type Db, inArray, batch, clock, uuidFromHex, insertWhere, decode, assertion, clearAssertion, isConflict } from "./client";
 import * as s from "./schema";
 import { comparableMcpConfig } from "./mcp-data";
 
@@ -99,8 +99,10 @@ export function writeRepo(db: Db): Pick<Repo, "importMonitors" | "updateMonitor"
     async deleteMonitor(orgId, id, scope) {
       const owned = db.select({ id: s.monitor.id }).from(s.monitor).where(and(eq(s.monitor.id, id), eq(s.monitor.organizationId, orgId), scope ? inArray(s.monitor.projectId, scope) : undefined));
       await batch(db, [
-        sql`insert into incident_update (id, incident_id, status, body) select lower(hex(randomblob(16))), id, 'resolved', 'The monitor was deleted.' from incident where monitor_id in (${owned}) and resolved_at is null`,
+        sql`insert into incident_update (id, incident_id, status, body) select ${uuidFromHex}, id, 'resolved', 'The monitor was deleted.' from (select hex(randomblob(16)) as h, id from incident where monitor_id in (${owned}) and resolved_at is null)`,
         sql`update incident set status = 'resolved', resolved_at = ${clock}, next_reminder_at = null, next_escalation_at = null where monitor_id in (${owned}) and resolved_at is null`,
+        // A server is watched through its monitor; removing the monitor removes the server too, as on Postgres.
+        db.delete(s.server).where(inArray(s.server.monitorId, owned)).getSQL(),
         db.delete(s.monitor).where(inArray(s.monitor.id, owned)).getSQL(),
       ]);
     },
@@ -108,7 +110,7 @@ export function writeRepo(db: Db): Pick<Repo, "importMonitors" | "updateMonitor"
       const ready = sql`exists (select 1 from monitor where id = ${m.id} and not paused and status = 'down' and consecutive_successes >= recovery_threshold)`;
       const predicate = sql`monitor_id = ${m.id} and resolved_at is null and not (auto and severity = 'minor') and ${ready}`;
       const [_, resolved, updated] = await batch(db, [
-        sql`insert into incident_update (id, incident_id, status, body) select lower(hex(randomblob(16))), id, 'resolved', 'Checks are passing again.' from incident where ${predicate}`,
+        sql`insert into incident_update (id, incident_id, status, body) select ${uuidFromHex}, id, 'resolved', 'Checks are passing again.' from (select hex(randomblob(16)) as h, id from incident where ${predicate})`,
         sql`update incident set status = 'resolved', resolved_at = ${clock}, next_reminder_at = null, next_escalation_at = null where ${predicate} returning *`,
         sql`update monitor set status = ${status}, consecutive_slow = ${consecutiveSlow}, status_changed_at = ${clock} where id = ${m.id} and ${ready} returning id`,
       ]);

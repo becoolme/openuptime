@@ -14,7 +14,7 @@ import {
   type Scope,
 } from "@openuptime/repo";
 import { and, asc, count, desc, eq, gt, gte, isNotNull, isNull, lt, lte, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
-import { type Db, inArray, notInArray, batch, insertWhere, decode } from "./client";
+import { type Db, inArray, notInArray, batch, clock, insertWhere, decode } from "./client";
 import { ensureDefaultProject } from "./writes";
 import * as schema from "./schema";
 import { recordHeartbeatObservation, recordObservation, timeCoverage } from "./coverage";
@@ -376,11 +376,11 @@ export function baseRepo(db: Db) {
       const [row] = await db.update(schema.monitor).set({
         // Decide from the locked current row. A later miss must not be overwritten by a delayed ping handler.
         status: sql`case when ${schema.monitor.status} = 'down' then ${schema.monitor.status} else 'up' end`,
-        statusChangedAt: sql`case when ${schema.monitor.status} not in ('down', 'up') then (cast(unixepoch('subsec') * 1000 as integer)) else ${schema.monitor.statusChangedAt} end`,
+        statusChangedAt: sql`case when ${schema.monitor.status} not in ('down', 'up') then ${clock} else ${schema.monitor.statusChangedAt} end`,
         consecutiveSuccesses: sql`min(${schema.monitor.consecutiveSuccesses} + 1, ${schema.monitor.recoveryThreshold})`,
         consecutiveFailures: 0,
         lastCheckedAt: new Date(),
-        nextCheckAt: sql`(cast(unixepoch('subsec') * 1000 as integer)) + (${schema.monitor.intervalSec} + ${schema.monitor.graceSec} * 1000)`,
+        nextCheckAt: sql`${clock} + (${schema.monitor.intervalSec} + ${schema.monitor.graceSec}) * 1000`,
       }).where(and(eq(schema.monitor.id, id), eq(schema.monitor.paused, false))).returning();
       return row ?? null;
     },
@@ -396,17 +396,17 @@ export function baseRepo(db: Db) {
         .set({
           runGeneration: sql`${schema.monitor.runGeneration} + 1`,
           nextCheckAt: sql`case when ${schema.monitor.type} <> 'heartbeat' and ${schema.monitor.intervalSec} > 60
-            then ((cast(((cast(unixepoch('subsec') * 1000 as integer)) / 1000 - ${phaseSec}) / ${schema.monitor.intervalSec} as integer) + 1) * ${schema.monitor.intervalSec} + ${phaseSec}) * 1000
-            when ${schema.monitor.nextCheckAt} + ${schema.monitor.intervalSec} * 1000 > (cast(unixepoch('subsec') * 1000 as integer)) then ${schema.monitor.nextCheckAt} + ${schema.monitor.intervalSec} * 1000 else (cast(unixepoch('subsec') * 1000 as integer)) + ${schema.monitor.intervalSec} * 1000 end`,
+            then ((cast((${clock} / 1000 - ${phaseSec}) / ${schema.monitor.intervalSec} as integer) + 1) * ${schema.monitor.intervalSec} + ${phaseSec}) * 1000
+            when ${schema.monitor.nextCheckAt} + ${schema.monitor.intervalSec} * 1000 > ${clock} then ${schema.monitor.nextCheckAt} + ${schema.monitor.intervalSec} * 1000 else ${clock} + ${schema.monitor.intervalSec} * 1000 end`,
         })
         .where(
           inArray(
             schema.monitor.id,
             // Atomic claim: overlapping cron runs (or several workers) never pick up the same monitor. A sub-minute interval
             // is also taken ahead of its time (strictly before the horizon, so a run belongs to exactly one tick).
-            sql`(select id from monitor where not paused and (next_check_at <= (cast(unixepoch('subsec') * 1000 as integer))${
+            sql`(select id from monitor where not paused and (next_check_at <= ${clock}${
               lookaheadSec > 0
-                ? sql` or (interval_sec < 60 and type <> 'heartbeat' and next_check_at < (cast(unixepoch('subsec') * 1000 as integer)) + (${Math.floor(lookaheadSec)} * 1000))`
+                ? sql` or (interval_sec < 60 and type <> 'heartbeat' and next_check_at < ${clock} + (${Math.floor(lookaheadSec)} * 1000))`
                 : sql``
             }) order by next_check_at limit ${limit} )`,
           ),
@@ -439,7 +439,7 @@ export function baseRepo(db: Db) {
         runs.map(({ id, token }) =>
           db
             .update(schema.monitor)
-            .set({ nextCheckAt: sql`(cast(unixepoch('subsec') * 1000 as integer))` })
+            .set({ nextCheckAt: sql`${clock}` })
             // the stored time has microseconds, the token (a JS date) milliseconds
             .where(and(eq(schema.monitor.id, id), sql`${schema.monitor.nextCheckAt} = ${token.getTime()}`)),
         ),
@@ -466,24 +466,24 @@ export function baseRepo(db: Db) {
       return rows.length === 1;
     },
     async renewMcpAlertLease(id, leaseToken) {
-      const rows = await db.update(schema.mcpAlertOutbox).set({ leaseUntil: sql`(cast(unixepoch('subsec') * 1000 as integer)) + 180000` }).where(and(eq(schema.mcpAlertOutbox.id, id),
-        eq(schema.mcpAlertOutbox.status, "leased"), eq(schema.mcpAlertOutbox.leaseToken, leaseToken), gt(schema.mcpAlertOutbox.leaseUntil, sql`(cast(unixepoch('subsec') * 1000 as integer))`))).returning({ id: schema.mcpAlertOutbox.id });
+      const rows = await db.update(schema.mcpAlertOutbox).set({ leaseUntil: sql`${clock} + 180000` }).where(and(eq(schema.mcpAlertOutbox.id, id),
+        eq(schema.mcpAlertOutbox.status, "leased"), eq(schema.mcpAlertOutbox.leaseToken, leaseToken), gt(schema.mcpAlertOutbox.leaseUntil, sql`${clock}`))).returning({ id: schema.mcpAlertOutbox.id });
       return rows.length === 1;
     },
     async settleMcpAlertQuota(id, leaseToken, decision) {
       const rows = await db.update(schema.mcpAlertOutbox).set({ quotaDecision: decision }).where(and(eq(schema.mcpAlertOutbox.id, id),
         eq(schema.mcpAlertOutbox.status, "leased"), eq(schema.mcpAlertOutbox.leaseToken, leaseToken),
-        gt(schema.mcpAlertOutbox.leaseUntil, sql`(cast(unixepoch('subsec') * 1000 as integer))`), isNull(schema.mcpAlertOutbox.quotaDecision))).returning({ id: schema.mcpAlertOutbox.id });
+        gt(schema.mcpAlertOutbox.leaseUntil, sql`${clock}`), isNull(schema.mcpAlertOutbox.quotaDecision))).returning({ id: schema.mcpAlertOutbox.id });
       return rows.length === 1;
     },
     async markMcpAlertQuota(id, leaseToken) {
       const rows = await db.update(schema.mcpAlertOutbox).set({ quotaAttempted: true }).where(and(eq(schema.mcpAlertOutbox.id, id),
-        eq(schema.mcpAlertOutbox.status, "leased"), eq(schema.mcpAlertOutbox.leaseToken, leaseToken), gt(schema.mcpAlertOutbox.leaseUntil, sql`(cast(unixepoch('subsec') * 1000 as integer))`))).returning({ id: schema.mcpAlertOutbox.id });
+        eq(schema.mcpAlertOutbox.status, "leased"), eq(schema.mcpAlertOutbox.leaseToken, leaseToken), gt(schema.mcpAlertOutbox.leaseUntil, sql`${clock}`))).returning({ id: schema.mcpAlertOutbox.id });
       return rows.length === 1;
     },
     async setMonitorState(id, state) {
       // a changed status starts a new streak
-      const changed = state.status ? { statusChangedAt: sql`case when ${schema.monitor.status} is not ${state.status} then (cast(unixepoch('subsec') * 1000 as integer)) else ${schema.monitor.statusChangedAt} end` } : {};
+      const changed = state.status ? { statusChangedAt: sql`case when ${schema.monitor.status} is not ${state.status} then ${clock} else ${schema.monitor.statusChangedAt} end` } : {};
       await db.update(schema.monitor).set({ ...state, ...changed }).where(eq(schema.monitor.id, id));
     },
     async underMaintenance(m) {
@@ -506,7 +506,7 @@ export function baseRepo(db: Db) {
     },
     async withinLimit(key, limit, windowSec) {
       const t = schema.rateLimit;
-      const expired = sql`${t.windowStart} < (cast(unixepoch('subsec') * 1000 as integer)) - (${windowSec} * 1000)`;
+      const expired = sql`${t.windowStart} < ${clock} - (${windowSec} * 1000)`;
       const [row] = await db
         .insert(t)
         .values({ key, count: 1 })
@@ -514,12 +514,12 @@ export function baseRepo(db: Db) {
           target: t.key,
           set: {
             count: sql`case when ${expired} then 1 else ${t.count} + 1 end`,
-            windowStart: sql`case when ${expired} then (cast(unixepoch('subsec') * 1000 as integer)) else ${t.windowStart} end`,
+            windowStart: sql`case when ${expired} then ${clock} else ${t.windowStart} end`,
           },
         })
         .returning({ count: t.count });
       // opportunistic cleanup keeps the table small without a separate job
-      if (Math.random() < 0.01) await db.delete(t).where(sql`${t.windowStart} < (cast(unixepoch('subsec') * 1000 as integer)) - 86400000`).catch(() => {});
+      if (Math.random() < 0.01) await db.delete(t).where(sql`${t.windowStart} < ${clock} - 86400000`).catch(() => {});
       return row.count <= limit;
     },
 
@@ -757,8 +757,8 @@ export function baseRepo(db: Db) {
       // a row that waits for a retry is claimable only once its time has come
       const [row] = await db
         .update(t)
-        .set({ status: "sending", claimedAt: sql`(cast(unixepoch('subsec') * 1000 as integer))` })
-        .where(and(eq(t.id, id), eq(t.status, "pending"), or(isNull(t.nextAttemptAt), lte(t.nextAttemptAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`))))
+        .set({ status: "sending", claimedAt: sql`${clock}` })
+        .where(and(eq(t.id, id), eq(t.status, "pending"), or(isNull(t.nextAttemptAt), lte(t.nextAttemptAt, sql`${clock}`))))
         .returning();
       return (row as AlertDelivery) ?? null;
     },
@@ -781,17 +781,17 @@ export function baseRepo(db: Db) {
           statusMessage: r.message,
           // a skip is not an attempt, and neither is a routing decision that could not be made
           attempts: r.status === "skipped" || r.keepAttempts ? t.attempts : sql`${t.attempts} + 1`,
-          nextAttemptAt: again ? sql`(cast(unixepoch('subsec') * 1000 as integer)) + (${r.retryInSec} * 1000)` : null,
+          nextAttemptAt: again ? sql`${clock} + (${r.retryInSec} * 1000)` : null,
         })
         .where(and(eq(t.id, id), eq(t.status, "sending")));
     },
     async claimRetries(limit) {
       const t = schema.alertDelivery;
       // rows from before delivery states existed count as pending when they failed and wait for a retry
-      const due = sql`(${t.status} = 'pending' or (${t.status} is null and ${t.ok} = false)) and ${t.nextAttemptAt} <= (cast(unixepoch('subsec') * 1000 as integer)) and ${notMcpOutbox}`;
+      const due = sql`(${t.status} = 'pending' or (${t.status} is null and ${t.ok} = false)) and ${t.nextAttemptAt} <= ${clock} and ${notMcpOutbox}`;
       const claimed = await db
         .update(t)
-        .set({ status: "sending", claimedAt: sql`(cast(unixepoch('subsec') * 1000 as integer))`, nextAttemptAt: null })
+        .set({ status: "sending", claimedAt: sql`${clock}`, nextAttemptAt: null })
         .where(inArray(t.id, sql`(select id from alert_delivery where ${due} order by next_attempt_at limit ${limit} )`))
         .returning();
       const out: DeliveryRetry[] = [];
@@ -813,9 +813,9 @@ export function baseRepo(db: Db) {
       const [row] = await db.all<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean }>(sql`select
         exists (select 1 from mcp_alert_outbox where status in ('pending', 'leased')) as mcp_alerts,
         exists (select 1 from alert_delivery where status in ('pending', 'sending'))
-          or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= (cast(unixepoch('subsec') * 1000 as integer))) as deliveries,
+          or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= ${clock}) as deliveries,
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
-          and (next_reminder_at <= (cast(unixepoch('subsec') * 1000 as integer)) or next_escalation_at <= (cast(unixepoch('subsec') * 1000 as integer)))) as follow_ups`);
+          and (next_reminder_at <= ${clock} or next_escalation_at <= ${clock})) as follow_ups`);
       return { mcpAlerts: !!row.mcp_alerts, deliveries: !!row.deliveries, followUps: !!row.follow_ups };
     },
     async sweepStuckDeliveries(o) {
@@ -824,18 +824,18 @@ export function baseRepo(db: Db) {
       const gaveUp = await db
         .update(t)
         .set({ status: "failed", ok: false, attempts: sql`${t.attempts} + 1`, error: "The worker stopped before the alert was confirmed", statusMessage: "failed: the worker stopped before the alert was confirmed" })
-        .where(and(eq(t.status, "sending"), lt(t.claimedAt, sql`(cast(unixepoch('subsec') * 1000 as integer)) - (${o.stuckSec} * 1000)`), sql`${t.attempts} + 1 >= ${o.maxAttempts}`))
+        .where(and(eq(t.status, "sending"), lt(t.claimedAt, sql`${clock} - (${o.stuckSec} * 1000)`), sql`${t.attempts} + 1 >= ${o.maxAttempts}`))
         .returning({ id: t.id });
       const back = await db
         .update(t)
-        .set({ status: "pending", attempts: sql`${t.attempts} + 1`, nextAttemptAt: sql`(cast(unixepoch('subsec') * 1000 as integer))`, statusMessage: "retrying: the worker stopped before the alert was confirmed" })
-        .where(and(eq(t.status, "sending"), lt(t.claimedAt, sql`(cast(unixepoch('subsec') * 1000 as integer)) - (${o.stuckSec} * 1000)`)))
+        .set({ status: "pending", attempts: sql`${t.attempts} + 1`, nextAttemptAt: sql`${clock}`, statusMessage: "retrying: the worker stopped before the alert was confirmed" })
+        .where(and(eq(t.status, "sending"), lt(t.claimedAt, sql`${clock} - (${o.stuckSec} * 1000)`)))
         .returning({ id: t.id });
       // rows queued but never claimed (the dispatcher died in between) become retries too
       const orphans = await db
         .update(t)
-        .set({ nextAttemptAt: sql`(cast(unixepoch('subsec') * 1000 as integer))` })
-        .where(and(eq(t.status, "pending"), isNull(t.nextAttemptAt), lt(t.createdAt, sql`(cast(unixepoch('subsec') * 1000 as integer)) - (${o.stuckSec} * 1000)`), notMcpOutbox))
+        .set({ nextAttemptAt: sql`${clock}` })
+        .where(and(eq(t.status, "pending"), isNull(t.nextAttemptAt), lt(t.createdAt, sql`${clock} - (${o.stuckSec} * 1000)`), notMcpOutbox))
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
@@ -870,7 +870,7 @@ export function baseRepo(db: Db) {
         select 1 from maintenance_window w
         where w.organization_id = ${schema.monitor.organizationId}
           and (w.project_id is null or w.project_id = ${schema.monitor.projectId})
-          and w.starts_at <= (cast(unixepoch('subsec') * 1000 as integer)) and w.ends_at >= (cast(unixepoch('subsec') * 1000 as integer))
+          and w.starts_at <= ${clock} and w.ends_at >= ${clock}
           and (json_array_length(w.monitor_ids) = 0 or ${schema.monitor.id} in (select value from json_each(w.monitor_ids)))
       )`;
       const skipped = new Map<string, boolean>();
@@ -884,7 +884,7 @@ export function baseRepo(db: Db) {
             .innerJoin(schema.monitor, eq(schema.monitor.id, i.monitorId))
             .innerJoin(schema.project, eq(schema.project.id, schema.monitor.projectId))
             .leftJoin(schema.workspaceSetting, eq(schema.workspaceSetting.organizationId, schema.project.organizationId))
-            .where(and(lte(i.nextReminderAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`), isNull(i.acknowledgedAt), isNull(i.resolvedAt), sql`not ${underMaintenance}`, seen.length ? notInArray(i.id, seen) : undefined))
+            .where(and(lte(i.nextReminderAt, sql`${clock}`), isNull(i.acknowledgedAt), isNull(i.resolvedAt), sql`not ${underMaintenance}`, seen.length ? notInArray(i.id, seen) : undefined))
             .orderBy(asc(i.nextReminderAt))
             .limit(pageSize);
           for (const c of candidates) {
@@ -906,10 +906,10 @@ export function baseRepo(db: Db) {
               .update(i)
               .set(
                 interval
-                  ? { reminderCount: sql`${i.reminderCount} + 1`, nextReminderAt: last ? null : sql`(cast(unixepoch('subsec') * 1000 as integer)) + (${interval} * 60000)` }
+                  ? { reminderCount: sql`${i.reminderCount} + 1`, nextReminderAt: last ? null : sql`${clock} + (${interval} * 60000)` }
                   : { nextReminderAt: null },
               )
-              .where(and(eq(i.id, c.incident.id), eq(i.reminderCount, c.incident.reminderCount), lte(i.nextReminderAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
+              .where(and(eq(i.id, c.incident.id), eq(i.reminderCount, c.incident.reminderCount), lte(i.nextReminderAt, sql`${clock}`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
               .returning();
             // repeats switched off since the incident opened: the clock is simply cleared
             if (won && interval) out.push({ incident: won, monitor: c.monitor, project: rules, number: won.reminderCount });
@@ -930,7 +930,7 @@ export function baseRepo(db: Db) {
         .innerJoin(schema.monitor, eq(schema.monitor.id, i.monitorId))
         .innerJoin(schema.project, eq(schema.project.id, schema.monitor.projectId))
         .leftJoin(schema.workspaceSetting, eq(schema.workspaceSetting.organizationId, schema.project.organizationId))
-        .where(and(lte(i.nextEscalationAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
+        .where(and(lte(i.nextEscalationAt, sql`${clock}`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
         .orderBy(asc(i.nextEscalationAt))
         .limit(limit);
       const out: EscalationDue[] = [];
@@ -941,7 +941,7 @@ export function baseRepo(db: Db) {
         const [won] = await db
           .update(i)
           .set({ escalationLevel: sql`${i.escalationLevel} + 1`, nextEscalationAt: after ? new Date(c.incident.startedAt.getTime() + after.escalateAfterMin * 60_000) : null })
-          .where(and(eq(i.id, c.incident.id), eq(i.escalationLevel, c.incident.escalationLevel), lte(i.nextEscalationAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
+          .where(and(eq(i.id, c.incident.id), eq(i.escalationLevel, c.incident.escalationLevel), lte(i.nextEscalationAt, sql`${clock}`), isNull(i.acknowledgedAt), isNull(i.resolvedAt)))
           .returning();
         // the step list was shortened since: nothing to send, the clock is cleared above
         if (won && step) out.push({ incident: won, monitor: c.monitor, step, level: won.escalationLevel });
@@ -1026,11 +1026,11 @@ export function baseRepo(db: Db) {
     listMaintenance: (orgId, projectId) =>
       db.select().from(schema.maintenanceWindow)
         .where(and(eq(schema.maintenanceWindow.organizationId, orgId), eq(schema.maintenanceWindow.projectId, projectId)))
-        .orderBy(sql`case when ${schema.maintenanceWindow.endsAt} >= (cast(unixepoch('subsec') * 1000 as integer)) then 0 else 1 end`, sql`abs(${schema.maintenanceWindow.startsAt} - (cast(unixepoch('subsec') * 1000 as integer)))`)
+        .orderBy(sql`case when ${schema.maintenanceWindow.endsAt} >= ${clock} then 0 else 1 end`, sql`abs(${schema.maintenanceWindow.startsAt} - ${clock})`)
         .limit(1000),
     async endMaintenance(orgId, id, scope) {
-      await db.update(schema.maintenanceWindow).set({ endsAt: sql`(cast(unixepoch('subsec') * 1000 as integer))` })
-        .where(and(eq(schema.maintenanceWindow.id, id), eq(schema.maintenanceWindow.organizationId, orgId), inScope(scope, schema.maintenanceWindow.projectId), lte(schema.maintenanceWindow.startsAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`), gte(schema.maintenanceWindow.endsAt, sql`(cast(unixepoch('subsec') * 1000 as integer))`)));
+      await db.update(schema.maintenanceWindow).set({ endsAt: sql`${clock}` })
+        .where(and(eq(schema.maintenanceWindow.id, id), eq(schema.maintenanceWindow.organizationId, orgId), inScope(scope, schema.maintenanceWindow.projectId), lte(schema.maintenanceWindow.startsAt, sql`${clock}`), gte(schema.maintenanceWindow.endsAt, sql`${clock}`)));
     },
     async deleteMaintenance(orgId, id, scope) {
       await db
@@ -1150,7 +1150,7 @@ export function baseRepo(db: Db) {
               : sql`json_array_length(${schema.maintenanceWindow.monitorIds}) = 0`,
           ),
         )
-        .orderBy(sql`case when ${schema.maintenanceWindow.endsAt} >= (cast(unixepoch('subsec') * 1000 as integer)) then 0 else 1 end`, sql`abs(${schema.maintenanceWindow.startsAt} - (cast(unixepoch('subsec') * 1000 as integer)))`)
+        .orderBy(sql`case when ${schema.maintenanceWindow.endsAt} >= ${clock} then 0 else 1 end`, sql`abs(${schema.maintenanceWindow.startsAt} - ${clock})`)
         .limit(o.limit);
     },
     async claimMaintenanceReminders(limit) {
@@ -1173,7 +1173,7 @@ export function baseRepo(db: Db) {
           and(
             sql`${schema.statusPage.maintenanceReminderHours} > 0`,
             gte(schema.maintenanceWindow.startsAt, now),
-            sql`${schema.maintenanceWindow.startsAt} <= (cast(unixepoch('subsec') * 1000 as integer)) + ${schema.statusPage.maintenanceReminderHours} * 3600000`,
+            sql`${schema.maintenanceWindow.startsAt} <= ${clock} + ${schema.statusPage.maintenanceReminderHours} * 3600000`,
             sql`not exists (select 1 from maintenance_reminder r where r.maintenance_id = ${schema.maintenanceWindow.id} and r.status_page_id = ${schema.statusPage.id})`,
             // nobody to remind: leave the window unclaimed, so a subscriber who joins later still hears about it. Tested here, not
             // after the limit, so windows nobody follows cannot crowd out ones somebody does.
