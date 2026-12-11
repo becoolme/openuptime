@@ -294,5 +294,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0058_narrow_vindicator",
     "when": 1795906304966,
     "sql": "ALTER TABLE \"project\" ADD COLUMN \"alerting_custom\" boolean DEFAULT false NOT NULL;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"reminder_interval_min\" integer;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"reminder_email\" boolean DEFAULT false NOT NULL;--> statement-breakpoint\nALTER TABLE \"workspace_setting\" ADD COLUMN \"escalation\" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint\n-- projects that already have repeats or escalation keep them as their own settings; the rest follow the workspace default (off until set)\nUPDATE \"project\" SET \"alerting_custom\" = true WHERE \"reminder_interval_min\" IS NOT NULL OR \"reminder_email\" OR \"escalation\" <> '[]'::jsonb;\n"
+  },
+  {
+    "tag": "0059_warm_mentallo",
+    "when": 1796991624608,
+    "sql": "CREATE TABLE \"passkey\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text,\n\t\"public_key\" text NOT NULL,\n\t\"user_id\" text NOT NULL,\n\t\"credential_id\" text NOT NULL,\n\t\"counter\" integer NOT NULL,\n\t\"device_type\" text NOT NULL,\n\t\"backed_up\" boolean NOT NULL,\n\t\"transports\" text,\n\t\"created_at\" timestamp,\n\t\"aaguid\" text\n);\n--> statement-breakpoint\nALTER TABLE \"passkey\" ADD CONSTRAINT \"passkey_user_id_user_id_fk\" FOREIGN KEY (\"user_id\") REFERENCES \"public\".\"user\"(\"id\") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint\nCREATE INDEX \"passkey_userId_idx\" ON \"passkey\" USING btree (\"user_id\");--> statement-breakpoint\nCREATE INDEX \"passkey_credentialID_idx\" ON \"passkey\" USING btree (\"credential_id\");"
   }
 ];
