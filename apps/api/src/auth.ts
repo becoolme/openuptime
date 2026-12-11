@@ -343,7 +343,8 @@ export function createAuth(database: Database, env: Bindings) {
         rpID: passkeyOrigin(env).hostname,
         rpName: "OpenUptime",
         origin: passkeyOrigin(env).origin,
-        authenticatorSelection: { userVerification: "required" },
+        // the sign-in page never asks for an email, so a passkey must carry its account (a discoverable credential)
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
         registration: {
           afterVerification: ({ verification }) => {
             if (!verification.registrationInfo?.userVerified) throw passkeyUnverified("FORBIDDEN");

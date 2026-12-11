@@ -1016,7 +1016,7 @@ export const zh: Record<string, string> = {
   "That passkey could not sign you in. Try again, or use your password.": "无法用这个通行密钥登录。请重试，或使用密码登录。",
   "Passkeys": "通行密钥",
   "Passkey": "通行密钥",
-  "Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also replaces the code from your authenticator app.": "用 Face ID、Touch ID、Windows Hello 或安全密钥登录，不用再输入密码。用通行密钥登录时，也不需要验证器 App 里的验证码。",
+  "Sign in with Face ID, Touch ID, Windows Hello or a security key. No password needed, and no two-step verification.": "用 Face ID、Touch ID、Windows Hello 或安全密钥登录，无需输入密码，也无需两步验证。",
   "Added on {date}": "添加于 {date}",
   "Synced": "已同步",
   "e.g. MacBook, iPhone": "例如 MacBook、iPhone",

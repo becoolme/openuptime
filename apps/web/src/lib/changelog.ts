@@ -35,8 +35,8 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "Add and remove passkeys under Account; adding one needs a verified email address and a sign-in from the last day.", zh: "在“账户”页面添加或移除通行密钥；添加前需要已验证邮箱，并在最近一天内登录过。" },
       { en: "The sign-in page has a passkey button, and browsers that support it also offer saved passkeys in the email field.", zh: "登录页新增通行密钥按钮；支持的浏览器还会在邮箱输入框的自动填充中列出已保存的通行密钥。" },
-      { en: "A passkey sign-in does not ask for the authenticator app code, since the passkey is already a second factor.", zh: "用通行密钥登录时不再要求输入验证器 App 的验证码，通行密钥本身已是第二重验证。" },
-      { en: "Every passkey must confirm it is you with a fingerprint, face or PIN; a security key without a PIN is refused.", zh: "每次使用通行密钥都必须通过指纹、面容或 PIN 确认本人；没有设置 PIN 的安全密钥会被拒绝。" },
+      { en: "Signing in with a passkey needs no two-step verification: the passkey already counts as a second factor.", zh: "用通行密钥登录时无需两步验证，通行密钥本身就算第二重验证。" },
+      { en: "A passkey must be stored on the device and confirm it is you with a fingerprint, face or PIN; older security keys that cannot do both are refused.", zh: "通行密钥必须保存在设备上，并通过指纹、面容或 PIN 确认本人；做不到这两点的旧款安全密钥会被拒绝。" },
     ],
     upgrade: { en: "Passkeys are tied to the host name in WEB_ORIGIN: if that host changes later, users must add their passkeys again.", zh: "通行密钥绑定 WEB_ORIGIN 中的主机名；以后若更换该主机名，用户需要重新添加通行密钥。" },
   },
