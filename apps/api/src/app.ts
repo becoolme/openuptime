@@ -116,6 +116,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     "/api/auth/forget-password": { limit: 5, windowSec: 3600, perEmail: 3 },
     "/api/auth/reset-password": { limit: 20, windowSec: 3600 },
     "/api/auth/one-time-token/verify": { limit: 30, windowSec: 600 },
+    "/api/auth/passkey/verify-authentication": { limit: 30, windowSec: 600 },
     "/api/auth/unlink-account": { limit: 20, windowSec: 600 },
     "/api/auth/send-verification-email": { limit: 5, windowSec: 3600, perEmail: 3 },
   };

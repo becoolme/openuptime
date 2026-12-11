@@ -138,6 +138,78 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
   );
 }
 
+type Passkey = { id: string; name?: string | null; createdAt?: string | Date | null; deviceType?: string; backedUp?: boolean };
+
+/** Passkeys: sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing a password. */
+function Passkeys({ verified }: { verified: boolean }) {
+  const [list, setList] = useState<Passkey[] | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const supported = typeof window !== "undefined" && typeof window.PublicKeyCredential !== "undefined";
+  const load = () => authClient.passkey.listUserPasskeys().then((r) => setList((r.data as Passkey[] | null) ?? [])).catch(() => setList([]));
+  useEffect(() => { load(); }, []);
+  async function add(e: React.SyntheticEvent) {
+    e.preventDefault(); setErr(""); setBusy(true);
+    const r = await authClient.passkey.addPasskey({ name: name.trim() || undefined }).catch(() => null);
+    setBusy(false);
+    if (!r || r.error) {
+      const code = (r?.error as { code?: string } | undefined)?.code;
+      if (code === "AUTH_CANCELLED" || code === "ERROR_CEREMONY_ABORTED") return;
+      const text = code === "SESSION_NOT_FRESH"
+        ? t("For your security, adding a passkey needs a recent sign-in. Sign out, sign in again, then add it.")
+        : code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED"
+          ? t("This device already has a passkey for your account.")
+          : code === "EMAIL_NOT_VERIFIED"
+            ? t("Verify your email address before adding a passkey.")
+            : t("The passkey could not be added.");
+      setErr(text); toast(text, "err");
+      return;
+    }
+    setName(""); toast(t("Passkey added.")); load();
+  }
+  async function remove(id: string) {
+    if (!confirm(t("Remove this passkey? You will no longer be able to sign in with it."))) return;
+    setErr(""); setBusy(true);
+    const r = await authClient.passkey.deletePasskey({ id }).catch(() => null);
+    setBusy(false);
+    if (!r || r.error) { toast(t("Something went wrong"), "err"); return; }
+    toast(t("Passkey removed.")); load();
+  }
+  return (
+    <div className="card sect">
+      <h3>{t("Passkeys")}</h3>
+      <p className="muted" style={{ marginBottom: 12 }}>{t("Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also replaces the code from your authenticator app.")}</p>
+      {list && list.length > 0 && (
+        // minWidth 0: the card is a grid, and a long name must truncate instead of widening the page on a phone
+        <div style={{ marginBottom: 12, minWidth: 0 }}>
+          {list.map((p) => (
+            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid var(--line)" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div title={p.name || undefined} style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name || t("Passkey")}</div>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  {p.createdAt ? t("Added on {date}").replace("{date}", new Date(p.createdAt).toLocaleDateString()) : ""}
+                  {p.backedUp ? ` · ${t("Synced")}` : ""}
+                </div>
+              </div>
+              <button className="btn" disabled={busy} onClick={() => remove(p.id)}>{t("Remove")}</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {!supported ? <p className="faint" style={{ fontSize: 13 }}>{t("This browser does not support passkeys.")}</p>
+      : !verified ? <p className="faint" style={{ fontSize: 13 }}>{t("Verify your email address before adding a passkey.")}</p>
+      : (
+        <form onSubmit={add} className="auth-fields">
+          <label className="fld">{t("Name (optional)")}<input className="in" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} placeholder={t("e.g. MacBook, iPhone")} /></label>
+          {err && <p className="err">{err}</p>}
+          <div><button className="btn primary" disabled={busy}>{t("Add a passkey")}</button></div>
+        </form>
+      )}
+    </div>
+  );
+}
+
 type Linked = { id: string; providerId: string };
 type GithubProfile = { login?: string; name?: string; email?: string | null; image?: string };
 
@@ -269,6 +341,7 @@ export default function Account() {
         )}
         {me && <TimeFormat />}
         {me && <ConnectedAccounts accounts={accounts} load={loadAccounts} />}
+        {me && <Passkeys verified={!!me.emailVerified} />}
         {me && <Security me={me} reload={load} hasPassword={!accounts || accounts.length === 0 || accounts.some((a) => a.providerId === "credential")} />}
       </div>
     </>

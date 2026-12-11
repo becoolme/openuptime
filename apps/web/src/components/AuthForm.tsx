@@ -47,12 +47,49 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const widget = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string | undefined>(undefined);
   const login = mode === "login";
+  // this browser can use passkeys (WebAuthn); the button stays hidden where it would only fail
+  const [passkeys, setPasskeys] = useState(false);
 
   useEffect(() => {
     // the page is static, so "already signed in" is checked here
     fetch("/api/me", { credentials: "include" }).then((r) => r.ok && (window.location.href = nextPath())).catch(() => {});
     fetch("/api/auth-providers").then((r) => r.json()).then((d: { github?: boolean; signup?: boolean; turnstileSiteKey?: string | null; legal?: boolean }) => { setLegal(!!d.legal); setGithub(!!d.github); setOpen(d.signup !== false); setSiteKey(d.turnstileSiteKey || null); }).catch(() => {});
   }, []);
+
+  // passkeys saved for this site are offered in the email field's autofill list; picking one signs in straight away.
+  // Only one request can wait at a time, so the button cancels it and starts it again when it is done.
+  const left = useRef(false);
+  const autofill = () => {
+    PublicKeyCredential.isConditionalMediationAvailable?.().then((yes) => {
+      if (!yes || left.current) return;
+      authClient.signIn.passkey({ autoFill: true }).then((res) => {
+        if (!left.current && res && !res.error) window.location.href = nextPath();
+      }).catch(() => {});
+    }).catch(() => {});
+  };
+  useEffect(() => {
+    if (!login || typeof window.PublicKeyCredential === "undefined") return;
+    setPasskeys(true);
+    left.current = false;
+    autofill();
+    return () => { left.current = true; };
+  }, [login]);
+
+  async function withPasskey() {
+    setBusy(true);
+    setError("");
+    try {
+      const res = await authClient.signIn.passkey();
+      if (!res?.error) { window.location.href = nextPath(); return; }
+      // closing the browser's prompt is not an error worth showing
+      const code = (res.error as { code?: string }).code;
+      if (code !== "AUTH_CANCELLED" && code !== "ERROR_CEREMONY_ABORTED") setError(t("That passkey could not sign you in. Try again, or use your password."));
+    } catch {
+      setError(t("Something went wrong"));
+    }
+    setBusy(false);
+    autofill();
+  }
 
   useEffect(() => {
     if (login || !siteKey) return;
@@ -135,6 +172,13 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
       <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
       <p className="muted auth-sub">{t(login ? "Sign in to see what’s up — and what isn’t." : "Free and open source. Your first monitor in two minutes.")}</p>
 
+      {login && passkeys && (
+        <button type="button" className="btn full auth-oauth" disabled={busy} onClick={withPasskey} style={github ? { marginBottom: 10 } : undefined}>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="9" cy="8" r="4" /><path d="M2 21v-1a6 6 0 0 1 6-6h2" /><circle cx="18" cy="13" r="2.5" /><path d="M18 15.5V21l1.5-1.5L18 18l1.5-1.5" /></svg>
+          {t("Sign in with a passkey")}
+        </button>
+      )}
+      {login && passkeys && !github && <div className="auth-or"><span>{t("or")}</span></div>}
       {github && (
         <>
           <button type="button" className="btn full auth-oauth" onClick={() => authClient.signIn.social({ provider: "github", callbackURL: "/app" })}>
@@ -149,7 +193,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         {!login && (
           <label className="fld">{t("Name")}<input className="in" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" placeholder={t("Your name")} /></label>
         )}
-        <label className="fld">{t(login ? "Email" : "Work email")}<input className="in" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="you@company.com" /></label>
+        <label className="fld">{t(login ? "Email" : "Work email")}<input className="in" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete={login ? "username webauthn" : "email"} placeholder="you@company.com" /></label>
         <label className="fld">
           <span className="fld-row">{t("Password")}{login && <a href="/forgot-password" className="auth-link">{t("Forgot password?")}</a>}</span>
           <span className="pw">
