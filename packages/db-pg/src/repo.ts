@@ -400,7 +400,8 @@ export function createRepo(db: DbExecutor): Repo {
       const ids = ([] as string[]).concat(projectId);
       if (!ids.length) return [];
       const since = new Date(Date.now() - 864e5);
-      const [list, series] = await Promise.all([
+      const firstHour = new Date((Math.floor(Date.now() / 36e5) - 23) * 36e5);
+      const [list, series, hours] = await Promise.all([
         db
           .select({
             m: schema.monitor,
@@ -422,14 +423,30 @@ export function createRepo(db: DbExecutor): Repo {
               where m.organization_id = ${orgId} and m.project_id in (${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)}) and r.checked_at >= ${since.toISOString()}::timestamptz
             ) x where rn <= 30 order by monitor_id, rn desc`),
         ),
+        // the same rollups per hour, for the 24-hour uptime bars
+        db
+          .select({ monitorId: schema.checkRollup.monitorId, bucket: schema.checkRollup.bucket, total: schema.checkRollup.total, ok: schema.checkRollup.ok })
+          .from(schema.checkRollup)
+          .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkRollup.monitorId))
+          .where(and(eq(schema.monitor.organizationId, orgId), inArray(schema.monitor.projectId, ids), gte(schema.checkRollup.bucket, firstHour))),
       ]);
       const spark = new Map<string, (number | null)[]>();
       for (const r of series) (spark.get(r.monitor_id) ?? spark.set(r.monitor_id, []).get(r.monitor_id)!).push(r.latency_ms);
+      // 24 hourly slots, oldest first, the current hour last: the share of checks that passed, null for an hour without checks
+      const thisHour = Math.floor(Date.now() / 36e5);
+      const hourly = new Map<string, (number | null)[]>();
+      for (const r of hours) {
+        const slot = 23 - (thisHour - Math.floor(new Date(r.bucket).getTime() / 36e5));
+        if (slot < 0 || slot > 23 || !r.total) continue;
+        const row = hourly.get(r.monitorId) ?? hourly.set(r.monitorId, Array<number | null>(24).fill(null)).get(r.monitorId)!;
+        row[slot] = r.ok / r.total;
+      }
       return list.map(({ m, total, okCount, avgLatency }) => ({
         ...m,
         uptime24h: total ? Math.round((okCount / total) * 10000) / 100 : null,
         avgLatency24h: avgLatency,
         spark: spark.get(m.id) ?? [],
+        hourly: hourly.get(m.id) ?? Array<number | null>(24).fill(null),
       }));
     },
     exportMonitors: (orgId, projectId) =>
@@ -1784,8 +1801,15 @@ export function createRepo(db: DbExecutor): Repo {
     },
 
     // ── status pages ───────────────────────────────────────────────────────────
-    listStatusPages: (orgId, projectId) =>
-      db.select().from(schema.statusPage).where(and(eq(schema.statusPage.organizationId, orgId), eq(schema.statusPage.projectId, projectId))),
+    async listStatusPages(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      return db
+        .select()
+        .from(schema.statusPage)
+        .where(and(eq(schema.statusPage.organizationId, orgId), inArray(schema.statusPage.projectId, ids)))
+        .orderBy(asc(schema.statusPage.createdAt));
+    },
     async getStatusPage(orgId, id, scope) {
       const [page] = await db
         .select()

@@ -1167,6 +1167,31 @@ describe.skipIf(!url)("lists across projects", () => {
     await db.update(schema.incident).set({ resolvedAt: new Date() }).where(eq(schema.incident.id, old.id));
     expect(await repo.listIncidents(orgId, [c])).toHaveLength(100);
   });
+
+  it("lists the status pages of several projects, never another workspace's", async () => {
+    const pa = await repo.createStatusPage(orgId, a, { slug: `pa${crypto.randomUUID().slice(0, 8)}`, title: "PA" });
+    const pb = await repo.createStatusPage(orgId, b, { slug: `pb${crypto.randomUUID().slice(0, 8)}`, title: "PB" });
+    await repo.createStatusPage(otherOrg, foreign, { slug: `pf${crypto.randomUUID().slice(0, 8)}`, title: "PF" });
+    expect((await repo.listStatusPages(orgId, [a, b, foreign])).map((p) => p.id).sort()).toEqual([pa.id, pb.id].sort());
+    expect((await repo.listStatusPages(orgId, a)).map((p) => p.id)).toEqual([pa.id]);
+    expect(await repo.listStatusPages(orgId, [])).toEqual([]);
+  });
+
+  it("gives each monitor the share of passed checks in each of the last 24 hours", async () => {
+    const [{ id: h }] = await db.insert(schema.project).values({ organizationId: orgId, name: "H" }).returning({ id: schema.project.id });
+    const m = await mon(orgId, h, "hourly");
+    const hour = Math.floor(Date.now() / 36e5) * 36e5;
+    await db.insert(schema.checkRollup).values([
+      { monitorId: m.id, bucket: new Date(hour), total: 4, ok: 3 },
+      { monitorId: m.id, bucket: new Date(hour - 2 * 36e5), total: 10, ok: 10 },
+      { monitorId: m.id, bucket: new Date(hour - 30 * 36e5), total: 5, ok: 0 },
+    ]);
+    const [row] = await repo.listMonitors(orgId, [h]);
+    expect(row.hourly).toHaveLength(24);
+    expect(row.hourly[23]).toBe(0.75);
+    expect(row.hourly[21]).toBe(1);
+    expect(row.hourly.filter((v) => v !== null)).toHaveLength(2);
+  });
 });
 
 
