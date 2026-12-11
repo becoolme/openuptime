@@ -756,7 +756,7 @@ export interface Repo {
   withinLimit(key: string, limit: number, windowSec: number): Promise<boolean>;
 
   // ── incidents ────────────────────────────────────────────────────────────────
-  /** One project, or several (the "All projects" view); newest first, at most 100. */
+  /** One project, or several (the "All projects" view): the newest 100, newest first, then any older open ones (up to 500). */
   listIncidents(orgId: string, projectId: string | string[]): Promise<IncidentWithMonitor[]>;
   /** Is the incident on one of the key's projects (or not tied to a monitor)? */
   incidentVisible(orgId: string, id: string, scope: Scope): Promise<boolean>;

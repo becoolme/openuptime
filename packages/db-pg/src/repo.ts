@@ -1060,14 +1060,20 @@ export function createRepo(db: DbExecutor): Repo {
     async listIncidents(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);
       if (!ids.length) return [];
-      const r = await db
-        .select({ i: schema.incident, monitorName: schema.monitor.name })
-        .from(schema.incident)
-        .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
-        // an incident belongs to the project that numbered it; one without (it predates numbering) falls back to its monitor
-        .where(and(eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, ids), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, ids), isNull(schema.incident.monitorId))))))
-        .orderBy(desc(schema.incident.startedAt))
-        .limit(100);
+      // an incident belongs to the project that numbered it; one without (it predates numbering) falls back to its monitor
+      const inScope = and(eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, ids), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, ids), isNull(schema.incident.monitorId)))));
+      const query = (open: boolean, limit: number) =>
+        db
+          .select({ i: schema.incident, monitorName: schema.monitor.name })
+          .from(schema.incident)
+          .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
+          .where(open ? and(inScope, isNull(schema.incident.resolvedAt)) : inScope)
+          .orderBy(desc(schema.incident.startedAt))
+          .limit(limit);
+      // the newest 100, plus every open one older than those, so a client never has to page to find what is still open
+      const [recent, open] = await Promise.all([query(false, 100), query(true, 500)]);
+      const seen = new Set(recent.map((x) => x.i.id));
+      const r = recent.concat(open.filter((x) => !seen.has(x.i.id)));
       return r.map((x) => ({ ...x.i, monitorName: x.monitorName }));
     },
     async incidentVisible(orgId, id, scope) {

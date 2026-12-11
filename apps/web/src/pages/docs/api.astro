@@ -73,7 +73,7 @@ const groups: Group[] = [
   {
     id: "incidents", en: "Incidents", zh: "事件",
     eps: [
-      { m: "GET", p: "/incidents", en: "The latest 100 incidents of the project, newest first. Pass q to filter by incident number (INC-12 or 12) or by a word in the title.", zh: "当前项目最新的 100 个事件，按时间倒序。传入 q 可按事件编号（INC-12 或 12）或标题关键词过滤。",
+      { m: "GET", p: "/incidents", en: "The latest 100 incidents of the project, newest first, followed by any older ones that are still open. Pass q to filter by incident number (INC-12 or 12) or by a word in the title.", zh: "当前项目最新的 100 个事件，按时间倒序，其后附上更早但仍未解决的事件。传入 q 可按事件编号（INC-12 或 12）或标题关键词过滤。",
         res: `[{ id, number, monitorId, title, status, severity, auto, assigneeId, startedAt, acknowledgedAt, resolvedAt, rootCause, postmortem, monitorName }]\nnumber is sequential inside the project: INC-<number>` },
       { m: "POST", p: "/incidents", en: "Open an incident manually. Returns 201.", zh: "手动创建事件。返回 201。", req: `title      string, 1-200 (required)\nbody       string, max 4000   first update, optional\nseverity   "minor" | "major"   (default "major")\nmonitorId  uuid | null        optional\nvisibility "public" | "internal"   of the first update (default "public")` },
       { m: "GET", p: "/incidents/:id", en: "An incident with its updates (internal ones included), monitor, assignee and up to 8 failing checks.", zh: "获取事件详情，含更新记录（包括内部更新）、监控项、负责人和最多 8 条失败检测。",
