@@ -162,7 +162,9 @@ function Passkeys({ verified }: { verified: boolean }) {
           ? t("This device already has a passkey for your account.")
           : code === "EMAIL_NOT_VERIFIED"
             ? t("Verify your email address before adding a passkey.")
-            : t("The passkey could not be added.");
+            : code === "USER_VERIFICATION_REQUIRED"
+              ? t("The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or use another device.")
+              : t("The passkey could not be added.");
       setErr(text); toast(text, "err");
       return;
     }

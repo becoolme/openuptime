@@ -1029,4 +1029,6 @@ export const zh: Record<string, string> = {
   "Passkey removed.": "通行密钥已移除。",
   "Verify your email address before adding a passkey.": "请先验证邮箱地址，再添加通行密钥。",
   "Remove this passkey? You will no longer be able to sign in with it.": "移除这个通行密钥？移除后将无法再用它登录。",
+  "The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or sign in with your password.": "通行密钥必须通过指纹、面容或 PIN 确认是你本人。请给安全密钥设置 PIN，或改用密码登录。",
+  "The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or use another device.": "通行密钥必须通过指纹、面容或 PIN 确认是你本人。请给安全密钥设置 PIN，或换一台设备。",
 };
