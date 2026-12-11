@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "open-incidents-in-list", date: "2026-12-11", edition: "community",
+    title: { en: "Every open incident in the list", zh: "事件列表包含所有未解决事件" },
+    summary: { en: "The incident list now includes open incidents that are older than the newest 100.", zh: "事件列表现在也会返回比最新 100 条更早、但仍未解决的事件。" },
+    points: [
+      { en: "GET /incidents returns the newest 100 incidents, then any older ones that are still open, so an app no longer has to ask each project separately to find them.", zh: "GET /incidents 先返回最新的 100 个事件，再附上更早但仍未解决的事件，应用不必再逐个项目请求来找出它们。" },
+      { en: "The mobile app loads its home screen with fewer requests, which also takes load off the server.", zh: "移动端加载首页所需的请求更少，服务器负担也随之减轻。" },
+    ],
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "servers-in-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Servers in the All projects view", zh: "“全部项目”视图可列出服务器" },
     summary: { en: "The server list can now be read across every project at once, like monitors and incidents.", zh: "服务器列表现在也能像监控和事件一样，一次读取所有项目的数据。" },

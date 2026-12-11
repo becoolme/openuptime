@@ -1150,6 +1150,23 @@ describe.skipIf(!url)("lists across projects", () => {
     await repo.resolveIncident(inc.id, "ok");
     expect((await repo.projectOverview(orgId, [a]))[0].openIncidents).toBe(0);
   });
+
+  it("lists open incidents older than the newest 100 after them", async () => {
+    const [{ id: c }] = await db.insert(schema.project).values({ organizationId: orgId, name: "C" }).returning({ id: schema.project.id });
+    const m = await mon(orgId, c, "many");
+    const now = Date.now();
+    const [old] = await db.insert(schema.incident).values({ organizationId: orgId, monitorId: m.id, projectId: c, title: "still open", startedAt: new Date(now - 86_400_000) }).returning();
+    await db.insert(schema.incident).values(
+      Array.from({ length: 100 }, (_, k) => ({ organizationId: orgId, monitorId: m.id, projectId: c, title: `r${k}`, startedAt: new Date(now - k * 1000), resolvedAt: new Date(now) })),
+    );
+    const list = await repo.listIncidents(orgId, [c]);
+    expect(list).toHaveLength(101);
+    expect(list.at(-1)?.id).toBe(old.id);
+    expect(new Set(list.map((i) => i.id)).size).toBe(101);
+    // once it is resolved it falls outside the newest 100 like any other
+    await db.update(schema.incident).set({ resolvedAt: new Date() }).where(eq(schema.incident.id, old.id));
+    expect(await repo.listIncidents(orgId, [c])).toHaveLength(100);
+  });
 });
 
 
