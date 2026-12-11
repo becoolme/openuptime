@@ -52,9 +52,11 @@ describe.skipIf(!url)("passkeys", () => {
 
     const reg = await raw("/api/auth/passkey/generate-register-options", { headers: { cookie, origin: WEB } });
     expect(reg.status).toBe(200);
-    const options = (await reg.json()) as { rp: { id: string; name: string }; user: { name: string }; authenticatorSelection: { userVerification: string } };
+    const options = (await reg.json()) as { rp: { id: string; name: string }; user: { name: string }; authenticatorSelection: { residentKey: string; userVerification: string } };
     expect(options.rp).toEqual({ id: "localhost", name: "OpenUptime" });
     expect(options.authenticatorSelection.userVerification).toBe("required");
+    // sign-in takes no email, so only a passkey that knows its account (discoverable) can be used later
+    expect(options.authenticatorSelection.residentKey).toBe("required");
     expect(options.user.name).toBe(email);
 
     const list = await raw("/api/auth/passkey/list-user-passkeys", { headers: { cookie, origin: WEB } });

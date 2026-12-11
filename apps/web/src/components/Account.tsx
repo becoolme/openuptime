@@ -181,7 +181,7 @@ function Passkeys({ verified }: { verified: boolean }) {
   return (
     <div className="card sect">
       <h3>{t("Passkeys")}</h3>
-      <p className="muted" style={{ marginBottom: 12 }}>{t("Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing your password. A passkey also replaces the code from your authenticator app.")}</p>
+      <p className="muted" style={{ marginBottom: 12 }}>{t("Sign in with Face ID, Touch ID, Windows Hello or a security key. No password needed, and no two-step verification.")}</p>
       {list && list.length > 0 && (
         // minWidth 0: the card is a grid, and a long name must truncate instead of widening the page on a phone
         <div style={{ marginBottom: 12, minWidth: 0 }}>
