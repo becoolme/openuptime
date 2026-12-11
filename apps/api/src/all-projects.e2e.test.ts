@@ -59,6 +59,32 @@ describe.skipIf(!url)("All projects view", () => {
     expect((await call("GET", `/monitors/${mb.id}`, undefined, { "x-project-id": first })).status).toBe(200);
   });
 
+  it("lists servers of every project, and keeps the rest of server management per project", async () => {
+    const { call, first, second } = await workspace("alsv");
+    const report = async (projectId: string, machineId: string, hostname: string) => {
+      const { key } = (await call("GET", "/servers/agent-key", undefined, { "x-project-id": projectId })).body;
+      const r = await raw("/api/agent/report", {
+        method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" },
+        body: JSON.stringify({ version: "0.1.0", machineId, hostname, host: { os: "linux", cores: 2 }, metrics: { cpu: 5, memUsed: 1e9 } }),
+      });
+      expect(r.status).toBe(200);
+    };
+    await report(first, "machine-first-0001", "web-a");
+    await report(second, "machine-second-001", "web-b");
+
+    const one = (await call("GET", "/servers", undefined, { "x-project-id": first })).body;
+    expect(one.servers.map((s: any) => [s.name, s.projectId])).toEqual([["web-a", first]]);
+    const all = await call("GET", "/servers", undefined, ALL);
+    expect(all.status).toBe(200);
+    expect(all.body.servers.map((s: any) => [s.name, s.projectId])).toEqual([["web-a", first], ["web-b", second]]);
+
+    const id = all.body.servers[0].id as string;
+    for (const [method, path] of [["GET", "/servers/agent-key"], ["POST", "/servers/install"], ["GET", `/servers/${id}`], ["PATCH", `/servers/${id}`]] as const) {
+      const r = await call(method, path, method === "GET" ? undefined : {}, ALL);
+      expect([method, path, r.status, r.body?.error]).toEqual([method, path, 400, "Choose a project"]);
+    }
+  });
+
   it("accepts the all cookie and still resolves a real project for everything else", async () => {
     const cookie = await signUp("allc");
     const withCookie = make(`${cookie}; ou_project=all`);

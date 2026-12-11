@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "servers-in-all-projects", date: "2026-12-11", edition: "community",
+    title: { en: "Servers in the All projects view", zh: "“全部项目”视图可列出服务器" },
+    summary: { en: "The server list can now be read across every project at once, like monitors and incidents.", zh: "服务器列表现在也能像监控和事件一样，一次读取所有项目的数据。" },
+    points: [
+      { en: "GET /servers with x-project-id: all returns the servers of every project you may read, each with its projectId.", zh: "带 x-project-id: all 请求 GET /servers，会返回你有权查看的所有项目中的服务器，每台都带有 projectId。" },
+      { en: "Server details, settings and the agent key still need a project to be chosen.", zh: "查看服务器详情、修改设置和获取探针密钥仍需先选定项目。" },
+    ],
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "passkey-sign-in", date: "2026-12-11", edition: "community",
     title: { en: "Sign in with a passkey", zh: "通行密钥登录" },
     summary: { en: "Sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing a password.", zh: "可以用 Face ID、Touch ID、Windows Hello 或安全密钥登录，不必再输入密码。" },

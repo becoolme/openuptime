@@ -940,7 +940,8 @@ export interface Repo {
   createServer(orgId: string, projectId: string, s: { machineId: string; name: string; tags?: string[]; intervalSec: number; monitorId: string | null; host: ServerHost }): Promise<{ server: Server; created: boolean }>;
   /** Stores a report: host details and snapshot on the row, one metric row for the charts. */
   recordServerReport(serverId: string, host: ServerHost, snapshot: ServerSnapshot, diskUsed: number, diskTotal: number): Promise<void>;
-  listServers(orgId: string, projectId: string): Promise<Server[]>;
+  /** Servers of one project, or of several for the "All projects" view. */
+  listServers(orgId: string, projectId: string | string[]): Promise<Server[]>;
   /** Servers registered in the workspace, across its projects. */
   serverCount(orgId: string): Promise<number>;
   /** How many of the workspace's servers were registered before this one; a plan's server cap keeps the oldest. */
