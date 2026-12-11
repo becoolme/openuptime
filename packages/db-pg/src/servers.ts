@@ -58,7 +58,9 @@ export function serverRepo(db: DbExecutor): ServerMethods {
       });
     },
     async listServers(orgId, projectId) {
-      const rows = await db.select().from(S).where(and(eq(S.organizationId, orgId), eq(S.projectId, projectId))).orderBy(asc(S.name));
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const rows = await db.select().from(S).where(and(eq(S.organizationId, orgId), inArray(S.projectId, ids))).orderBy(asc(S.name));
       return rows as Server[];
     },
     async serverCount(orgId) {

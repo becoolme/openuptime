@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { Plan } from "../entitlements";
 import type { AppEnv } from "../env";
 import { acceptHeartbeat } from "../heartbeat";
-import { requireManager, uuidParams } from "../middleware";
+import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { allow } from "../ratelimit";
 import { nextAfter } from "../scheduler";
 import { newServerMonitor, serverMonitorTiming } from "./monitors";
@@ -177,7 +177,7 @@ export function installCommand(o: { key: string; endpoint: string; name?: string
 const RANGES = { "1h": { sec: 3600, step: 60 }, "6h": { sec: 6 * 3600, step: 300 }, "24h": { sec: 86400, step: 900 }, "7d": { sec: 7 * 86400, step: 3600 } } as const;
 
 const view = (s: Server) => ({
-  id: s.id, name: s.name, tags: s.tags, machineId: s.machineId, hostname: s.hostname, os: s.os, platform: s.platform, kernel: s.kernel, arch: s.arch, cpuModel: s.cpuModel,
+  id: s.id, projectId: s.projectId, name: s.name, tags: s.tags, machineId: s.machineId, hostname: s.hostname, os: s.os, platform: s.platform, kernel: s.kernel, arch: s.arch, cpuModel: s.cpuModel,
   cores: s.cores, memTotal: s.memTotal, swapTotal: s.swapTotal, bootTime: s.bootTime, agentVersion: s.agentVersion, intervalSec: s.intervalSec,
   lastSeenAt: s.lastSeenAt, createdAt: s.createdAt, monitorId: s.monitorId, snapshot: s.snapshot, online: serverOnline(s),
 });
@@ -226,13 +226,15 @@ export function serverDeadline(current: Date | null, timing: { intervalSec: numb
 
 /** Servers of the active project, for the dashboard. */
 export const servers = new Hono<AppEnv>()
+  // the "All projects" view only lists servers; everything else acts on one project's servers or agent key
   .use("*", async (c, next) => {
-    if (c.get("allProjects")) throw new HTTPException(400, { message: "Choose a project" });
+    const listing = c.req.method === "GET" && /\/servers\/?$/.test(c.req.path);
+    if (c.get("allProjects") && !listing) throw new HTTPException(400, { message: "Choose a project" });
     await next();
   })
   .get("/", async (c) => {
     const repo = c.get("repo");
-    const list = await repo.listServers(c.get("orgId"), c.get("projectId"));
+    const list = await repo.listServers(c.get("orgId"), await listedProjects(c));
     const cpu = await repo.serverCpuSeries(list.map((s) => s.id), 60);
     const plan = await c.get("entitlements").plan(c.get("orgId"));
     const maxServers = plan?.maxServers ?? null;
