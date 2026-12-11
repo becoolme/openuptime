@@ -6,7 +6,7 @@ import { actionEmail, appUrl, sendEmail } from "../email";
 import { langFromHeader, tr } from "../mail-i18n";
 import type { AppEnv } from "../env";
 import type { Plan } from "../entitlements";
-import { requireManager, uuidParams } from "../middleware";
+import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { clientIp } from "../ratelimit";
 import { sharedCache, waitUntilOf } from "../sharedcache";
 import { customCssProblem, MAX_CUSTOM_CSS, stripCssComments } from "../status-css";
@@ -82,7 +82,7 @@ export const statusPages = new Hono<AppEnv>()
       purgePublicStatus();
     }
   })
-  .get("/", async (c) => c.json(await c.get("repo").listStatusPages(c.get("orgId"), c.get("projectId"))))
+  .get("/", async (c) => c.json(await c.get("repo").listStatusPages(c.get("orgId"), await listedProjects(c))))
   .post(
     "/",
     zValidator("json", z.object({ slug: z.string().regex(/^[a-z0-9-]{3,40}$/) }).and(pageBody.partial({ title: true }).required({ title: true }))),

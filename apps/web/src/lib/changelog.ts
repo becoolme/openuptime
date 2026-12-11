@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
+    title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
+    summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },
+    points: [
+      { en: "GET /status-pages with x-project-id: all returns the status pages of every project you may read.", zh: "带 x-project-id: all 请求 GET /status-pages，会返回你有权查看的所有项目中的状态页。" },
+      { en: "GET /monitors adds hourly: the share of passed checks in each of the last 24 hours, so uptime bars show real results instead of latency samples.", zh: "GET /monitors 新增 hourly 字段，给出最近 24 小时每小时检测通过的比例，可用率条据此显示真实结果，而不是延迟采样。" },
+      { en: "The mobile app opens the Status tab without asking each project in turn.", zh: "移动端打开状态页标签时，不再逐个项目依次请求。" },
+    ],
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "open-incidents-in-list", date: "2026-12-11", edition: "community",
     title: { en: "Every open incident in the list", zh: "事件列表包含所有未解决事件" },
     summary: { en: "The incident list now includes open incidents that are older than the newest 100.", zh: "事件列表现在也会返回比最新 100 条更早、但仍未解决的事件。" },

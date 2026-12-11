@@ -194,6 +194,8 @@ export interface MonitorListItem extends Monitor {
   avgLatency24h: number | null;
   /** last latency samples, oldest first */
   spark: (number | null)[];
+  /** share of passed checks in each of the last 24 hours, oldest first, the current hour last; null without checks */
+  hourly: (number | null)[];
 }
 
 export interface CheckResult {
@@ -889,7 +891,7 @@ export interface Repo {
   cancelMaintenanceSeries(orgId: string, seriesId: string, scope: Scope): Promise<void>;
 
   // ── status pages ─────────────────────────────────────────────────────────────
-  listStatusPages(orgId: string, projectId: string): Promise<StatusPage[]>;
+  listStatusPages(orgId: string, projectId: string | string[]): Promise<StatusPage[]>;
   getStatusPage(orgId: string, id: string, scope: Scope): Promise<StatusPage | null>;
   slugTaken(slug: string): Promise<boolean>;
   createStatusPage(orgId: string, projectId: string, p: NewStatusPage): Promise<StatusPage>;
