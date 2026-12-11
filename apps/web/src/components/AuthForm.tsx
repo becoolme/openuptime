@@ -83,7 +83,8 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
       if (!res?.error) { window.location.href = nextPath(); return; }
       // closing the browser's prompt is not an error worth showing
       const code = (res.error as { code?: string }).code;
-      if (code !== "AUTH_CANCELLED" && code !== "ERROR_CEREMONY_ABORTED") setError(t("That passkey could not sign you in. Try again, or use your password."));
+      if (code === "USER_VERIFICATION_REQUIRED") setError(t("The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or sign in with your password."));
+      else if (code !== "AUTH_CANCELLED" && code !== "ERROR_CEREMONY_ABORTED") setError(t("That passkey could not sign you in. Try again, or use your password."));
     } catch {
       setError(t("Something went wrong"));
     }

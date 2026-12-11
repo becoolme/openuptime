@@ -112,6 +112,10 @@ export async function currentSession(auth: { api: { getSession: (o: { headers: H
   return auth.api.getSession({ headers, query: { disableCookieCache: true } });
 }
 
+/** A passkey used without a fingerprint, face or PIN is one factor, not two, so it is refused. */
+const passkeyUnverified = (status: "FORBIDDEN" | "UNAUTHORIZED") =>
+  new APIError(status, { code: "USER_VERIFICATION_REQUIRED", message: "Confirm it is you on the device (fingerprint, face or PIN) to use a passkey." });
+
 /** Where passkeys are created and used: the web app's origin, or the API's own when no separate web origin is set. */
 export const passkeyOrigin = (env: Pick<Bindings, "WEB_ORIGIN" | "BETTER_AUTH_URL">) => {
   try {
@@ -332,8 +336,42 @@ export function createAuth(database: Database, env: Bindings) {
       twoFactor({ issuer: "OpenUptime" }),
       // Passkeys: sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. The browser
       // talks to the web origin (the API is reached through it), so that origin is the relying party. Adding one
-      // needs a recent sign-in; a passkey sign-in skips the second step, since the passkey already is a second factor.
-      passkey({ rpID: passkeyOrigin(env).hostname, rpName: "OpenUptime", origin: passkeyOrigin(env).origin }),
+      // needs a recent sign-in. A passkey sign-in skips the second step, so it must be two factors on its own: the
+      // device (possession) and a fingerprint, face or PIN on it (user verification). The plugin only "prefers" the
+      // latter and never checks it, so it is asked for and enforced here; a bare touch of a PIN-less key is refused.
+      passkey({
+        rpID: passkeyOrigin(env).hostname,
+        rpName: "OpenUptime",
+        origin: passkeyOrigin(env).origin,
+        authenticatorSelection: { userVerification: "required" },
+        registration: {
+          afterVerification: ({ verification }) => {
+            if (!verification.registrationInfo?.userVerified) throw passkeyUnverified("FORBIDDEN");
+          },
+        },
+        authentication: {
+          afterVerification: ({ verification }) => {
+            if (!verification.authenticationInfo.userVerified) throw passkeyUnverified("UNAUTHORIZED");
+          },
+        },
+      }),
+      {
+        id: "passkey-user-verification",
+        hooks: {
+          after: [
+            {
+              // the plugin hard-codes "preferred" in the sign-in options; ask the browser for a PIN or biometric instead
+              matcher: (c) => c.path === "/passkey/generate-authenticate-options",
+              handler: createAuthMiddleware(async (ctx) => {
+                const options = ctx.context.returned;
+                if (options && typeof options === "object" && "challenge" in options) {
+                  (options as { userVerification?: string }).userVerification = "required";
+                }
+              }),
+            },
+          ],
+        },
+      },
       // only the OAuth provider signs tokens; do not mint a JWT (and touch the keys table) on every session read
       jwt({ disableSettingJwtHeader: true }),
       // lets agents (MCP clients) register themselves and ask the user for access: OAuth 2.1 with PKCE
