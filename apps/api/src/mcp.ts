@@ -15,7 +15,7 @@ const id = z.string().uuid().describe("Resource UUID returned by the matching li
 
 /** Every tool can say where it acts, for an agent that was given several workspaces or projects. */
 const whereShape = {
-  workspace: z.string().min(1).max(64).optional().describe("Workspace id (from list_workspaces). Omit to use the default one."),
+  workspace: z.string().min(1).max(64).optional().describe("Workspace id (from list_workspaces). Required when the authorization covers every workspace; otherwise omit to use the default one."),
   project: z.string().uuid().optional().describe("Project id (from list_workspaces). Omit to use the default project of the workspace."),
 };
 
@@ -216,7 +216,7 @@ export const SERVER_INFO = { name: "openuptime", version: "1.0.0" };
 export const createServer = (extraTools: Tool[] = []) => createMcpServer({
   info: SERVER_INFO,
   instructions:
-    "Manage monitor configuration, investigate incidents and publish status pages. Start with list_workspaces to discover accessible workspace/project ids, then the resource list tool for UUIDs. Private tools accept optional workspace/project selectors and use the caller's existing OAuth/API-key permissions; public-status tools use a slug and no credentials. Omitted patch fields stay unchanged; supplied lists replace prior lists. Use pause_monitor/resume_monitor for pause-only changes and post_incident_update for incident status changes or subscriber messages. Use create_maintenance and the maintenance end/skip/cancel tools to manage planned downtime. To monitor a Linux server, get_server_install returns the install command; list_servers and get_server read its metrics; alert-channel configuration remains managed in the app or REST API.",
+    "Manage monitor configuration, investigate incidents and publish status pages. Start with list_workspaces to discover accessible workspace/project ids, then the resource list tool for UUIDs. Private tools accept optional workspace/project selectors and use the caller's existing OAuth/API-key permissions; an authorization for every workspace needs the x-workspace-id header on the connection and never picks a workspace implicitly; public-status tools use a slug and no credentials. Omitted patch fields stay unchanged; supplied lists replace prior lists. Use pause_monitor/resume_monitor for pause-only changes and post_incident_update for incident status changes or subscriber messages. Use create_maintenance and the maintenance end/skip/cancel tools to manage planned downtime. To monitor a Linux server, get_server_install returns the install command; list_servers and get_server read its metrics; alert-channel configuration remains managed in the app or REST API.",
   tools: [...TOOLS, ...extraTools, ...PUBLIC_TOOLS],
   context: {
     shape: whereShape,

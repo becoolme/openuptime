@@ -1,6 +1,7 @@
 import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
+import { oauthNavigationTarget } from "../lib/oauth-redirect";
 import { AuthShell } from "./AuthShell";
 
 type Client = { name?: string; uri?: string; client_name?: string };
@@ -51,7 +52,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
   const [spaces, setSpaces] = useState<Workspace[]>([]);
   const [picked, setPicked] = useState("");
   // how much the agent gets: everything, whole workspaces, or single projects
-  const [access, setAccess] = useState<"all" | "workspaces" | "projects">("all");
+  const [access, setAccess] = useState<"all" | "workspaces" | "projects">("projects");
   const [chosenWs, setChosenWs] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [grant, setGrant] = useState<"all" | Entry[] | null>(null);
@@ -96,6 +97,12 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     : access === "workspaces" ? wsIds.map((id) => `${id}|*`).join(";")
     : spaces.map((w) => [w.id, w.projects.filter((p) => chosen.includes(p.id)).map((p) => p.id)] as const).filter(([, ids]) => ids.length).map(([id, ids]) => `${id}|${ids.join(",")}`).join(";");
 
+  const follow = (to: unknown, allowConsentStep = false) => {
+    const safe = oauthNavigationTarget(to, query, location.origin, allowConsentStep);
+    if (safe) window.location.href = safe;
+    return !!safe;
+  };
+
   async function continueWithWorkspace(e: React.SyntheticEvent) {
     e.preventDefault();
     if (!value) return setError(t("Pick at least one project"));
@@ -108,10 +115,10 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     writeGrant(value);
     const r = await post("/oauth2/continue", { postLogin: true, oauth_query: query });
     const to = target(r.data);
-    if (r.ok && to) { window.location.href = to; return; }
+    if (r.ok && to && follow(to, true)) return;
     clearGrant();
     setBusy(false);
-    setError(t("Something went wrong"));
+    setError(r.ok && to ? t("The authorization server returned an unexpected redirect") : t("Something went wrong"));
   }
 
   async function decide(accept: boolean) {
@@ -121,9 +128,9 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     const r = await post("/oauth2/consent", { accept, oauth_query: query });
     clearGrant();
     const to = target(r.data);
-    if (r.ok && to) { window.location.href = to; return; }
+    if (r.ok && to && follow(to)) return;
     setBusy(false);
-    setError(t("Something went wrong"));
+    setError(r.ok && to ? t("The authorization server returned an unexpected redirect") : t("Something went wrong"));
   }
 
   const name = client?.name ?? client?.client_name ?? t("An application");

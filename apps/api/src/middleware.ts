@@ -41,8 +41,9 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
       userId = grant.userId;
       fromKey = true;
       // an agent may be given several workspaces (or all of them): it says which one it works in per request
-      const asked = c.req.header("x-workspace-id");
+      const asked = c.req.header("x-workspace-id")?.trim() || undefined;
       if (grant.all) {
+        if (!asked) throw new HTTPException(403, { message: "This authorization covers every workspace; send the x-workspace-id header" });
         granted = "all";
         orgId = asked;
       } else {

@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "oauth-consent-hardening", date: "2026-12-15", edition: "community",
+    title: { en: "Safer agent authorization", zh: "更安全的 Agent 授权" },
+    summary: { en: "Agent authorization now starts with the narrowest access and checks where the browser is sent afterwards.", zh: "Agent 授权现在默认从最窄的访问范围开始，并会检查授权后浏览器被送往的地址。" },
+    points: [
+      { en: "The access picker starts on Selected projects; whole workspaces and all workspaces remain available only when you choose them.", zh: "访问范围选择器现在默认选中“选定的项目”；只有主动选择时，才会授权整个工作区或所有工作区。" },
+      { en: "After consent, the browser only follows the redirect target requested for that client; an unexpected answer shows an error instead of navigating.", zh: "同意授权后，浏览器只会前往该客户端请求的回调地址；如果应答不符，会显示错误而不是继续跳转。" },
+      { en: "An authorization covering every workspace no longer acts in an arbitrary one: API and MCP calls must name the workspace in x-workspace-id.", zh: "覆盖所有工作区的授权不再在任意一个工作区中操作：API 和 MCP 调用必须通过 x-workspace-id 指定工作区。" },
+    ],
+    link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

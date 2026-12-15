@@ -88,7 +88,7 @@ url = "https://openuptime.app/api/mcp"</code></pre>
     <h2 id="oauth">Authorization</h2>
     <p>Clients discover the authorization server from <code>/.well-known/oauth-protected-resource</code>, register themselves dynamically (OAuth 2.1, PKCE, RFC 8707 <code>resource</code>) and send you to a consent screen. There you choose what the agent may reach:</p>
     <ul>
-      <li><strong>All workspaces</strong>: every project, including workspaces you join and projects you create later.</li>
+      <li><strong>All workspaces</strong>: every project, including workspaces you join and projects you create later. Because any workspace could be meant, calls with this grant must always name one.</li>
       <li><strong>Selected workspaces</strong>: every project in the workspaces you tick; projects created later are included.</li>
       <li><strong>Selected projects</strong>: only the projects you tick.</li>
     </ul>
@@ -97,7 +97,7 @@ url = "https://openuptime.app/api/mcp"</code></pre>
     <p>Open the app and go to <strong>API keys → Authorized agents</strong>. Each connected client is listed there; click <strong>Revoke</strong> and it is cut off on its very next call, even if it still holds a token that has not expired. Removing the server from the client's own settings only forgets it locally, so revoke it here as well.</p>
     <p>An API key is revoked the same way: delete it under <strong>API keys</strong>. To narrow an agent instead of removing it, revoke it and authorize again with fewer workspaces or projects.</p>
     <h2 id="where">Choosing where to act</h2>
-    <p>Every tool takes optional <code>workspace</code> and <code>project</code> ids (from <code>list_workspaces</code>); omit them to use the default. Over REST these are the <code>x-workspace-id</code> and <code>x-project-id</code> headers.</p>
+    <p>Every tool takes optional <code>workspace</code> and <code>project</code> ids (from <code>list_workspaces</code>); omit them to use the default of a workspace-specific grant. Over REST these are the <code>x-workspace-id</code> and <code>x-project-id</code> headers. An OAuth grant for all workspaces has no default workspace: REST calls must send <code>x-workspace-id</code>, and an MCP connection using one must send that header too; the <code>workspace</code> tool argument can then switch between workspaces.</p>
     <h2 id="tools">Tools</h2>
     <ul>
       {tools.map((t) => <li><code>{t.name}</code>: {t.en}</li>)}
@@ -183,7 +183,7 @@ url = "https://openuptime.app/api/mcp"</code></pre>
     <h2 id="oauth-zh">授权</h2>
     <p>客户端会从 <code>/.well-known/oauth-protected-resource</code> 发现授权服务器，自动注册（OAuth 2.1、PKCE、RFC 8707 <code>resource</code>），并把你带到授权页。在那里选择 Agent 可以访问的范围：</p>
     <ul>
-      <li><strong>所有工作区</strong>：全部项目，包括之后加入的工作区和新建的项目。</li>
+      <li><strong>所有工作区</strong>：全部项目，包括之后加入的工作区和新建的项目。由于无法判断指的是哪一个工作区，使用此授权的每次调用都必须明确指定工作区。</li>
       <li><strong>选定的工作区</strong>：所勾选工作区内的全部项目，之后新建的项目也包含在内。</li>
       <li><strong>选定的项目</strong>：只有你勾选的项目。</li>
     </ul>
@@ -192,7 +192,7 @@ url = "https://openuptime.app/api/mcp"</code></pre>
     <p>打开应用，进入 <strong>API 密钥 → 已授权的 Agent</strong>。每个已连接的客户端都列在这里，点 <strong>吊销</strong> 后它的下一次调用就会被拒绝，即使它手里的令牌还没过期。只在客户端自己的设置里删除该服务，只是让客户端本地忘掉，所以还需要在这里撤销。</p>
     <p>API 密钥同理：在 <strong>API 密钥</strong> 页面删除即可。想收窄 Agent 的范围而不是彻底移除，可以先撤销，再用更少的工作区或项目重新授权。</p>
     <h2 id="where-zh">指定操作位置</h2>
-    <p>每个工具都可带可选的 <code>workspace</code> 和 <code>project</code> id（从 <code>list_workspaces</code> 获得），不填则用默认值。通过 REST 调用时对应 <code>x-workspace-id</code> 和 <code>x-project-id</code> 请求头。</p>
+    <p>每个工具都可带可选的 <code>workspace</code> 和 <code>project</code> id（从 <code>list_workspaces</code> 获得）；限定工作区的授权不填时使用默认值。通过 REST 调用时对应 <code>x-workspace-id</code> 和 <code>x-project-id</code> 请求头。覆盖所有工作区的 OAuth 授权没有默认工作区：REST 调用必须发送 <code>x-workspace-id</code>，使用此类授权的 MCP 连接也必须发送该请求头；之后可用工具的 <code>workspace</code> 参数切换工作区。</p>
     <h2 id="tools-zh">工具</h2>
     <ul>
       {tools.map((t) => <li><code>{t.name}</code>：{t.zh}</li>)}

@@ -88,7 +88,9 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
       expect(tok.status, await tok.clone().text()).toBe(200);
       return (await tok.json()) as any;
     };
-    const t = await authorize("mcp:read mcp:write");
+    const initialSpaces: any = await (await req("/api/workspaces", { headers: { cookie } })).json();
+    const homeGrant = `${initialSpaces.workspaces[0].id}|*`;
+    const t = await authorize("mcp:read mcp:write", homeGrant);
     expect(t.access_token.split(".")).toHaveLength(3);
 
     // the agent acts with its token
@@ -107,7 +109,7 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
     expect((await req("/api/me/export", { headers: { authorization: `Bearer ${t.access_token}` } })).status).toBe(403);
     expect((await req("/api/me/export", { headers: { cookie } })).status).toBe(200);
     // a read-only grant can look but not touch
-    const ro = await authorize("mcp:read");
+    const ro = await authorize("mcp:read", homeGrant);
     const roHeaders = { authorization: `Bearer ${ro.access_token}`, ...json(1) };
     expect((await req("/api/monitors", { headers: roHeaders })).status).toBe(200);
     expect((await req("/api/monitors", { method: "POST", headers: roHeaders, body: JSON.stringify({ name: "x", target: "https://example.com" }) })).status).toBe(403);
@@ -167,19 +169,24 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
     expect((await req("/api/monitors", { headers: { ...multi, "x-workspace-id": first, "x-project-id": newId } })).status).toBe(200);
     expect((await rpcMulti("create_project", { workspace: second.id, name: "Nope" })).result.isError).toBe(true);
 
-    // every workspace, including ones joined later
+    // every workspace, including ones joined later; because any of them could be meant, none is implicit
     const t6 = await authorize("mcp:read", "*");
     expect(JSON.parse(Buffer.from(t6.access_token.split(".")[1], "base64url").toString()).all_workspaces).toBe(true);
-    const everyWs: any = await (await req("/api/workspaces", { headers: { authorization: `Bearer ${t6.access_token}` } })).json();
+    const allRead = { authorization: `Bearer ${t6.access_token}` };
+    const missingWorkspace = await req("/api/monitors", { headers: allRead });
+    expect(missingWorkspace.status).toBe(403);
+    expect(await missingWorkspace.json()).toEqual({ error: "This authorization covers every workspace; send the x-workspace-id header" });
+    expect((await req("/api/workspaces", { headers: allRead })).status).toBe(403);
+    const everyWs: any = await (await req("/api/workspaces", { headers: { ...allRead, "x-workspace-id": first } })).json();
     expect(everyWs.workspaces).toHaveLength(2);
-    expect((await req("/api/monitors", { headers: { authorization: `Bearer ${t6.access_token}`, "x-workspace-id": first } })).status).toBe(200);
+    expect((await req("/api/monitors", { headers: { ...allRead, "x-workspace-id": first } })).status).toBe(200);
 
     // only an all-workspaces grant may create workspaces
-    const bearerAll = { authorization: `Bearer ${t6.access_token}`, ...json(1) };
+    const bearerAll = { authorization: `Bearer ${t6.access_token}`, ...json(1), "x-workspace-id": first };
     expect((await req("/api/workspaces", { method: "POST", headers: multi, body: JSON.stringify({ name: "Nope" }) })).status).toBe(403);
     const t7 = await authorize("mcp:read mcp:write", "*");
     const rpcAll = async (name: string, args: unknown) =>
-      (await (await req("/api/mcp", { method: "POST", headers: { authorization: `Bearer ${t7.access_token}`, ...json(1) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) })).json()) as any;
+      (await (await req("/api/mcp", { method: "POST", headers: { authorization: `Bearer ${t7.access_token}`, ...json(1), "x-workspace-id": first }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }) })).json()) as any;
     const ws3 = await rpcAll("create_workspace", { name: "Agent space" });
     expect(ws3.result.isError).toBe(false);
     const spawned = JSON.parse(ws3.result.content[0].text) as { id: string; projects: unknown[] };
