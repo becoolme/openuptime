@@ -276,22 +276,25 @@ async function open(hostname: string, port: number, signal?: AbortSignal): Promi
   }
   // Node
   const net = await import("node:net");
+  let ended = false;
+  let wake: (() => void) | null = null;
   const sock = await new Promise<import("node:net").Socket>((resolve, reject) => {
     const s = net.connect({ host: hostname, port }, () => resolve(s));
     s.once("error", reject);
+    s.on("readable", () => wake?.());
+    s.on("close", () => { ended = true; wake?.(); });
+    s.on("error", () => { ended = true; wake?.(); });
     signal?.addEventListener("abort", () => { s.destroy(); reject(new Error("Connection timed out")); }, { once: true });
   });
-  const queue: Uint8Array[] = [];
-  let ended = false;
-  let wake: (() => void) | null = null;
-  sock.on("data", (d) => { queue.push(new Uint8Array(d)); wake?.(); });
-  sock.on("close", () => { ended = true; wake?.(); });
-  sock.on("error", () => { ended = true; wake?.(); });
   return {
     write: (b) => new Promise((res, rej) => sock.write(b, (err) => (err ? rej(err) : res()))),
     read: async () => {
-      while (!queue.length && !ended) await new Promise<void>((r) => { wake = r; });
-      return queue.shift() ?? null;
+      for (;;) {
+        const chunk = sock.read() as Buffer | null;
+        if (chunk?.length) return new Uint8Array(chunk);
+        if (ended) return null;
+        await new Promise<void>((r) => { wake = r; });
+      }
     },
     close: () => sock.destroy(),
   };
@@ -317,9 +320,11 @@ async function exchange(m: CheckInput, port: number, send: Uint8Array | null, do
     while (!done(store.subarray(0, size))) {
       const chunk = await conn.read();
       if (!chunk) break;
-      if (chunk.byteLength > MAX_EXCHANGE_BYTES - size) throw new Error(`Reply is larger than ${MAX_EXCHANGE_BYTES / 1024} KiB`);
-      store.set(chunk, size);
-      size += chunk.byteLength;
+      const room = MAX_EXCHANGE_BYTES - size;
+      const part = chunk.subarray(0, room);
+      store.set(part, size);
+      size += part.byteLength;
+      if (chunk.byteLength > room && !done(store.subarray(0, size))) throw new Error(`Reply is larger than ${MAX_EXCHANGE_BYTES / 1024} KiB`);
     }
     return store.slice(0, size);
   };

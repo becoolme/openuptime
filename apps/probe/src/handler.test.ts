@@ -167,7 +167,7 @@ describe("probe handler", () => {
     });
 
     it("counts the body cap in UTF-8 bytes, not UTF-16 characters", async () => {
-      const text = JSON.stringify({ ...check, pad: "你".repeat(25_000) });
+      const text = JSON.stringify({ ...check, target: "http://169.254.169.254/", pad: "你".repeat(25_000) });
       expect(text.length).toBeLessThan(SMALL_BODY_BYTES);
       expect(new TextEncoder().encode(text).byteLength).toBeGreaterThan(SMALL_BODY_BYTES);
       const over = streamed(text, await headersFor(text));

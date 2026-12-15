@@ -81,7 +81,10 @@ describe("database probes", () => {
   const servers: import("node:net").Server[] = [];
   async function fake(h: Handler) {
     const { createServer: tcp } = await import("node:net");
-    const s = tcp(h);
+    const s = tcp((socket) => {
+      socket.on("error", () => {});
+      h(socket);
+    });
     await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
     servers.push(s);
     return `127.0.0.1:${(s.address() as AddressInfo).port}`;
@@ -123,6 +126,7 @@ describe("database probes", () => {
     expect((await probe("redis", noauth)).ok).toBe(true);
     expect((await probe("redis", bad)).ok).toBe(false);
   });
+
   it("redis: stops a newline-free stream at the byte cap", async () => {
     const t = await fake((s) => {
       const timer = setInterval(() => {

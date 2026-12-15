@@ -192,68 +192,50 @@ type Upgraded = { status: number; location?: string | null; acceptHeader?: strin
 const MAX_INCOMPLETE_FRAME_BYTES = MAX_MESSAGE_BYTES + 14;
 
 class ByteQueue {
-  private parts: Uint8Array[] = [];
-  private offset = 0;
-  length = 0;
+  private bytes = new Uint8Array(8192);
+  private start = 0;
+  private end = 0;
+
+  get length() {
+    return this.end - this.start;
+  }
 
   append(part: Uint8Array) {
     if (!part.byteLength) return;
-    this.parts.push(new Uint8Array(part));
-    this.length += part.byteLength;
+    if (part.byteLength > this.bytes.length - this.end) {
+      const length = this.length;
+      if (part.byteLength <= this.bytes.length - length) {
+        this.bytes.copyWithin(0, this.start, this.end);
+      } else {
+        let capacity = this.bytes.length;
+        while (capacity < length + part.byteLength) capacity *= 2;
+        const next = new Uint8Array(capacity);
+        next.set(this.bytes.subarray(this.start, this.end));
+        this.bytes = next;
+      }
+      this.start = 0;
+      this.end = length;
+    }
+    this.bytes.set(part, this.end);
+    this.end += part.byteLength;
   }
 
   byte(index: number): number {
-    let rest = index;
-    let offset = this.offset;
-    for (const part of this.parts) {
-      const available = part.length - offset;
-      if (rest < available) return part[offset + rest];
-      rest -= available;
-      offset = 0;
-    }
-    throw new RangeError("byte index outside the queue");
+    if (index < 0 || index >= this.length) throw new RangeError("byte index outside the queue");
+    return this.bytes[this.start + index];
   }
 
   copy(start: number, length: number): Uint8Array {
-    const out = new Uint8Array(length);
-    let skip = start;
-    let offset = this.offset;
-    let written = 0;
-    for (const part of this.parts) {
-      const available = part.length - offset;
-      if (skip >= available) {
-        skip -= available;
-        offset = 0;
-        continue;
-      }
-      const take = Math.min(length - written, available - skip);
-      out.set(part.subarray(offset + skip, offset + skip + take), written);
-      written += take;
-      if (written === length) return out;
-      skip = 0;
-      offset = 0;
-    }
-    throw new RangeError("copy range outside the queue");
+    if (start < 0 || length < 0 || start + length > this.length) throw new RangeError("copy range outside the queue");
+    return this.bytes.slice(this.start + start, this.start + start + length);
   }
 
   consume(count: number) {
     if (count > this.length) throw new RangeError("cannot consume more bytes than the queue holds");
-    this.length -= count;
-    let left = count;
-    while (left) {
-      const first = this.parts[0];
-      const available = first.length - this.offset;
-      if (left < available) {
-        this.offset += left;
-        break;
-      }
-      left -= available;
-      this.parts.shift();
-      this.offset = 0;
-    }
-    if (!this.length) {
-      this.parts = [];
-      this.offset = 0;
+    this.start += count;
+    if (this.start === this.end) {
+      this.start = 0;
+      this.end = 0;
     }
   }
 }

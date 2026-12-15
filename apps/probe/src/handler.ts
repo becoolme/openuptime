@@ -127,23 +127,22 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   const reader = req.body?.getReader();
   if (!reader) return json(400, { error: "Body is required" });
   let bytes = 0;
-  const chunks: Uint8Array[] = [];
+  let store = new Uint8Array(4096);
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > limit) return json(413, { error: "Request too large" });
-      chunks.push(value);
+      if (bytes > store.length) {
+        const next = new Uint8Array(Math.min(limit, Math.max(bytes, store.length * 2)));
+        next.set(store.subarray(0, bytes - value.byteLength));
+        store = next;
+      }
+      store.set(value, bytes - value.byteLength);
     }
   } finally { void reader.cancel().catch(() => {}); }
-  const bodyBytes = new Uint8Array(bytes);
-  let at = 0;
-  for (const chunk of chunks) {
-    bodyBytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  const text = new TextDecoder().decode(bodyBytes);
+  const text = new TextDecoder().decode(store.subarray(0, bytes));
   const release = reserveSignature(timestamp!, signature!);
   if (!release) return json(401, { error: "Bad or expired signature" });
   let verified = false;
