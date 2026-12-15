@@ -61,15 +61,15 @@ describe("rejectInAllProjects", () => {
   });
 });
 
-describe("requireOrg with an all-workspaces OAuth grant", () => {
+describe("requireOrg with OAuth workspace grants", () => {
   const ORIGIN = "http://localhost:8787";
 
-  async function fixture() {
+  async function fixture(claims: Record<string, unknown> = { scope: "mcp:read", all_workspaces: true, azp: "client-1" }) {
     const { publicKey, privateKey } = await generateKeyPair("RS256");
     const jwk = await exportJWK(publicKey);
     jwk.kid = "middleware-test";
     jwk.alg = "RS256";
-    const token = await new SignJWT({ scope: "mcp:read", all_workspaces: true, azp: "client-1" })
+    const token = await new SignJWT(claims)
       .setProtectedHeader({ alg: "RS256", kid: "middleware-test" })
       .setSubject("user-1")
       .setIssuer(`${ORIGIN}/api/auth`)
@@ -115,6 +115,14 @@ describe("requireOrg with an all-workspaces OAuth grant", () => {
   it("treats a blank workspace header as no choice", async () => {
     const { request } = await fixture();
     expect((await request({ "x-workspace-id": "  " })).status).toBe(403);
+  });
+
+  it("does not turn a blank explicit workspace into the fallback of a limited grant", async () => {
+    const { request } = await fixture({ scope: "mcp:read", azp: "client-1", workspaces: [{ id: "workspace-1" }] });
+    expect((await request({ "x-workspace-id": "  " })).status).toBe(403);
+    const implicit = await request({});
+    expect(implicit.status).toBe(200);
+    expect(await implicit.json()).toMatchObject({ orgId: "workspace-1" });
   });
 
   it("uses the explicitly named workspace", async () => {

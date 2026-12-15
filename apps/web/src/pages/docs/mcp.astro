@@ -3,7 +3,7 @@ import Doc from "../../layouts/Doc.astro";
 
 type Tool = { name: string; en: string; zh: string };
 const tools: Tool[] = [
-  { name: "list_workspaces", en: "Workspaces and projects this connection can use, with their ids.", zh: "当前连接可用的工作区和项目及其 id。" },
+  { name: "list_workspaces", en: "Workspaces and projects this connection can use, with their ids. A grant for every workspace has no default.", zh: "当前连接可用的工作区和项目及其 id。覆盖所有工作区的授权没有默认值。" },
   { name: "create_workspace", en: "Create a workspace with a first project. Only with access to all workspaces.", zh: "创建工作区（含第一个项目）。仅限已授权所有工作区的连接。" },
   { name: "create_project", en: "Create a project. Only where the connection has all projects of that workspace.", zh: "创建项目。仅限已授权该工作区全部项目的连接。" },
   { name: "list_monitors", en: "Monitors with status, uptime and latency.", zh: "监控项及其状态、可用率和延迟。" },
@@ -37,7 +37,7 @@ const tools: Tool[] = [
   { name: "cancel_maintenance_series", en: "Cancel future occurrences and end active ones, retaining completed history. Owner/admin only.", zh: "取消未来窗口并结束当前窗口，保留已完成历史。仅限所有者或管理员。" },
 ];
 ---
-<Doc titleZh="MCP：让 Claude 管理你的监控" descriptionZh="把 Claude、Cursor 等 MCP 客户端连接到 OpenUptime，用来管理监控、故障和状态页。" description="Connect Claude, Cursor and other MCP clients to OpenUptime to manage monitors, incidents and status pages." title="MCP" updated="2026-11-18" toc>
+<Doc titleZh="MCP：让 Claude 管理你的监控" descriptionZh="把 Claude、Cursor 等 MCP 客户端连接到 OpenUptime，用来管理监控、故障和状态页。" description="Connect Claude, Cursor and other MCP clients to OpenUptime to manage monitors, incidents and status pages." title="MCP" updated="2026-12-15" toc>
   <div lang="en">
     <h1>MCP server</h1>
     <p>To monitor another MCP server, see <a href="/docs/mcp-monitors">MCP Uptime Monitor</a>.</p>

@@ -15,7 +15,7 @@ const id = z.string().uuid().describe("Resource UUID returned by the matching li
 
 /** Every tool can say where it acts, for an agent that was given several workspaces or projects. */
 const whereShape = {
-  workspace: z.string().min(1).max(64).optional().describe("Workspace id (from list_workspaces). Required when the authorization covers every workspace; otherwise omit to use the default one."),
+  workspace: z.string().min(1).max(64).optional().describe("Workspace id (from list_workspaces). Required here or as the connection's x-workspace-id header when the authorization covers every workspace; otherwise omit to use the default one."),
   project: z.string().uuid().optional().describe("Project id (from list_workspaces). Omit to use the default project of the workspace."),
 };
 
@@ -23,7 +23,7 @@ const updateVisibility = z.enum(["public", "internal"]).describe("public publish
 const incidentStatus = z.enum(["investigating", "identified", "monitoring", "resolved"]).describe("New incident lifecycle status; resolved closes the incident and requires public visibility.");
 
 export const TOOLS: Tool[] = [
-  { name: "list_workspaces", description: "Discover the workspace and project ids this connection may use before calling private tools. Returns accessible workspaces with their projects; it does not list other users' workspaces. Pass workspace/project ids to private tools to select a scope, or omit them to use this connection's defaults.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/workspaces" }) },
+  { name: "list_workspaces", description: "Discover the workspace and project ids this connection may use before calling private tools. Returns accessible workspaces with their projects; it does not list other users' workspaces. Pass workspace/project ids to private tools to select a scope. A workspace-specific connection can omit them to use its defaults; a grant for every workspace must name one.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/workspaces" }) },
   {
     name: "create_workspace",
     description: "Create a workspace owned by the signed-in user, including its first project. Use create_project instead to organize an existing workspace. Requires an OAuth grant for all workspaces; a workspace-scoped API key cannot create one. Returns the new workspace record and id; use list_workspaces to discover its project.",
