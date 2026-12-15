@@ -10,7 +10,7 @@ export type ConfirmRequest = {
   cancelLabel: string;
   /** Shown on the confirm button while `onConfirm` runs; falls back to `confirmLabel`. */
   busyLabel?: string;
-  /** Red confirm button for destructive or access-removing actions. */
+  /** False uses the primary style; destructive and access-removing actions keep the default red. */
   danger?: boolean;
   onConfirm: () => void | Promise<void>;
 };

@@ -19,7 +19,7 @@ export function ProjectBadge({ id, projects }: { id: string | null | undefined; 
   if (!id || !name || !showBadges(projects)) return null;
   const go = (e: React.SyntheticEvent) => { e.preventDefault(); e.stopPropagation(); selectProject(id); };
   return (
-    <span className="pbadge" role="button" tabIndex={0} title={name} onClick={go} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && go(e)}>{name}</span>
+    <span className="pbadge" role="button" tabIndex={0} title={name} onClick={go} onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && go(e)}><span className="pbadge-t">{name}</span></span>
   );
 }
 

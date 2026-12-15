@@ -12,7 +12,7 @@ export default function Toggle({
 }) {
   return (
     <button type="button" role="switch" aria-checked={checked} disabled={disabled} className={`route tog${className ? ` ${className}` : ""}`} style={style} onClick={() => onChange(!checked)}>
-      <div><b style={{ fontWeight: 500 }}>{label}</b>{description != null && <small>{description}</small>}</div>
+      <span className="tg-t"><b style={{ fontWeight: 500 }}>{label}</b>{description != null && <small>{description}</small>}</span>
       <span className={`tg ${checked ? "on" : ""}`} aria-hidden="true" />
     </button>
   );

@@ -57,6 +57,8 @@ h1,h2,h3{font-family:var(--serif);font-weight:400;letter-spacing:-.01em}
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;z-index:10}
 .modal .card{width:min(520px,92vw);max-height:calc(100vh - 40px);overflow:auto;padding:28px;display:grid;gap:16px}
 .modal-t{font-size:30px}
+.modal-form{display:grid;gap:16px}
+.modal-form.mform-inner{display:flex;flex-direction:column;gap:0;flex:1;min-height:0}
 .modal .card.mform{display:flex;flex-direction:column;gap:0;padding:0;overflow:hidden}
 .mform .mhead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:20px 24px 14px;border-bottom:1px solid var(--line);flex:none}
 .mform .mhead h2{margin:0}

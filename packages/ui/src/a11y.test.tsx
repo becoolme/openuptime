@@ -1,6 +1,7 @@
 import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import axe from "axe-core";
 import Modal from "./Modal";
 import Select from "./Select";
 import Toggle from "./Toggle";
@@ -16,6 +17,7 @@ beforeEach(() => {
   document.body.appendChild(host);
   root = createRoot(host);
   // jsdom has no layout; treat rendered controls as visible so the focus trap can enumerate them
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(HTMLElement.prototype, "getClientRects").mockImplementation(function (this: HTMLElement) {
     return this.isConnected ? [{ width: 10, height: 10 }] as unknown as DOMRectList : [] as unknown as DOMRectList;
   });
@@ -39,6 +41,21 @@ async function click(el: Element) {
   await act(async () => {
     el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
   });
+}
+
+
+async function axeCheck() {
+  const result = await axe.run(host, {
+    rules: {
+      // snippets have no page landmarks and jsdom has no real layout or colour resolution;
+      // contrast is covered directly by theme.test.ts
+      "color-contrast": { enabled: false },
+      region: { enabled: false },
+      "page-has-heading-one": { enabled: false },
+      "landmark-one-main": { enabled: false },
+    },
+  });
+  expect(result.violations).toEqual([]);
 }
 
 describe("Toggle", () => {
@@ -155,5 +172,42 @@ describe("useConfirm", () => {
     await click(Array.from(dialog.querySelectorAll("button")).find((x) => x.textContent === "Cancel")!);
     expect(action).not.toHaveBeenCalled();
     expect(host.querySelector("[role=alertdialog]")).toBeNull();
+  });
+});
+
+describe("axe-core", () => {
+  it("finds no violations in the select and switch primitives", async () => {
+    function Demo() {
+      const [value, setValue] = useState("a");
+      return <>
+        <Toggle checked onChange={() => {}} label="Enabled" description="State is spoken" />
+        <Select label="Letter" value={value} onChange={setValue} options={[{ value: "a", label: "Alpha" }, { value: "b", label: "Beta" }]} />
+      </>;
+    }
+    await render(<Demo />);
+    const combo = host.querySelector<HTMLElement>("[role=combobox]")!;
+    combo.focus();
+    await press(combo, "Enter");
+    await axeCheck();
+  });
+
+  it("finds no violations in a form modal", async () => {
+    await render(<Modal as="form" title="Example" closeLabel="Close" onClose={() => {}} onSubmit={(e) => e.preventDefault()} footer={<button className="btn primary">Save</button>}>
+      <label>Name <input aria-label="Name" /></label>
+    </Modal>);
+    await axeCheck();
+  });
+
+  it("finds no violations in an open confirmation dialog", async () => {
+    function Demo() {
+      const [ui, ask] = useConfirm();
+      return <>
+        <button type="button" onClick={() => ask({ title: "Delete item", message: "Delete it?", confirmLabel: "Delete", busyLabel: "Deleting", cancelLabel: "Cancel", onConfirm: () => {} })}>Open</button>
+        {ui}
+      </>;
+    }
+    await render(<Demo />);
+    await click(host.querySelector("button")!);
+    await axeCheck();
   });
 });

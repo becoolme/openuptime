@@ -24,6 +24,7 @@ export const zh: Record<string, string> = {
   "the last 90 hours": "最近 90 小时",
   "{value}% uptime over {period}": "{period}可用率为 {value}%",
   "worst day: {value}%": "最差一天：{value}%",
+  "worst hour: {value}%": "最差一小时：{value}%",
   "{count} days without data": "{count} 天无数据",
   "{count} hours without data": "{count} 小时无数据",
   "Check EVM node sync status.": "检查 EVM 节点同步状态。",

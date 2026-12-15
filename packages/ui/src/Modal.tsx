@@ -52,7 +52,7 @@ export default function Modal({
   closeLabel?: string;
   /** Pinned below the scrolling body in the sectioned layout; ignored otherwise. */
   footer?: React.ReactNode;
-  /** "form" makes the card the form, so a submit button anywhere inside it submits. */
+  /** "form" puts the dialog body in a form, so a submit button anywhere inside it submits. */
   as?: "div" | "form";
   onSubmit?: React.FormEventHandler<HTMLFormElement>;
   /** False while work is in flight: Escape, the backdrop and × do nothing. */
@@ -156,9 +156,9 @@ export default function Modal({
         if (backdropClose && dismissable && downOnBackdrop.current && e.target === e.currentTarget) onClose();
       }}
     >
-      {as === "form"
-        ? <form ref={card as React.RefObject<HTMLFormElement>} className={cls} style={style} onSubmit={onSubmit} {...a11y}>{body}</form>
-        : <div ref={card as React.RefObject<HTMLDivElement>} className={cls} style={style} {...a11y}>{body}</div>}
+      <div ref={card as React.RefObject<HTMLDivElement>} className={cls} style={style} {...a11y}>
+        {as === "form" ? <form className={`modal-form${sectioned ? " mform-inner" : ""}`} onSubmit={onSubmit}>{body}</form> : body}
+      </div>
     </div>
   );
 }

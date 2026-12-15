@@ -80,7 +80,7 @@ function barSummary(c: Status["components"][number], ss: { day: string; uptime: 
   const parts = [
     up == null ? `${c.name}: ${t("No data in this range")}` : `${c.name}: ${t("{value}% uptime over {period}").replace("{value}", up.toFixed(2)).replace("{period}", period)}`,
   ];
-  if (worst != null) parts.push(t("worst day: {value}%").replace("{value}", (worst * 100).toFixed(2)));
+  if (worst != null) parts.push(t(daily ? "worst day: {value}%" : "worst hour: {value}%").replace("{value}", (worst * 100).toFixed(2)));
   if (noData) parts.push(t(daily ? "{count} days without data" : "{count} hours without data").replace("{count}", String(noData)));
   return parts.join(", ");
 }
@@ -187,7 +187,7 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
                           : <i class={d.uptime == null ? "n" : dayClass(d.uptime)} title={label} />;
                       })}
                     </div>
-                    {daily && <button type="button" class="pub-day-open">{t("View incidents by day")}</button>}
+                    {daily && <button type="button" class="pub-day-open" aria-label={`${c.name}: ${t("View incidents by day")}`}>{t("View incidents by day")}</button>}
                   </div>
                   );
                 })}

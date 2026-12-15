@@ -152,10 +152,10 @@ export default function ProjectSwitcher() {
     state.text = text;
     const repeat = text.length > 1 && [...text].every((x) => x === text[0]);
     const needle = (repeat ? key : text).toLowerCase();
-    const currentIndex = Math.max(0, scopeChoices.findIndex((x) => x.key === focusKey));
+    const currentIndex = scopeChoices.findIndex((x) => x.key === focusKey);
     const start = repeat || text.length === 1 ? currentIndex : currentIndex - 1;
     for (let n = 1; n <= scopeChoices.length; n++) {
-      const choice = scopeChoices[(start + n) % scopeChoices.length];
+      const choice = scopeChoices[(start + n + scopeChoices.length) % scopeChoices.length];
       if (choice.label.toLowerCase().startsWith(needle)) return focusChoice(choice.key);
     }
   };
@@ -165,7 +165,10 @@ export default function ProjectSwitcher() {
     const index = scopeChoices.findIndex((x) => x.key === focusKey);
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
-      moveFocus(index < 0 ? 0 : index, e.key === "ArrowDown" ? 1 : -1);
+      if (index < 0) {
+        const edge = e.key === "ArrowDown" ? scopeChoices[0] : scopeChoices.at(-1);
+        if (edge) focusChoice(edge.key);
+      } else moveFocus(index, e.key === "ArrowDown" ? 1 : -1);
     } else if (e.key === "Home") {
       e.preventDefault();
       if (scopeChoices[0]) focusChoice(scopeChoices[0].key);
@@ -231,7 +234,7 @@ export default function ProjectSwitcher() {
           )}
           {addingWs && (
             <form onSubmit={createOrg} style={{ padding: 6, display: "grid", gap: 6 }}>
-              <input className="in" style={{ height: 34, fontSize: 14 }} autoFocus required maxLength={60} placeholder={t("Workspace name")} value={wsName} onChange={(e) => setWsName(e.target.value)} />
+              <input className="in" style={{ height: 40, fontSize: 14 }} autoFocus required maxLength={60} placeholder={t("Workspace name")} value={wsName} onChange={(e) => setWsName(e.target.value)} />
               <button className="btn sm primary" disabled={busy}>{busy ? t("Creating…") : t("Create workspace")}</button>
             </form>
           )}
@@ -259,14 +262,14 @@ export default function ProjectSwitcher() {
           </div>
           {adding && (
             <form onSubmit={create} style={{ padding: 6, display: "grid", gap: 6 }}>
-              <input className="in" style={{ height: 34, fontSize: 14 }} autoFocus required maxLength={60} placeholder={t("Project name")} value={name} onChange={(e) => setName(e.target.value)} />
+              <input className="in" style={{ height: 40, fontSize: 14 }} autoFocus required maxLength={60} placeholder={t("Project name")} value={name} onChange={(e) => setName(e.target.value)} />
               <button className="btn sm primary" disabled={busy}>{busy ? t("Creating…") : t("Create project")}</button>
             </form>
           )}
           {!all && <div className="sep" />}
           {renaming && active && (
             <form onSubmit={rename} style={{ padding: 6, display: "grid", gap: 6 }}>
-              <input className="in" style={{ height: 34, fontSize: 14 }} autoFocus required maxLength={60} aria-label={t("Project name")} value={renameName} onChange={(e) => setRenameName(e.target.value)} />
+              <input className="in" style={{ height: 40, fontSize: 14 }} autoFocus required maxLength={60} aria-label={t("Project name")} value={renameName} onChange={(e) => setRenameName(e.target.value)} />
               <span style={{ display: "flex", gap: 6 }}><button className="btn sm primary" disabled={busy}>{busy ? t("Saving…") : t("Rename")}</button><button type="button" className="btn sm" disabled={busy} onClick={() => setRenaming(false)}>{t("Cancel")}</button></span>
             </form>
           )}
