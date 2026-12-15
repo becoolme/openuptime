@@ -56,6 +56,9 @@ html[lang="ko"] body{word-break:keep-all}
 html{scroll-behavior:smooth;scroll-padding-top:80px}
 body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:16px;line-height:1.6;-webkit-font-smoothing:antialiased;overflow-x:hidden;transition:background .25s,color .25s}
 a{color:inherit;text-decoration:none}
+:focus-visible{outline:2px solid var(--accent-ink);outline-offset:2px}
+.skip{position:fixed;left:16px;top:-72px;z-index:100;display:inline-flex;align-items:center;height:40px;padding:0 14px;border-radius:10px;background:var(--ink);color:var(--bg);font-weight:500;box-shadow:0 8px 24px rgba(0,0,0,.22);transition:top .15s}
+.skip:focus-visible{top:12px;outline-color:var(--bg)}
 button,select{font:inherit;color:inherit}
 [hidden]{display:none!important}
 .mono{font-family:var(--mono)}
@@ -84,7 +87,7 @@ nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 80%,
 .nav-links a{transition:color .15s}.nav-links a:hover{color:var(--ink)}
 .nav-r{justify-self:end;display:flex;align-items:center;gap:10px}
 .lang{position:relative}
-.lang-btn{height:38px;display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-size:14px;cursor:pointer;transition:.15s}
+.lang-btn{height:40px;display:flex;align-items:center;gap:8px;padding:0 12px;border-radius:10px;border:1px solid var(--line);background:var(--surface);font-size:14px;cursor:pointer;transition:.15s}
 .lang-btn:hover,.lang-btn[aria-expanded=true]{border-color:var(--line-2)}
 .lang-btn svg{width:15px;height:15px;color:var(--muted)}
 .lang-btn .chev{width:12px;height:12px;transition:transform .15s}
@@ -95,7 +98,7 @@ nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 80%,
 .lang-menu a:hover{background:rgba(127,127,127,.12)}
 .lang-menu a[aria-checked=true]{font-weight:600}
 .lang-menu a[aria-checked=true]::after{content:"✓";color:var(--accent)}
-.icon-btn{width:38px;height:38px;border-radius:10px;border:1px solid var(--line);background:var(--surface);display:grid;place-items:center;cursor:pointer;transition:.15s}
+.icon-btn{width:40px;height:40px;border-radius:10px;border:1px solid var(--line);background:var(--surface);display:grid;place-items:center;cursor:pointer;transition:.15s}
 .icon-btn:hover{border-color:var(--line-2)}
 .icon-btn svg{width:17px;height:17px}
 .icon-btn .moon{display:none}
@@ -104,7 +107,7 @@ nav{position:sticky;top:0;z-index:50;background:color-mix(in srgb,var(--bg) 80%,
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;height:48px;padding:0 22px;border-radius:12px;font-weight:500;font-size:15px;border:1px solid var(--line-2);background:var(--surface);color:var(--ink);cursor:pointer;transition:transform .15s,box-shadow .15s,border-color .15s}
 .btn:hover{transform:translateY(-1px)}
 .btn.primary{background:var(--ink);border-color:var(--ink);color:var(--bg);box-shadow:0 10px 24px -12px rgba(11,19,16,.55)}
-.btn.sm{height:38px;padding:0 16px;font-size:14px;border-radius:10px;box-shadow:none}
+.btn.sm{height:40px;padding:0 16px;font-size:14px;border-radius:10px;box-shadow:none}
 .btn .live{width:8px;height:8px;border-radius:50%;background:var(--accent);box-shadow:0 0 0 4px var(--accent-weak)}
 
 /* ---------- hero ---------- */
@@ -396,6 +399,7 @@ html,body{overflow-x:clip}
 <meta name="twitter:description" content="Open-source uptime monitoring with no per-monitor fees. HTTP, TCP, DNS and heartbeat checks, alerts to Slack, Lark, Telegram and email, and public status pages.">
 </head>
 <body>
+<a class="skip" href="#main-content" data-i18n="skip">Skip to content</a>
 
 <nav>
   <div class="wrap nav-in">
@@ -417,6 +421,7 @@ html,body{overflow-x:clip}
   </div>
 </nav>
 
+<main id="main-content" tabindex="-1">
 <!-- 1 · Hero -->
 <header class="hero" id="top">
   <div class="hero-grid"></div>
@@ -735,6 +740,8 @@ html,body{overflow-x:clip}
   </div>
 </section>
 
+</main>
+
 <!-- 9 · Footer -->
 <footer>
   <div class="wrap">
@@ -785,7 +792,7 @@ var T={
  'inc.1':'排查中','inc.2':'已定位原因','inc.3':'已恢复','hero.tag':'开源','hero.agents':'为 Agent 而生','mcp.eyebrow':'MCP','mcp.title':'让 AI Agent 替你管监控','mcp.lead':'OpenUptime 自带 MCP 服务。接入 Claude、Cursor 或任意 MCP 客户端，用自然语言就能操作。','mcp.s1t':'接入客户端','mcp.s1d':'在支持远程服务的 MCP 客户端里，添加你的 OpenUptime 地址加上 /api/mcp。','mcp.s2t':'用 OAuth 授权','mcp.s2d':'登录后选择 Agent 能访问的范围：所有工作区、选定的工作区，或只有选定的项目。可随时撤销。','mcp.s3t':'直接提需求','mcp.s3d':'创建监控、暂停、立即检测、创建和更新事件。在你允许的范围内，Agent 还能创建项目和工作区。','mcp.cta':'阅读 MCP 文档 →',
  'hero.h1a':'价格实惠的可用性监控，','hero.h1b':"交给",
  'hero.lead':'检测、告警、状态页，用 Claude、Cursor 或任意 MCP 客户端就能管理。开源，没有按监控项收费。',
- 'nav.signin':'登录','nav.app':'进入控制台','hero.cta1':'立即试用','hero.cta2':'查看在线演示','copy':'复制','copied':'已复制',
+ 'skip':'跳到主要内容','nav.signin':'登录','nav.app':'进入控制台','hero.cta1':'立即试用','hero.cta2':'查看在线演示','copy':'复制','copied':'已复制',
  'hero.note':'开源（MIT）。软件本身不收集遥测数据。',
  'toast.t':'无法访问','toast.d':'连续 3 次检测失败','toast.time':'刚刚',
  'dash.ok':'所有系统运行正常','dash.uptime':'近 30 天可用率','dash.resp':'平均响应时间','dash.regions':'组件数','dash.ago':'90 天前','dash.today':'今天','dash.sample':'以上为示例数据。',
@@ -828,7 +835,7 @@ ja:{
  'inc.1':'調査中','inc.2':'原因特定','inc.3':'解決済み','hero.tag':'オープンソース','hero.agents':'エージェント対応','mcp.eyebrow':'MCP','mcp.title':'監視の運用をAIエージェントに任せる','mcp.lead':'OpenUptimeにはMCPサーバーが付属しています。ClaudeやCursorなどのMCPクライアントをつなぎ、普通の言葉で頼めます。','mcp.s1t':'クライアントを接続','mcp.s1d':'リモートサーバーに対応したMCPクライアントに、OpenUptimeのアドレスと /api/mcp を追加します。','mcp.s2t':'OAuthで承認','mcp.s2d':'ログインして、エージェントが触れる範囲（すべてのワークスペース、選んだワークスペース、選んだプロジェクトのみ）を選びます。いつでも取り消せます。','mcp.s3t':'やりたいことを頼む','mcp.s3d':'モニターの作成・一時停止、即時チェック、インシデントの作成と更新。許可した範囲ではプロジェクトやワークスペースの作成もできます。','mcp.cta':'MCPガイドを読む →',
  'hero.h1a':'手頃な価格のUptime監視、','hero.h1b':"あなたの",
  'hero.lead':'監視もアラートもステータスページも、ClaudeやCursor、任意のMCPクライアントから操作できます。オープンソースで、モニター数による課金はありません。',
- 'nav.signin':'ログイン','nav.app':'ダッシュボード','hero.cta1':'今すぐ試す','hero.cta2':'ライブデモを見る','copy':'コピー','copied':'コピー済み',
+ 'skip':'メインコンテンツへスキップ','nav.signin':'ログイン','nav.app':'ダッシュボード','hero.cta1':'今すぐ試す','hero.cta2':'ライブデモを見る','copy':'コピー','copied':'コピー済み',
  'hero.note':'オープンソース（MIT）。ソフトウェア自体はテレメトリを送信しません。',
  'toast.t':'がダウン中','toast.d':'3回連続でチェックに失敗','toast.time':'たった今',
  'dash.ok':'全システム正常稼働中','dash.uptime':'30日間の稼働率','dash.resp':'平均応答時間','dash.regions':'コンポーネント','dash.ago':'90日前','dash.today':'今日','dash.sample':'表示はサンプルデータです。',
@@ -871,7 +878,7 @@ es:{
  'inc.1':'Investigando','inc.2':'Identificado','inc.3':'Resuelto','hero.tag':'Código abierto','hero.agents':'Pensado para agentes','mcp.eyebrow':'MCP','mcp.title':'Deja que tu agente de IA gestione la monitorización','mcp.lead':'OpenUptime incluye un servidor MCP. Conecta Claude, Cursor o cualquier cliente MCP y pídelo con tus palabras.','mcp.s1t':'Conecta tu cliente','mcp.s1d':'Añade la dirección de tu OpenUptime con /api/mcp en cualquier cliente MCP que admita servidores remotos.','mcp.s2t':'Autoriza con OAuth','mcp.s2d':'Inicia sesión y elige a qué puede acceder el agente: todos los espacios, los seleccionados o solo proyectos concretos. Puedes revocarlo cuando quieras.','mcp.s3t':'Pide lo que necesites','mcp.s3d':'Crea y pausa monitores, ejecuta comprobaciones, abre y actualiza incidentes. Donde lo permitas, también crea proyectos y espacios.','mcp.cta':'Leer la guía de MCP →',
  'hero.h1a':'Monitorización de uptime asequible','hero.h1b':"que tu",
  'hero.lead':'Comprobaciones, alertas y páginas de estado que gestionas desde Claude, Cursor o cualquier cliente MCP. Código abierto, sin tarifas por monitor.',
- 'nav.signin':'Iniciar sesión','nav.app':'Panel','hero.cta1':'Pruébalo ahora','hero.cta2':'Ver demo en vivo','copy':'Copiar','copied':'Copiado',
+ 'skip':'Saltar al contenido principal','nav.signin':'Iniciar sesión','nav.app':'Panel','hero.cta1':'Pruébalo ahora','hero.cta2':'Ver demo en vivo','copy':'Copiar','copied':'Copiado',
  'hero.note':'Código abierto (MIT). El software no envía telemetría.',
  'toast.t':'está caído','toast.d':'Tras 3 comprobaciones fallidas seguidas','toast.time':'ahora mismo',
  'dash.ok':'Todos los sistemas operativos','dash.uptime':'Uptime a 30 días','dash.resp':'Respuesta media','dash.regions':'Componentes','dash.ago':'Hace 90 días','dash.today':'Hoy','dash.sample':'Datos de ejemplo, solo ilustrativos.',

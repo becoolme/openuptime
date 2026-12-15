@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "accessible-app-controls", date: "2026-12-15", edition: "community",
+    title: { en: "More accessible app controls", zh: "应用控件更易访问" },
+    summary: { en: "Dialogs, switches, pickers and status-page uptime bars now work better with keyboards and screen readers.", zh: "对话框、开关、选择器和状态页可用率条现在更适合键盘和屏幕阅读器使用。" },
+    points: [
+      { en: "Destructive actions open a focused confirmation dialog instead of the browser's blocking prompt.", zh: "破坏性操作现在通过可聚焦的确认对话框进行，不再使用浏览器阻塞式提示。" },
+      { en: "Dropdowns and the project switcher support arrow keys, Home and End, typing to jump to an option, and visible focus.", zh: "下拉框和项目切换器支持方向键、Home 和 End、输入字符跳转选项，并显示清晰的焦点。" },
+      { en: "Small text has stronger contrast, common controls have larger touch targets, and each page starts with a skip link.", zh: "小号文字对比度更高，常用控件的触控目标更大，每个页面开头都有跳转链接。" },
+      { en: "A status-page uptime bar is announced as one summary, with a button for choosing a day and reading its incidents.", zh: "状态页上的可用率条会以一条汇总朗读，并提供按钮选择日期、查看当天事件。" },
+    ],
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

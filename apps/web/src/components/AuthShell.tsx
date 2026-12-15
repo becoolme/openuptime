@@ -9,7 +9,7 @@ const dot = (
 /** Split-screen frame shared by login / signup / forgot / reset (design boards Login, Signup, Forgot). */
 export function AuthShell({ side, children }: { side: "login" | "signup"; children: ReactNode }) {
   return (
-    <div className="auth2">
+    <main className="auth2" id="main-content" tabIndex={-1}>
       <div className="auth-l">
         <header className="auth-top">
           <a href="/" className="auth-brand">{dot}<b>OpenUptime</b></a>
@@ -21,7 +21,7 @@ export function AuthShell({ side, children }: { side: "login" | "signup"; childr
       <aside className="auth-r" aria-hidden="true">
         {side === "login" ? <LoginShowcase /> : <SignupShowcase />}
       </aside>
-    </div>
+    </main>
   );
 }
 

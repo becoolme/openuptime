@@ -1,6 +1,7 @@
 ---
 import "../styles/global.css";
 import { ClientRouter } from "astro:transitions";
+import { translate } from "../lib/i18n";
 const { title = "OpenUptime", router = true, noindex = false, description = "" } = Astro.props;
 ---
 <!doctype html>
@@ -80,5 +81,5 @@ const { title = "OpenUptime", router = true, noindex = false, description = "" }
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" />
   </head>
-  <body><slot /></body>
+  <body><a class="skip" href="#main-content">{translate(Astro.locals.lang ?? "en", "Skip to content")}</a><slot /></body>
 </html>

@@ -13,13 +13,13 @@ export interface Reg {
 }
 
 /**
- * Tells `prompt` when a new version is waiting, now and then every CHECK_EVERY_MS for as long as it keeps waiting.
+ * Tells `askToUpdate` when a new version is waiting, now and then every CHECK_EVERY_MS for as long as it keeps waiting.
  * `hasController` is false on the very first visit: that install is not an update and must not ask anything.
  * Returns a function that stops the checks.
  */
-export function watchForUpdates(reg: Reg, prompt: () => void, hasController: () => boolean, now = Date.now): () => void {
+export function watchForUpdates(reg: Reg, askToUpdate: () => void, hasController: () => boolean, now = Date.now): () => void {
   const announce = () => {
-    if (reg.waiting && hasController()) prompt();
+    if (reg.waiting && hasController()) askToUpdate();
   };
   announce(); // a worker left waiting by an earlier visit
 

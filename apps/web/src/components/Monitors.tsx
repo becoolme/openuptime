@@ -12,6 +12,8 @@ import { regionLocked, toggleRegion } from "../lib/regions";
 import { isAllProjects } from "../lib/scope";
 import { ProjectBadge, ProjectStrip, ScopeChip, useProjects } from "./AllProjects";
 import Modal from "@openuptime/ui/modal";
+import Toggle from "@openuptime/ui/toggle";
+import { useConfirm } from "@openuptime/ui/confirm";
 import Segmented from "@openuptime/ui/segmented";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
@@ -115,11 +117,11 @@ type BulkAction = "pause" | "resume" | "delete" | "add_channels" | "remove_chann
 function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; onClear: () => void }) {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [running, setRunning] = useState<BulkAction | null>(null);
+  const [confirmUi, askConfirm] = useConfirm();
   const busy = running !== null;
   useEffect(() => { api.channels().then(setChannels).catch(() => {}); }, []);
   async function run(action: BulkAction, channelIds?: string[]) {
     if (running) return;
-    if (action === "delete" && !confirm(t("Delete {n} monitors and their history? This cannot be undone.").replace("{n}", String(ids.length)))) return;
     setRunning(action);
     try {
       const r = await api.bulkMonitors({ ids, action, ...(channelIds ? { channelIds } : {}) });
@@ -135,6 +137,7 @@ function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; 
   }
   const channelOptions = [{ value: "", label: "" }, ...channels.map((c) => ({ value: c.id, label: c.name }))];
   return (
+    <>
     <div className="bulk" role="toolbar" aria-label={t("Selected monitors")} aria-busy={busy}>
       <b>{t("{n} selected").replace("{n}", String(ids.length))}</b>
       <button className="btn sm" disabled={busy} onClick={() => run("pause")}>{running === "pause" ? t("Pausing…") : t("Pause")}</button>
@@ -143,9 +146,18 @@ function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; 
         <Select compact className="in" value="" label={t("Add alert channel")} options={channelOptions.map((o) => (o.value ? o : { ...o, label: t("Add alert channel") }))} onChange={(v) => v && run("add_channels", [v])} />
         <Select compact className="in" value="" label={t("Remove alert channel")} options={channelOptions.map((o) => (o.value ? o : { ...o, label: t("Remove alert channel") }))} onChange={(v) => v && run("remove_channels", [v])} />
       </>}
-      <button className="btn sm danger-l" disabled={busy} onClick={() => run("delete")}>{running === "delete" ? t("Deleting…") : t("Delete")}</button>
+      <button className="btn sm danger-l" disabled={busy} onClick={() => askConfirm({
+        title: t("Delete monitors"),
+        message: t("Delete {n} monitors and their history? This cannot be undone.").replace("{n}", String(ids.length)),
+        confirmLabel: t("Delete"),
+        busyLabel: t("Deleting…"),
+        cancelLabel: t("Cancel"),
+        onConfirm: () => run("delete"),
+      })}>{running === "delete" ? t("Deleting…") : t("Delete")}</button>
       <button className="btn sm" disabled={busy} onClick={onClear}>{t("Clear selection")}</button>
     </div>
+    {confirmUi}
+    </>
   );
 }
 
@@ -714,10 +726,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
               const locked = !monitor && !!c.autoEnable && c.enabled;
               const on = locked || f.channelIds.includes(c.id);
               return (
-                <button type="button" key={c.id} className="route tog" disabled={locked} onClick={() => set("channelIds", on ? f.channelIds.filter((x) => x !== c.id) : [...f.channelIds, c.id])}>
-                  <div><b style={{ fontWeight: 500 }}>{c.name}</b><small>{c.type}{locked ? ` · ${t("on for new monitors")}` : ""}</small></div>
-                  <span className={`tg ${on ? "on" : ""}`} />
-                </button>
+                <Toggle key={c.id} checked={on} disabled={locked} label={c.name} description={`${c.type}${locked ? ` · ${t("on for new monitors")}` : ""}`} onChange={() => set("channelIds", on ? f.channelIds.filter((x) => x !== c.id) : [...f.channelIds, c.id])} />
               );
             })}
           </div>

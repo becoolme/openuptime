@@ -3,6 +3,7 @@ import { api, type Project } from "../lib/api";
 import { t } from "../lib/i18n";
 import { authClient } from "../lib/auth-client";
 import { useBusy } from "@openuptime/ui/use-busy";
+import { useConfirm } from "@openuptime/ui/confirm";
 import { selectProject as select, switchScope } from "../lib/nav";
 import { scrollEdges } from "../lib/scroll-edges";
 import { ALL, COOKIE, isAllProjects, setProjectCookie } from "../lib/scope";
@@ -37,11 +38,18 @@ export default function ProjectSwitcher() {
   const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const [addingWs, setAddingWs] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const [wsName, setWsName] = useState("");
   const [name, setName] = useState("");
+  const [renameName, setRenameName] = useState("");
   const [err, setErr] = useState("");
   const [busy, run] = useBusy();
+  const [confirmUi, askConfirm] = useConfirm();
   const ref = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const typeahead = useRef({ text: "", at: 0 });
+  const [focusKey, setFocusKey] = useState("");
 
   useEffect(() => {
     const load = () => {
@@ -49,7 +57,7 @@ export default function ProjectSwitcher() {
       authClient.organization.list().then((r) => setOrgs((r.data as { id: string; name: string }[] | null) ?? [])).catch(() => {});
     };
     // switched workspace or project: close the menu and show the new selection
-    const onScope = () => { setOpen(false); setAdding(false); setAddingWs(false); setName(""); setWsName(""); setErr(""); load(); };
+    const onScope = () => { setOpen(false); setAdding(false); setAddingWs(false); setRenaming(false); setName(""); setRenameName(""); setWsName(""); setErr(""); load(); };
     load();
     window.addEventListener("ou:scope", onScope);
     // a detail page moved the work into its own project
@@ -81,37 +89,145 @@ export default function ProjectSwitcher() {
     const p = await run(() => api.createProject(name.trim()).catch((x: Error) => { setErr(x.message); return null; }));
     if (p) select(p.id);
   }
-  async function rename() {
-    const next = prompt(t("Project name"), active?.name ?? "")?.trim();
-    if (!next || !active || next === active.name) return;
-    await run(() => api.renameProject(active.id, next).then(() => setProjects((l) => l.map((p) => (p.id === active.id ? { ...p, name: next } : p)))).catch((x: Error) => setErr(x.message)));
+  async function rename(e: React.SyntheticEvent) {
+    e.preventDefault();
+    const next = renameName.trim();
+    if (!next || !active) return;
+    if (next === active.name) { setRenaming(false); return; }
+    const ok = await run(() => api.renameProject(active.id, next).then(() => { setProjects((l) => l.map((p) => (p.id === active.id ? { ...p, name: next } : p))); return true; }).catch((x: Error) => { setErr(x.message); return false; }));
+    if (ok) setRenaming(false);
   }
   async function remove() {
-    if (!active || !confirm(`${t("Delete project")} “${active.name}”? ${t("Its monitors, status pages and channels are deleted too.")}`)) return;
+    if (!active) return;
     const ok = await run(() => api.deleteProject(active.id).then(() => true).catch((x: Error) => { setErr(x.message); return false; }));
     if (ok) { document.cookie = `${COOKIE}=;path=/;max-age=0`; switchScope(); }
   }
+  const askRemove = () => active && askConfirm({
+    title: t("Delete project"),
+    message: `${t("Delete project")} “${active.name}”? ${t("Its monitors, status pages and channels are deleted too.")}`,
+    confirmLabel: t("Delete"),
+    busyLabel: t("Deleting…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: remove,
+  });
+
+  const chooseAll = () => {
+    if (all) setOpen(false);
+    else {
+      document.cookie = setProjectCookie(ALL);
+      switchScope();
+    }
+  };
+  const chooseProject = (id: string) => {
+    if (!all && id === current) setOpen(false);
+    else select(id);
+  };
+  const chooseOrg = (id: string) => {
+    if (id === orgId) setOpen(false);
+    else void switchOrg(id);
+  };
+  type ScopeChoice = { key: string; label: string; choose: () => void };
+  const workspaceChoices: ScopeChoice[] = orgs.length > 1 ? orgs.map((o) => ({ key: `org:${o.id}`, label: o.name, choose: () => chooseOrg(o.id) })) : [];
+  const projectChoices: ScopeChoice[] = [
+    { key: "all", label: t("All projects"), choose: chooseAll },
+    ...projects.map((p) => ({ key: `project:${p.id}`, label: p.name, choose: () => chooseProject(p.id) })),
+  ];
+  const scopeChoices = [...workspaceChoices, ...projectChoices];
+  const defaultKey = all ? "all" : `project:${current}`;
+  const focusChoice = (key: string) => {
+    setFocusKey(key);
+    requestAnimationFrame(() => menu.current?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`)?.focus());
+  };
+  const moveFocus = (from: number, by: number) => {
+    if (!scopeChoices.length) return;
+    const next = (from + by + scopeChoices.length) % scopeChoices.length;
+    focusChoice(scopeChoices[next].key);
+  };
+  const typeFocus = (key: string) => {
+    if (!scopeChoices.length) return;
+    const now = Date.now();
+    const state = typeahead.current;
+    const text = now - state.at < 700 ? state.text + key : key;
+    state.at = now;
+    state.text = text;
+    const repeat = text.length > 1 && [...text].every((x) => x === text[0]);
+    const needle = (repeat ? key : text).toLowerCase();
+    const currentIndex = Math.max(0, scopeChoices.findIndex((x) => x.key === focusKey));
+    const start = repeat || text.length === 1 ? currentIndex : currentIndex - 1;
+    for (let n = 1; n <= scopeChoices.length; n++) {
+      const choice = scopeChoices[(start + n) % scopeChoices.length];
+      if (choice.label.toLowerCase().startsWith(needle)) return focusChoice(choice.key);
+    }
+  };
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const target = e.target as HTMLElement;
+    if (target.closest("input, textarea, select")) return;
+    const index = scopeChoices.findIndex((x) => x.key === focusKey);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      moveFocus(index < 0 ? 0 : index, e.key === "ArrowDown" ? 1 : -1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      if (scopeChoices[0]) focusChoice(scopeChoices[0].key);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      if (scopeChoices.at(-1)) focusChoice(scopeChoices.at(-1)!.key);
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      setOpen(false);
+      trigger.current?.focus();
+    } else if (e.key.length === 1 && e.key !== " " && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      e.preventDefault();
+      typeFocus(e.key);
+    }
+  };
+  const openMenu = (last = false) => {
+    setOpen(true);
+    const at = last ? scopeChoices.length - 1 : Math.max(0, scopeChoices.findIndex((x) => x.key === defaultKey));
+    const key = scopeChoices[at]?.key ?? defaultKey;
+    setTimeout(() => focusChoice(key));
+  };
+  const onTriggerKey = (e: React.KeyboardEvent) => {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) openMenu(e.key === "ArrowUp");
+    } else if ((e.key === "Enter" || e.key === " ") && !open) {
+      e.preventDefault();
+      openMenu();
+    } else if (e.key === "Home" && open) {
+      e.preventDefault();
+      if (scopeChoices[0]) focusChoice(scopeChoices[0].key);
+    } else if (e.key === "End" && open) {
+      e.preventDefault();
+      if (scopeChoices.at(-1)) focusChoice(scopeChoices.at(-1)!.key);
+    }
+  };
 
   return (
     <div className="ws-wrap" ref={ref}>
-      <button className="ws" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(!open)}>
+      <button ref={trigger} className="ws" aria-haspopup="dialog" aria-expanded={open} aria-controls={open ? "ws-switcher" : undefined} onClick={() => (open ? setOpen(false) : openMenu())} onKeyDown={onTriggerKey}>
         <div><span>{org}</span><small>{all ? t("All projects") : (active?.name ?? "…")}</small></div>
         <svg className="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="m7 10 5 5 5-5" /></svg>
       </button>
       {open && (
-        <div className="menu card" role="listbox">
+        <div className="menu card" role="dialog" id="ws-switcher" aria-label={t("Workspace and project")} ref={menu} onKeyDown={onMenuKey}>
           <div className="menu-h nav-l">
             <span>{t("Workspaces")}{orgs.length > 1 && <em className="menu-n">{orgs.length}</em>}</span>
             <button type="button" className="menu-add" title={t("New workspace")} aria-label={t("New workspace")} onClick={() => setAddingWs(!addingWs)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
           </div>
           {orgs.length > 1 && (
-            <ScrollList deps={[orgs.length]}>
-              {orgs.map((o) => (
-                <button key={o.id} role="option" aria-selected={o.id === orgId} className={`mi ${o.id === orgId ? "on" : ""}`} onClick={() => (o.id === orgId ? setOpen(false) : switchOrg(o.id))}>
-                  <span>{o.name}</span>{o.id === orgId && <span>✓</span>}
-                </button>
-              ))}
-            </ScrollList>
+            <div role="listbox" aria-label={t("Workspaces")}>
+              <ScrollList deps={[orgs.length]}>
+                {orgs.map((o) => {
+                  const key = `org:${o.id}`;
+                  return (
+                    <button key={o.id} data-key={key} role="option" tabIndex={focusKey === key ? 0 : -1} aria-selected={o.id === orgId} className={`mi ${o.id === orgId ? "on" : ""}`} onFocus={() => setFocusKey(key)} onClick={() => chooseOrg(o.id)}>
+                      <span>{o.name}</span>{o.id === orgId && <span>✓</span>}
+                    </button>
+                  );
+                })}
+              </ScrollList>
+            </div>
           )}
           {addingWs && (
             <form onSubmit={createOrg} style={{ padding: 6, display: "grid", gap: 6 }}>
@@ -124,18 +240,23 @@ export default function ProjectSwitcher() {
             <span>{t("Projects")}{projects.length > 0 && <em className="menu-n">{projects.length}</em>}</span>
             <button type="button" className="menu-add" title={t("New project")} aria-label={t("New project")} onClick={() => setAdding(!adding)}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg></button>
           </div>
-          <div className="menu-pin">
-            <button role="option" aria-selected={all} className={`mi ${all ? "on" : ""}`} onClick={() => (all ? setOpen(false) : (document.cookie = setProjectCookie(ALL), switchScope()))}>
-              <span>{t("All projects")}</span>{all && <span>✓</span>}
-            </button>
-          </div>
-          <ScrollList deps={[projects.length]}>
-            {projects.map((p) => (
-              <button key={p.id} role="option" aria-selected={!all && p.id === current} className={`mi ${!all && p.id === current ? "on" : ""}`} onClick={() => (!all && p.id === current ? setOpen(false) : select(p.id))}>
-                <span>{p.name}</span>{!all && p.id === current && <span>✓</span>}
+          <div role="listbox" aria-label={t("Projects")}>
+            <div className="menu-pin">
+              <button data-key="all" role="option" tabIndex={focusKey === "all" ? 0 : -1} aria-selected={all} className={`mi ${all ? "on" : ""}`} onFocus={() => setFocusKey("all")} onClick={chooseAll}>
+                <span>{t("All projects")}</span>{all && <span>✓</span>}
               </button>
-            ))}
-          </ScrollList>
+            </div>
+            <ScrollList deps={[projects.length]}>
+              {projects.map((p) => {
+                const key = `project:${p.id}`;
+                return (
+                  <button key={p.id} data-key={key} role="option" tabIndex={focusKey === key ? 0 : -1} aria-selected={!all && p.id === current} className={`mi ${!all && p.id === current ? "on" : ""}`} onFocus={() => setFocusKey(key)} onClick={() => chooseProject(p.id)}>
+                    <span>{p.name}</span>{!all && p.id === current && <span>✓</span>}
+                  </button>
+                );
+              })}
+            </ScrollList>
+          </div>
           {adding && (
             <form onSubmit={create} style={{ padding: 6, display: "grid", gap: 6 }}>
               <input className="in" style={{ height: 34, fontSize: 14 }} autoFocus required maxLength={60} placeholder={t("Project name")} value={name} onChange={(e) => setName(e.target.value)} />
@@ -143,11 +264,18 @@ export default function ProjectSwitcher() {
             </form>
           )}
           {!all && <div className="sep" />}
-          {!all && <button className="mi" disabled={busy || !active} onClick={rename}>{t("Rename project")}</button>}
-          {!all && projects.length > 1 && <button className="mi danger" disabled={busy || !active} onClick={remove}>{t("Delete project")}</button>}
+          {renaming && active && (
+            <form onSubmit={rename} style={{ padding: 6, display: "grid", gap: 6 }}>
+              <input className="in" style={{ height: 34, fontSize: 14 }} autoFocus required maxLength={60} aria-label={t("Project name")} value={renameName} onChange={(e) => setRenameName(e.target.value)} />
+              <span style={{ display: "flex", gap: 6 }}><button className="btn sm primary" disabled={busy}>{busy ? t("Saving…") : t("Rename")}</button><button type="button" className="btn sm" disabled={busy} onClick={() => setRenaming(false)}>{t("Cancel")}</button></span>
+            </form>
+          )}
+          {!all && !renaming && <button className="mi" disabled={busy || !active} onClick={() => { setRenameName(active?.name ?? ""); setRenaming(true); }}>{t("Rename project")}</button>}
+          {!all && projects.length > 1 && <button className="mi danger" disabled={busy || !active} onClick={askRemove}>{t("Delete project")}</button>}
           {err && <p className="err" style={{ padding: "4px 10px" }}>{err}</p>}
         </div>
       )}
+      {confirmUi}
     </div>
   );
 }
