@@ -12,6 +12,9 @@ const parse = (value: string) => {
   }
 };
 
+/** Query parameters in order, without the values an authorization response may add. */
+const ownParams = (url: URL) => [...url.searchParams.entries()].filter(([key]) => !RESPONSE_PARAMS.includes(key));
+
 /** True when `target` is `redirectUri` plus only the parameters an authorization response is allowed to add. */
 export function matchesOAuthRedirect(target: string, redirectUri: string): boolean {
   const expected = parse(redirectUri);
@@ -19,9 +22,12 @@ export function matchesOAuthRedirect(target: string, redirectUri: string): boole
   if (!expected || !actual) return false;
   // A redirect URI that already uses response parameter names cannot be compared unambiguously after the server sets them.
   if (RESPONSE_PARAMS.some((key) => expected.searchParams.has(key))) return false;
-  const stripped = new URL(actual.toString());
-  for (const key of RESPONSE_PARAMS) stripped.searchParams.delete(key);
-  return stripped.toString() === expected.toString();
+  for (const part of ["protocol", "username", "password", "hostname", "port", "pathname", "hash"] as const) {
+    if (actual[part] !== expected[part]) return false;
+  }
+  const expectedParams = ownParams(expected);
+  const actualParams = ownParams(actual);
+  return actualParams.length === expectedParams.length && actualParams.every(([key, value], i) => key === expectedParams[i]?.[0] && value === expectedParams[i]?.[1]);
 }
 
 /**

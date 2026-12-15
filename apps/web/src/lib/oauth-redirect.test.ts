@@ -24,6 +24,12 @@ describe("matchesOAuthRedirect", () => {
     expect(matchesOAuthRedirect(`${native}?code=abc&state=s`, native)).toBe(true);
   });
 
+  it("compares query values, not one server's spelling of their encoding", () => {
+    const encoded = "https://client.example/callback?tenant=a%20b&x=%2f";
+    expect(matchesOAuthRedirect(`${encoded}&error=access_denied`, encoded)).toBe(true);
+    expect(matchesOAuthRedirect("https://client.example/callback?tenant=a+b&x=%2F&code=abc", encoded)).toBe(true);
+  });
+
   it("rejects another target, changed parameters and additions the server may not invent", () => {
     for (const target of [
       "https://evil.example/callback?tenant=one&code=abc",
