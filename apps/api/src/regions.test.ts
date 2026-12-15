@@ -115,7 +115,7 @@ describe("measure and runInRegion", () => {
     configureProbes({ PROBE_REGIONS: '{"test":"https://probe.example.com/"}', PROBE_SECRET: "fixture" });
     const bodies: string[] = [];
     vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
-      bodies.push(String(init?.body));
+      if (init?.body) bodies.push(String(init.body));
       return Response.json({ ok: true });
     });
     try {

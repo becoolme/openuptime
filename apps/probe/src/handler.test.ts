@@ -47,6 +47,16 @@ describe("probe handler", () => {
     expect((await handleProbe(request(signature.toUpperCase()), { secret })).status).toBe(401);
   });
 
+  it("does not burn a signature when the body does not match it", async () => {
+    configureNetGuard({});
+    const body = JSON.stringify({ ...check, target: "http://169.254.169.254/latest/meta-data/replay-check" });
+    const ts = Math.floor(Date.now() / 1000);
+    const signature = await signProbe(secret, ts, body);
+    const request = (text: string) => new Request("http://probe/", { method: "POST", headers: { [TIMESTAMP_HEADER]: String(ts), [SIGNATURE_HEADER]: signature }, body: text });
+    expect((await handleProbe(request(JSON.stringify({ ...check, target: "http://169.254.169.254/other" })), { secret })).status).toBe(401);
+    expect((await handleProbe(request(body), { secret })).status).toBe(400);
+  });
+
   it("only runs the configured outbound monitor protocols", async () => {
     expect((await handleProbe(await signed({ ...check, type: "postgres", target: "postgres://u:p@db.example.com/x" }), { secret })).status).toBe(400);
     expect(parseCheck({ ...check, type: "websocket", target: "wss://example.com/socket", wsMessage: "ping" })).toMatchObject({ input: { type: "websocket", wsMessage: "ping" } });

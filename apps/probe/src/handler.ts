@@ -118,6 +118,7 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   // Nothing is buffered for a request that cannot be the scheduler's: stale or missing timestamp, no signature.
   const timestamp = req.headers.get(TIMESTAMP_HEADER), signature = req.headers.get(SIGNATURE_HEADER);
   if (!probeHeadersPlausible({ timestamp, signature })) return json(401, { error: "Bad or expired signature" });
+  if (runningChecks >= MAX_CONCURRENT_CHECKS) return json(429, { error: "Probe is busy", code: "probe_busy" });
   // A large body is read only when the scheduler signed its exact length; anyone else gets the small limit.
   const vouched = length !== null && length > SMALL_BODY_BYTES
     && await verifyProbeEnvelope(o.secret, { timestamp, envelope: req.headers.get(ENVELOPE_HEADER), byteLength: length });
@@ -125,18 +126,24 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   const limit = vouched ? length! : SMALL_BODY_BYTES;
   const reader = req.body?.getReader();
   if (!reader) return json(400, { error: "Body is required" });
-  let text = "", bytes = 0;
-  const decoder = new TextDecoder();
+  let bytes = 0;
+  const chunks: Uint8Array[] = [];
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > limit) return json(413, { error: "Request too large" });
-      text += decoder.decode(value, { stream: true });
+      chunks.push(value);
     }
-    text += decoder.decode();
   } finally { void reader.cancel().catch(() => {}); }
+  const bodyBytes = new Uint8Array(bytes);
+  let at = 0;
+  for (const chunk of chunks) {
+    bodyBytes.set(chunk, at);
+    at += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(bodyBytes);
   const release = reserveSignature(timestamp!, signature!);
   if (!release) return json(401, { error: "Bad or expired signature" });
   let verified = false;

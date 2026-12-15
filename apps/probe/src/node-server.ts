@@ -15,7 +15,7 @@ export function createProbeServer(o: { secret: string | undefined; region?: stri
       res.end('{"error":"Probe failed"}');
     }
   });
-  // a check request is a few hundred bytes: a client that dribbles one in is not a scheduler
+  // signed MCP requests may be several megabytes; keep the upload bounded without cutting off a slow scheduler
   server.headersTimeout = 10_000;
   server.requestTimeout = PROBE_REQUEST_TIMEOUT_MS;
   return server;
