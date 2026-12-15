@@ -29,6 +29,15 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "alert-channel-permissions", date: "2026-12-15", edition: "community",
+    title: { en: "Alert channel permissions", zh: "告警渠道权限收紧" },
+    summary: { en: "Creating an alert channel or sending a test message now needs the owner or admin role.", zh: "创建告警渠道或发送测试消息现在需要所有者或管理员角色。" },
+    points: [
+      { en: "Members can still read channels and rename, pause or resume existing ones, but adding a destination and triggering an outbound test are limited to owners and admins.", zh: "成员仍可查看渠道，并重命名、暂停或恢复现有渠道，但添加投递目标和触发对外测试发送仅限所有者和管理员。" },
+    ],
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },
