@@ -5,13 +5,15 @@ import { adoptProject, backToAll, navigate } from "../lib/nav";
 import { monitorState } from "../lib/domain-expiry";
 import { t } from "../lib/i18n";
 import { fmtTime } from "../lib/time";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ago, api, type Channel, type CheckResult, type Incident, type Monitor, type RegionStat, type SpotCheck } from "../lib/api";
 import { pollWhileVisible } from "../lib/poll";
 import { groupRuns } from "../lib/runs";
 import { MonitorForm } from "./Monitors";
 import ResponseChart from "./ResponseChart";
 import { SkeletonPage } from "./Skeleton";
+import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
+import { errorMessage } from "../lib/errors";
 
 type Detail = Monitor & { results: CheckResult[]; regionStats: RegionStat[]; incidents: Incident[]; stats: { uptime24h: number | null; uptime7d: number | null; avg24h: number | null; p95: number | null } };
 const every = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
@@ -22,6 +24,8 @@ export default function MonitorDetail({ id }: { id: string }) {
   const [editing, setEditing] = useState(false);
   const [pending, setPending] = useState("");
   const [err, setErr] = useState("");
+  const [loadErr, setLoadErr] = useState("");
+  const [problem, setProblem] = useState<{ kind: LoadProblemKind; message: string } | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
   // the answer to the last single-region request, shown under the regions table
   const [spot, setSpot] = useState<{ region: string; run: NonNullable<SpotCheck["result"]> } | null>(null);
@@ -32,14 +36,66 @@ export default function MonitorDetail({ id }: { id: string }) {
     try { await fn(); } catch (e) { setErr((e as Error).message); setPending(""); return; }
     setPending("");
   };
+  const loaded = useRef(false);
+  const request = useRef(0);
+  const channelsFor = useRef("");
+  const channelsRequest = useRef(0);
+  const loadChannels = () => {
+    const ask = ++channelsRequest.current;
+    api.channels().then((cs) => { if (ask === channelsRequest.current) setChannels(cs); }).catch((e) => {
+      if (ask !== channelsRequest.current) return;
+      channelsFor.current = "";
+      setLoadErr(errorMessage(e));
+    });
+  };
   // opened from the "All projects" view: from here on work in the monitor's own project, then read what depends on it
-  const load = () => api.monitor(id).then((d) => { adoptProject(d.projectId); setM(d as Detail); });
+  const load = async () => {
+    const ask = ++request.current;
+    try {
+      const d = await api.monitor(id);
+      if (ask !== request.current) return false;
+      adoptProject(d.projectId);
+      loaded.current = true;
+      setM(d as Detail);
+      setProblem(null);
+      setLoadErr("");
+      if (channelsFor.current !== id) {
+        channelsFor.current = id;
+        loadChannels();
+      }
+      return true;
+    } catch (e) {
+      if (ask !== request.current) return false;
+      const message = errorMessage(e);
+      if (loaded.current) setLoadErr(message);
+      else setProblem({ kind: loadProblemKind(e), message });
+      return false;
+    }
+  };
   useEffect(() => {
-    load().then(() => api.channels().then(setChannels)).catch(() => {});
-    api.regions().then((r) => setNames(Object.fromEntries(r.regions.map((x) => [x.id, x.name])))).catch(() => {});
-    return pollWhileVisible(load, 10000);
+    loaded.current = false;
+    setM(null);
+    setProblem(null);
+    setErr("");
+    setLoadErr("");
+    setChannels([]);
+    channelsFor.current = "";
+    channelsRequest.current++;
+    void load();
+    api.regions().then((r) => setNames(Object.fromEntries(r.regions.map((x) => [x.id, x.name])))).catch((e) => setLoadErr(errorMessage(e)));
+    return pollWhileVisible(() => { void load(); }, 10000);
   }, [id]);
-  if (!m) return <SkeletonPage back={{ href: "/app", label: t("← Monitors") }} kpis={4} cards={2} />;
+  if (!m) {
+    if (problem) return (
+      <LoadProblem
+        back={{ href: "/app", label: t("← Monitors") }}
+        title={problem.kind === "not-found" ? t("Monitor not found") : t("Could not load this monitor")}
+        message={problem.kind === "not-found" ? t("It may have been deleted, or it is outside the active project.") : problem.message}
+        onRetry={() => { setProblem(null); void load(); }}
+      />
+    );
+    return <SkeletonPage back={{ href: "/app", label: t("← Monitors") }} kpis={4} cards={2} />;
+  }
 
   const configured = m.regions?.length ? m.regions : ["auto"];
   // a multi-region check records one row per region at the same moment: the chart and the table treat those as one run
@@ -70,7 +126,7 @@ export default function MonitorDetail({ id }: { id: string }) {
         <strong>{t("Domain registration expiry")}</strong>
         <p>{t("Registry expiration date")}: {m.domainExpiry?.expiresAt ?? t("Unknown expiry")}</p>
         <p>{t("Registry data fetched")}: {m.domainExpiry?.checkedAt ?? "—"} · {t("Cache valid until")}: {m.domainExpiry?.cacheUntil ?? "—"}</p>
-        {m.domainExpiry?.error && <p className="err">{m.domainExpiry.error}</p>}
+        {m.domainExpiry?.error && <p className="err" role="alert">{m.domainExpiry.error}</p>}
         <p className="muted">{t("This checks the registry registration date, not website availability or your registrar billing deadline. Unknown means no usable date could be obtained.")}</p>
       </div>}
       {m.type === "mcp" && <McpSummary monitor={m} busy={!!pending} onAccept={(observationId, schemaHash) => {
@@ -95,7 +151,7 @@ export default function MonitorDetail({ id }: { id: string }) {
         </div>
       </div>
 
-      {err && <p className="err">{err}</p>}
+      {(err || loadErr) && <p className="err" role="alert">{err || loadErr}</p>}
       <TimeCoverage id={id} />
       {m.type === "mcp" && !m.mcpConfigRedacted && <McpHistory id={id} />}
       {editing && <MonitorForm monitor={m} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}

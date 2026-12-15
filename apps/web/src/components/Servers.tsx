@@ -175,7 +175,7 @@ export default function Servers() {
         actions={<button className="btn primary" onClick={() => setAdding(true)}>{t("Add server")}</button>}>
         {data && data.maxServers != null && <p className={`srv-quota ${full ? "full" : "faint"}`}>{t("{n} of {max} servers in this workspace").replace("{n}", String(data.serverCount ?? 0)).replace("{max}", String(data.maxServers))}</p>}
       </PageHeader>
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       {!data && !err && <ListSkeleton />}
 
       {data && servers.length === 0 && (
@@ -463,12 +463,12 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
         <p className="muted" style={{ marginTop: 6 }}>{t("Run this on the server as root. It installs the agent as a systemd service; the server appears here after its first report.")}</p>
       </div>
       {limit && (
-        <p className="err" style={{ margin: 0 }}>
+        <p className="err" role="alert" style={{ margin: 0 }}>
           {t("Your plan allows {n} servers in this workspace, and all of them are in use. A new server is refused until you delete one or upgrade.").replace("{n}", String(limit.max))}
           {limit.upgradeUrl && <> <a href={limit.upgradeUrl}>{t("Upgrade")}</a></>}
         </p>
       )}
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       <div className="srv-opts">
         <label className="fld">{t("Name (optional)")}<input className="in" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("The server's hostname")} /></label>
         <label className="fld">{t("Tags (optional)")}<input className="in" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="prod, eu-west" /></label>

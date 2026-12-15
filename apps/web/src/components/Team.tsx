@@ -150,7 +150,7 @@ export default function Team() {
               </div>
             ))}
           </div>
-          {msg && !open && <p className="err" style={{ marginTop: 14 }}>{msg}</p>}
+          {msg && !open && <p className="err" role="alert" style={{ marginTop: 14 }}>{msg}</p>}
         </div>
         <div className="col">
           <div className="card cc">
@@ -170,7 +170,7 @@ export default function Team() {
           <div className="fld">{t("Role")}
             <Segmented label={t("Role")} value={role} onChange={setRole} options={(["member", "admin"] as const).map((r) => ({ value: r, label: t(r) }))} />
           </div>
-          {msg && <p className="err">{msg}</p>}
+          {msg && <p className="err" role="alert">{msg}</p>}
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setOpen(false)}>{t("Cancel")}</button>
             <button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create invitation")}</button>

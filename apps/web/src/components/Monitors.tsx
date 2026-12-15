@@ -532,7 +532,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
   }
   return (
     <Modal as="form" onClose={onClose} onSubmit={submit} backdropClose={false} title={monitor ? t("Edit monitor") : t("New monitor")} closeLabel={t("Close")} footer={<>
-          {err && <p className="err">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
+          {err && <p className="err" role="alert">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
           <div className="mact">
             <div className="est"><b>≈ {Math.round((30 * 86400) / Math.max(1, f.intervalSec) * (PROBED.includes(f.type) ? Math.max(1, new Set(f.regions).size) : 1)).toLocaleString()} {t("checks / month")}</b>{PROBED.includes(f.type) && new Set(f.regions).size > 1 && <small> · {t("each region counts as a check")}</small>}</div>
             <div className="mbtns">
@@ -601,8 +601,8 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
         )}
         {f.type === "http" && !["GET", "HEAD"].includes(f.method) && (
           <label className="fld"><span>{t("Request body (optional)")} <Hint text={t("Up to 16 KiB of UTF-8 text. Set Content-Type in request headers. Bodies are masked for members and viewers. Use a safe test endpoint: this request runs repeatedly.")} /></span>
-            <textarea className="in mono" value={f.requestBody} onChange={(e) => set("requestBody", e.target.value)} rows={5} maxLength={16384} aria-invalid={bodyTooLarge} />
-            <span className={bodyTooLarge ? "err" : "muted"}>{t("{n} / 16384 UTF-8 bytes").replace("{n}", String(bodyBytes))}</span>
+            <textarea className="in mono" value={f.requestBody} onChange={(e) => set("requestBody", e.target.value)} rows={5} maxLength={16384} aria-invalid={bodyTooLarge} aria-describedby="monitor-request-body-bytes" />
+            <span id="monitor-request-body-bytes" className={bodyTooLarge ? "err" : "muted"} role={bodyTooLarge ? "alert" : undefined}>{t("{n} / 16384 UTF-8 bytes").replace("{n}", String(bodyBytes))}</span>
           </label>
         )}
         <label className="fld"><span>{t("Successes before recovery")} <Hint text={t("Consecutive successful checks or heartbeat pings before ending an outage. Each multi-region run counts once and every ping counts, even when several arrive together; slow responses may recover to degraded.")} /></span>

@@ -123,7 +123,7 @@ export default function ApiKeys() {
           )}
         </div>
       )}
-      {err && !open && <p className="err">{err}</p>}
+      {err && !open && <p className="err" role="alert">{err}</p>}
       <div className="card tbl">
         <div className="tr th ak-tr"><span>{t("Name")}</span><span>{t("Key")}</span><span>{t("Projects")}</span><span>{t("Created")}</span><span /></div>
         {keys === null && <SkeletonRows cols={5} rows={3} rowClassName="tr ak-tr" />}
@@ -163,7 +163,7 @@ export default function ApiKeys() {
               </div>
             )}
           </div>
-          {err && <p className="err">{err}</p>}
+          {err && <p className="err" role="alert">{err}</p>}
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setOpen(false)}>{t("Cancel")}</button>
             <button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create key")}</button>

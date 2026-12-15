@@ -7,17 +7,33 @@ import Segmented from "@openuptime/ui/segmented";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
 import { SkeletonPage } from "./Skeleton";
+import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
+import { errorMessage } from "../lib/errors";
 
 export default function StatusPages() {
   const [pages, setPages] = useState<StatusPage[] | null>(null);
   const [open, setOpen] = useState(false);
-  const load = () => api.statusPages().then(setPages);
-  useEffect(() => { load(); }, []);
+  const [loadErr, setLoadErr] = useState("");
+  const load = async () => {
+    try {
+      setPages(await api.statusPages());
+      setLoadErr("");
+      return true;
+    } catch (e) {
+      setLoadErr(errorMessage(e));
+      return false;
+    }
+  };
+  useEffect(() => { void load(); }, []);
   return (
     <>
       <PageHeader title={t("Status pages")} description={t("Public pages your customers can check before they email you.")}
         actions={<button className="btn primary" onClick={() => setOpen(true)}>{t("+ New status page")}</button>} />
-      {pages === null && (
+      {loadErr && pages !== null && <p className="err" role="alert">{loadErr}</p>}
+      {pages === null && loadErr && (
+        <LoadProblem title={t("Could not load status pages")} message={loadErr} onRetry={() => { setLoadErr(""); void load(); }} />
+      )}
+      {pages === null && !loadErr && (
         <div className="sp-grid" role="status" aria-busy="true" aria-label={t("Loading…")}>
           {[0, 1, 2].map((i) => <div className="card" key={i} aria-hidden="true" style={{ padding: 18 }}><i className="sk" style={{ width: "55%", height: 18 }} /><i className="sk" style={{ width: "80%", marginTop: 12 }} /><i className="sk" style={{ width: "35%", marginTop: 8 }} /></div>)}
         </div>
@@ -66,7 +82,7 @@ function Create({ onClose }: { onClose: () => void }) {
     <Modal as="form" onClose={onClose} onSubmit={submit} title={t("New status page")}>
       <label className="fld">{t("Title")}<input className="in" required autoFocus value={title} onChange={(e) => { setTitle(e.target.value); if (!slug) setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")); }} placeholder={t("Acme Status")} /></label>
       <label className="fld">{t("Slug")}<input className="in mono" required pattern="[a-z0-9-]{3,40}" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder={t("acme")} /></label>
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
         <button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create")}</button>
       </div>
@@ -86,15 +102,40 @@ export function StatusPageEditor({ id }: { id: string }) {
   const [pending, setPending] = useState("");
   const [err, setErr] = useState("");
   const [upgrade, setUpgrade] = useState<string | undefined>();
+  const [problem, setProblem] = useState<{ kind: LoadProblemKind; message: string } | null>(null);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
-    api.statusPage(id).then((p) => {
-      adoptProject(p.projectId);
-      setPage(p);
-      setComps((p.components ?? (p.monitorIds ?? []).map((monitorId) => ({ monitorId, groupName: null }))).map((c) => ({ monitorId: c.monitorId, groupName: c.groupName || DEFAULT_GROUP })));
-      api.monitors().then(setMonitors);
-    });
-  }, [id]);
-  if (!page) return <SkeletonPage back={{ href: "/app/status-pages", label: t("← Status pages") }} cards={2} />;
+    let active = true;
+    setPage(null);
+    setProblem(null);
+    setErr("");
+    (async () => {
+      try {
+        const p = await api.statusPage(id);
+        if (!active) return;
+        adoptProject(p.projectId);
+        const ms = await api.monitors();
+        if (!active) return;
+        setPage(p);
+        setComps((p.components ?? (p.monitorIds ?? []).map((monitorId) => ({ monitorId, groupName: null }))).map((c) => ({ monitorId: c.monitorId, groupName: c.groupName || DEFAULT_GROUP })));
+        setMonitors(ms);
+      } catch (e) {
+        if (active) setProblem({ kind: loadProblemKind(e), message: errorMessage(e) });
+      }
+    })();
+    return () => { active = false; };
+  }, [id, reload]);
+  if (!page) {
+    if (problem) return (
+      <LoadProblem
+        back={{ href: "/app/status-pages", label: t("← Status pages") }}
+        title={problem.kind === "not-found" ? t("Status page not found") : t("Could not load this status page")}
+        message={problem.kind === "not-found" ? t("It may have been deleted, or it is outside the active project.") : problem.message}
+        onRetry={() => { setProblem(null); setReload((n) => n + 1); }}
+      />
+    );
+    return <SkeletonPage back={{ href: "/app/status-pages", label: t("← Status pages") }} cards={2} />;
+  }
   const byId = new Map(monitors.map((m) => [m.id, m]));
   const shown = comps.filter((c) => byId.has(c.monitorId));
   const free = monitors.filter((m) => !comps.some((c) => c.monitorId === m.id));
@@ -138,7 +179,7 @@ export function StatusPageEditor({ id }: { id: string }) {
           <button className="btn primary" disabled={!!pending} onClick={save}>{pending === "save" ? t("Saving…") : saved ? t("Saved ✓") : t("Save")}</button>
         </div>
       </div>
-      {err && <p className="err">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
+      {err && <p className="err" role="alert">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
       <div className="cols">
         <div className="col">
           <div className="card cc">
@@ -260,12 +301,26 @@ export function StatusPageEditor({ id }: { id: string }) {
 function Subscribers({ pageId }: { pageId: string }) {
   const [subs, setSubs] = useState<Subscriber[] | null>(null);
   const [removing, setRemoving] = useState("");
-  const load = () => api.subscribers(pageId).then(setSubs);
-  useEffect(() => { load(); }, [pageId]);
-  if (!subs) return null;
+  const [err, setErr] = useState("");
+  const load = async () => {
+    try {
+      setSubs(await api.subscribers(pageId));
+      setErr("");
+    } catch (e) {
+      setErr(errorMessage(e, "Could not load subscribers."));
+    }
+  };
+  useEffect(() => { setSubs(null); setErr(""); void load(); }, [pageId]);
+  if (!subs) return (
+    <div className="card cc">
+      <div className="cc-h"><h3>{t("Subscribers")}</h3></div>
+      {err ? <><p className="err" role="alert">{err}</p><button type="button" className="btn sm" onClick={() => { setErr(""); void load(); }}>{t("Try again")}</button></> : <p className="muted" role="status">{t("Loading…")}</p>}
+    </div>
+  );
   return (
     <div className="card cc">
       <div className="cc-h"><h3>{t("Subscribers")}</h3><span className="faint" style={{ fontSize: 13 }}>{subs.length}</span></div>
+      {err && <p className="err" role="alert">{err}</p>}
       {subs.length === 0 && <p className="muted" style={{ marginTop: 8 }}>{t("No subscribers yet.")}</p>}
       {subs.map((s) => (
         <div key={s.id} className="route sub-r">
@@ -273,7 +328,7 @@ function Subscribers({ pageId }: { pageId: string }) {
           <span className={`pill ${s.confirmedAt ? "up" : "pending"}`}>{s.confirmedAt ? t("Confirmed") : t("Pending")}</span>
           <button className="btn sm" disabled={removing === s.id} onClick={async () => {
             setRemoving(s.id);
-            try { await api.deleteSubscriber(pageId, s.id); await load(); } finally { setRemoving(""); }
+            try { await api.deleteSubscriber(pageId, s.id); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
           }}>{removing === s.id ? t("Removing…") : t("Remove")}</button>
         </div>
       ))}

@@ -76,7 +76,7 @@ export default function AcceptInvite({ id }: { id: string }) {
       {phase === "declined" && <p className="muted auth-sub">{t("Invitation declined.")}</p>}
       {phase === "error" && (
         <>
-          <p className="err">{msg}</p>
+          <p className="err" role="alert">{msg}</p>
           <a className="btn full auth-go" href="/app">{t("Go to app")}</a>
         </>
       )}

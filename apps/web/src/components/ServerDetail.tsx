@@ -86,7 +86,7 @@ export default function ServerDetail({ id }: { id: string }) {
   // the side panel's Edit link lands on the settings card once it is rendered
   useEffect(() => { if (s && location.hash.length > 1) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start" }); }, [!!s]);
 
-  if (err && !s) return <><p className="crumb-back"><a href="/app/servers" className="muted">{t("← Servers")}</a></p><p className="err">{err}</p></>;
+  if (err && !s) return <><p className="crumb-back"><a href="/app/servers" className="muted">{t("← Servers")}</a></p><p className="err" role="alert">{err}</p></>;
   if (!s) return <DetailSkeleton />;
 
   const m = s.snapshot?.metrics;

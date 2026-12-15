@@ -125,7 +125,7 @@ function Declare({ onClose, onDone }: { onClose: () => void; onDone: (id: string
         <Segmented label={t("Severity")} value={sev} onChange={setSev} options={(["major", "minor"] as const).map((s) => ({ value: s, label: t(s) }))} />
       </div>
       <label className="fld">{t("What do customers need to know?")}<textarea className="in" style={{ height: 90, padding: 12 }} value={body} onChange={(e) => setBody(e.target.value)} /></label>
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       <div className="formact"><button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy}>{busy ? t("Declaring…") : t("Declare incident")}</button></div>
     </Modal>
   );

@@ -145,7 +145,7 @@ export default function ProjectSwitcher() {
           {!all && <div className="sep" />}
           {!all && <button className="mi" disabled={busy || !active} onClick={rename}>{t("Rename project")}</button>}
           {!all && projects.length > 1 && <button className="mi danger" disabled={busy || !active} onClick={remove}>{t("Delete project")}</button>}
-          {err && <p className="err" style={{ padding: "4px 10px" }}>{err}</p>}
+          {err && <p className="err" role="alert" style={{ padding: "4px 10px" }}>{err}</p>}
         </div>
       )}
     </div>

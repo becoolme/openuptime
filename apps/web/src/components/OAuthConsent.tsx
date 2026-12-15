@@ -175,7 +175,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
                 ))}
               </div>
             )}
-            {error && <p className="err">{error}</p>}
+            {error && <p className="err" role="alert">{error}</p>}
             <button className="btn primary full" disabled={busy || !ready || !value}>{t("Continue")}</button>
           </form>
         </>
@@ -207,7 +207,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
               <li key={s} className="consent-scope"><span className="show-tick">✓</span><span>{t(SCOPE_TEXT[s] ?? s)}</span></li>
             ))}
           </ul>
-          {error && <p className="err">{error}</p>}
+          {error && <p className="err" role="alert">{error}</p>}
           <div className="consent-actions">
             <button className="btn primary full" disabled={busy || !ready} onClick={() => decide(true)}>{t("Allow")}</button>
             <button className="btn full" disabled={busy || !ready} onClick={() => decide(false)}>{t("Deny")}</button>

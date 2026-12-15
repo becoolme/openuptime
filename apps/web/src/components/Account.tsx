@@ -92,7 +92,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
               <small>{t("Save these somewhere safe. Each one signs you in once if you lose your device.")}</small>
             </div>
             <label className="fld">{t("Verification code")}<input className="in mono" inputMode="numeric" autoComplete="one-time-code" required value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456" /></label>
-            {err && <p className="err">{err}</p>}
+            {err && <p className="err" role="alert">{err}</p>}
             <div><button className="btn primary" disabled={busy}>{t("Turn on")}</button></div>
           </form>
         ) : me.twoFactorEnabled ? (
@@ -123,7 +123,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
               : <p className="muted">{stale
                 ? t("For your security, sign in with GitHub again, then come back and delete the account.")
                 : t("You have no password, so deleting needs a recent sign-in. If it asks, sign in with GitHub again.")}</p>}
-            {err && <p className="err">{err}</p>}
+            {err && <p className="err" role="alert">{err}</p>}
             <div style={{ display: "flex", gap: 10 }}>
               {stale
                 ? <button type="button" className="btn primary" disabled={busy} onClick={reauth}>{t("Sign in with GitHub again")}</button>
@@ -204,7 +204,7 @@ function Passkeys({ verified }: { verified: boolean }) {
       : (
         <form onSubmit={add} className="auth-fields">
           <label className="fld">{t("Name (optional)")}<input className="in" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} placeholder={t("e.g. MacBook, iPhone")} /></label>
-          {err && <p className="err">{err}</p>}
+          {err && <p className="err" role="alert">{err}</p>}
           <div><button className="btn primary" disabled={busy}>{t("Add a passkey")}</button></div>
         </form>
       )}
@@ -281,7 +281,7 @@ function ConnectedAccounts({ accounts, load }: { accounts: Linked[] | null; load
         </p>
       )}
       {linked && onlyWay && <p className="faint" style={{ marginTop: 10, fontSize: 13 }}>{t("GitHub is your only way to sign in, so it cannot be disconnected.")}</p>}
-      {err && <p className="err" style={{ marginTop: 10 }}>{err}</p>}
+      {err && <p className="err" role="alert" style={{ marginTop: 10 }}>{err}</p>}
     </div>
   );
 }

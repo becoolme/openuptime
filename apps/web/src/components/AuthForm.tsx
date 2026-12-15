@@ -4,6 +4,8 @@ import { authClient } from "../lib/auth-client";
 import { AuthShell } from "./AuthShell";
 import { nextPath as safeNext } from "../lib/next-path";
 import { lp } from "../lib/locale-path";
+import { errorMessage } from "../lib/errors";
+import { SkeletonLines } from "./Skeleton";
 
 // an agent sent the user here to sign in (signed OAuth query): resume its authorization request afterwards
 const oauthResume = () => {
@@ -26,34 +28,66 @@ const loadTurnstile = () =>
     document.head.append(s);
   }));
 
+type Providers = { github: boolean; open: boolean; siteKey: string | null; legal: boolean };
+type ProvidersState = "loading" | "ready" | "error";
+type ErrorField = "email" | "password" | "credentials" | null;
+
+/** Signup keeps the eight-character floor; legacy accounts with shorter passwords may still sign in. */
+export const passwordMinLength = (login: boolean) => (login ? undefined : 8);
+/** A widget-configured signup cannot submit before Turnstile answers. */
+export const captchaSatisfied = (siteKey: string | null, token: string) => !siteKey || token.length > 0;
+
+const authErrorField = (error: unknown): ErrorField => {
+  const code = String((error as { code?: unknown } | null)?.code ?? "").toUpperCase();
+  if (code === "INVALID_EMAIL" || code === "EMAIL_NOT_VERIFIED" || code.startsWith("USER_ALREADY_EXISTS")) return "email";
+  if (code.startsWith("PASSWORD_") || code === "INVALID_PASSWORD") return "password";
+  if (code === "INVALID_EMAIL_OR_PASSWORD") return "credentials";
+  return null;
+};
+
 export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
   const [show, setShow] = useState(false);
   const [error, setError] = useState("");
+  const [errorField, setErrorField] = useState<ErrorField>(null);
   const [busy, setBusy] = useState(false);
-  const [github, setGithub] = useState(false);
-  // false when the operator closed registration: only invited people can still create an account
-  const [open, setOpen] = useState(true);
+  const [providers, setProviders] = useState<Providers | null>(null);
+  const [providersState, setProvidersState] = useState<ProvidersState>("loading");
   // password accepted, second step pending
   const [twoStep, setTwoStep] = useState(false);
   const [code, setCode] = useState("");
   const [backup, setBackup] = useState(false);
   // Cloudflare Turnstile on sign-up: the site key comes from the API, which only reports one when verification is on
-  const [siteKey, setSiteKey] = useState<string | null>(null);
   const [token, setToken] = useState("");
-  const [legal, setLegal] = useState(false);
+  const [captchaState, setCaptchaState] = useState<"idle" | "loading" | "ready" | "error">("idle");
+  const [captchaProblem, setCaptchaProblem] = useState("");
+  const [captchaAttempt, setCaptchaAttempt] = useState(0);
   const widget = useRef<HTMLDivElement>(null);
   const widgetId = useRef<string | undefined>(undefined);
   const login = mode === "login";
   // this browser can use passkeys (WebAuthn); the button stays hidden where it would only fail
   const [passkeys, setPasskeys] = useState(false);
 
+  const loadProviders = async () => {
+    setProvidersState("loading");
+    try {
+      const r = await fetch("/api/auth-providers", { credentials: "include" });
+      if (!r.ok) throw new Error("auth providers");
+      const d = (await r.json()) as { github?: boolean; signup?: boolean; turnstileSiteKey?: string | null; legal?: boolean };
+      setProviders({ legal: !!d.legal, github: !!d.github, open: d.signup !== false, siteKey: d.turnstileSiteKey || null });
+      setProvidersState("ready");
+    } catch {
+      setProviders(null);
+      setProvidersState("error");
+    }
+  };
+
   useEffect(() => {
     // the page is static, so "already signed in" is checked here
     fetch("/api/me", { credentials: "include" }).then((r) => r.ok && (window.location.href = nextPath())).catch(() => {});
-    fetch("/api/auth-providers").then((r) => r.json()).then((d: { github?: boolean; signup?: boolean; turnstileSiteKey?: string | null; legal?: boolean }) => { setLegal(!!d.legal); setGithub(!!d.github); setOpen(d.signup !== false); setSiteKey(d.turnstileSiteKey || null); }).catch(() => {});
+    void loadProviders();
   }, []);
 
   // passkeys saved for this site are offered in the email field's autofill list; picking one signs in straight away.
@@ -75,48 +109,65 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     return () => { left.current = true; };
   }, [login]);
 
+  const fail = (message: string, field: ErrorField = null) => {
+    setError(message);
+    setErrorField(field);
+  };
+
   async function withPasskey() {
     setBusy(true);
-    setError("");
+    fail("");
     try {
       const res = await authClient.signIn.passkey();
       if (!res?.error) { window.location.href = nextPath(); return; }
       // closing the browser's prompt is not an error worth showing
       const code = (res.error as { code?: string }).code;
-      if (code === "USER_VERIFICATION_REQUIRED") setError(t("The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or sign in with your password."));
-      else if (code !== "AUTH_CANCELLED" && code !== "ERROR_CEREMONY_ABORTED") setError(t("That passkey could not sign you in. Try again, or use your password."));
+      if (code === "USER_VERIFICATION_REQUIRED") fail(t("The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or sign in with your password."));
+      else if (code !== "AUTH_CANCELLED" && code !== "ERROR_CEREMONY_ABORTED") fail(t("That passkey could not sign you in. Try again, or use your password."));
     } catch {
-      setError(t("Something went wrong"));
+      fail(t("Something went wrong"));
     }
     setBusy(false);
     autofill();
   }
 
+  const siteKey = providers?.siteKey ?? null;
   useEffect(() => {
-    if (login || !siteKey) return;
+    if (login || !siteKey) {
+      setCaptchaState("idle");
+      return;
+    }
     let gone = false;
+    setCaptchaState("loading");
+    setCaptchaProblem("");
     loadTurnstile().then(() => {
       const api = turnstileApi();
       if (gone || !api || !widget.current) return;
-      widgetId.current = api.render(widget.current, {
-        sitekey: siteKey,
-        callback: (v: string) => setToken(v),
-        "expired-callback": () => setToken(""),
-        "error-callback": () => setToken(""),
-      });
-    }).catch(() => setError(t("Something went wrong")));
+      try {
+        widgetId.current = api.render(widget.current, {
+          sitekey: siteKey,
+          callback: (v: string) => { setToken(v); setCaptchaProblem(""); },
+          "expired-callback": () => { setToken(""); setCaptchaProblem(t("The verification expired. Complete it again.")); },
+          "timeout-callback": () => { setToken(""); setCaptchaProblem(t("The verification expired. Complete it again.")); },
+          "error-callback": () => { setToken(""); setCaptchaProblem(t("The verification could not be completed. Try again.")); },
+        });
+        if (!gone) setCaptchaState("ready");
+      } catch {
+        if (!gone) setCaptchaState("error");
+      }
+    }).catch(() => { if (!gone) setCaptchaState("error"); });
     return () => {
       gone = true;
-      if (widgetId.current) turnstileApi()?.remove(widgetId.current);
+      if (widgetId.current !== undefined) turnstileApi()?.remove(widgetId.current);
       widgetId.current = undefined;
     };
-  }, [login, siteKey]);
+  }, [login, siteKey, captchaAttempt]);
 
   async function submit(e: React.SyntheticEvent) {
     e.preventDefault();
-    if (!login && siteKey && !token) return setError(t("Please complete the verification."));
+    if (!login && siteKey && !token) return fail(t("Please complete the verification."));
     setBusy(true);
-    setError("");
+    fail("");
     try {
       const res = login
         ? await authClient.signIn.email({ email, password })
@@ -125,14 +176,14 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
             siteKey ? { headers: { "x-captcha-response": token } } : undefined,
           );
       if (res.error) {
-        setError(res.error.message ?? t("Something went wrong"));
+        fail(errorMessage(res.error), authErrorField(res.error));
         // a Turnstile token works once: ask for a fresh one
         if (!login && siteKey) { setToken(""); turnstileApi()?.reset(widgetId.current); }
       }
       else if (login && (res.data as { twoFactorRedirect?: boolean } | null)?.twoFactorRedirect) { setTwoStep(true); }
       else { window.location.href = nextPath(); return; } // stay disabled while navigating
     } catch {
-      setError(t("Something went wrong"));
+      fail(t("Something went wrong"));
     }
     setBusy(false);
   }
@@ -140,18 +191,45 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   async function verify(e: React.SyntheticEvent) {
     e.preventDefault();
     setBusy(true);
-    setError("");
+    fail("");
     try {
       const res = backup
         ? await authClient.twoFactor.verifyBackupCode({ code: code.trim() })
         : await authClient.twoFactor.verifyTotp({ code: code.trim(), trustDevice: true });
-      if (res.error) setError(t("That code is not valid. Try the current one from your app."));
+      if (res.error) fail(t("That code is not valid. Try the current one from your app."));
       else { window.location.href = nextPath(); return; }
     } catch {
-      setError(t("Something went wrong"));
+      fail(t("Something went wrong"));
     }
     setBusy(false);
   }
+
+  if (providersState === "loading") {
+    return (
+      <AuthShell side={mode}>
+        <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
+        <p className="muted auth-sub">{t(login ? "Sign in to see what’s up — and what isn’t." : "Free and open source. Your first monitor in two minutes.")}</p>
+        <SkeletonLines widths={["92%", "78%", "86%"]} height={42} />
+      </AuthShell>
+    );
+  }
+  if (providersState === "error") {
+    return (
+      <AuthShell side={mode}>
+        <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
+        <p className="err" role="alert">{t("Could not load the sign-in options. Check your connection and try again.")}</p>
+        <button type="button" className="btn primary full auth-go" onClick={() => void loadProviders()}>{t("Try again")}</button>
+      </AuthShell>
+    );
+  }
+
+  const github = providers?.github ?? false;
+  const open = providers?.open ?? true;
+  const legal = providers?.legal ?? false;
+  const captchaError = captchaProblem || (captchaState === "error" ? t("The verification could not load. Check your connection and try again.") : "");
+  const captchaRequired = !login && !!siteKey;
+  const emailInvalid = errorField === "email" || errorField === "credentials";
+  const passwordInvalid = errorField === "password" || errorField === "credentials";
 
   if (twoStep) {
     return (
@@ -159,11 +237,11 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         <h1 className="serif">{t("Two-step verification")}</h1>
         <p className="muted auth-sub">{t(backup ? "Enter one of your backup codes." : "Enter the 6-digit code from your authenticator app.")}</p>
         <form className="auth-fields" onSubmit={verify}>
-          <label className="fld">{t("Verification code")}<input className="in mono" autoFocus required inputMode={backup ? "text" : "numeric"} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder={backup ? "xxxxx-xxxxx" : "123456"} /></label>
-          {error && <p className="err">{error}</p>}
+          <label className="fld">{t("Verification code")}<input className="in mono" autoFocus required inputMode={backup ? "text" : "numeric"} autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder={backup ? "xxxxx-xxxxx" : "123456"} aria-invalid={!!error} aria-describedby={error ? "auth-error" : undefined} /></label>
+          {error && <p id="auth-error" className="err" role="alert">{error}</p>}
           <button className="btn primary full auth-go" disabled={busy}>{busy ? t("Signing in…") : t("Verify")}</button>
         </form>
-        <p className="muted auth-foot"><a href="#" className="auth-link" onClick={(e) => { e.preventDefault(); setBackup(!backup); setCode(""); setError(""); }}>{t(backup ? "Use your authenticator app" : "Use a backup code")}</a></p>
+        <p className="muted auth-foot"><a href="#" className="auth-link" onClick={(e) => { e.preventDefault(); setBackup(!backup); setCode(""); fail(""); }}>{t(backup ? "Use your authenticator app" : "Use a backup code")}</a></p>
       </AuthShell>
     );
   }
@@ -194,17 +272,27 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         {!login && (
           <label className="fld">{t("Name")}<input className="in" value={name} onChange={(e) => setName(e.target.value)} autoComplete="name" placeholder={t("Your name")} /></label>
         )}
-        <label className="fld">{t(login ? "Email" : "Work email")}<input className="in" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete={login ? "username webauthn" : "email"} placeholder="you@company.com" /></label>
+        <label className="fld">{t(login ? "Email" : "Work email")}<input className="in" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} autoComplete={login ? "username webauthn" : "email"} placeholder="you@company.com" aria-invalid={emailInvalid} aria-describedby={emailInvalid ? "auth-error" : undefined} /></label>
         <label className="fld">
           <span className="fld-row">{t("Password")}{login && <a href="/forgot-password" className="auth-link">{t("Forgot password?")}</a>}</span>
           <span className="pw">
-            <input className="in" type={show ? "text" : "password"} required minLength={8} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={login ? "current-password" : "new-password"} placeholder={login ? "••••••••" : t("At least 8 characters")} />
+            <input className="in" type={show ? "text" : "password"} required minLength={passwordMinLength(login)} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={login ? "current-password" : "new-password"} placeholder={login ? "••••••••" : t("At least 8 characters")} aria-invalid={passwordInvalid} aria-describedby={passwordInvalid ? "auth-error" : undefined} />
             <button type="button" className="pw-t" onClick={() => setShow(!show)}>{t(show ? "Hide" : "Show")}</button>
           </span>
         </label>
-        {!login && siteKey && <div ref={widget} className="auth-captcha" style={{ minHeight: 65 }} />}
-        {error && <p className="err">{error}</p>}
-        <button className="btn primary full auth-go" disabled={busy}>{busy ? t(login ? "Signing in…" : "Creating account…") : t(login ? "Sign in" : "Create account")}</button>
+        {captchaRequired && (
+          <div className="fld" role="group" aria-labelledby="auth-captcha-label" aria-describedby={captchaError ? "auth-captcha-error" : undefined}>
+            <span id="auth-captcha-label">{t("Verification")}</span>
+            <div aria-live="polite">
+              <div ref={widget} className="auth-captcha" style={{ minHeight: 65 }} />
+              {captchaState === "loading" && <p className="muted" role="status">{t("Loading verification…")}</p>}
+              {captchaError && <p id="auth-captcha-error" className="err" role="alert">{captchaError}</p>}
+              {captchaState === "error" && <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => setCaptchaAttempt((n) => n + 1)}>{t("Try again")}</button>}
+            </div>
+          </div>
+        )}
+        {error && <p id="auth-error" className="err" role="alert">{error}</p>}
+        <button className="btn primary full auth-go" disabled={busy || (captchaRequired && !captchaSatisfied(siteKey, token))}>{busy ? t(login ? "Signing in…" : "Creating account…") : t(login ? "Sign in" : "Create account")}</button>
       </form>
       {!login && !open && (
         <p className="muted" style={{ fontSize: 13.5, textAlign: "center", marginTop: 14 }}>
