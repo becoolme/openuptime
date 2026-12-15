@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "workspace-role-matrix", date: "2026-12-15", edition: "community",
+    title: { en: "Clear workspace role boundaries", zh: "明确的工作区角色边界" },
+    summary: { en: "Creating projects, status pages and maintenance windows now consistently requires the owner or admin role.", zh: "创建项目、状态页和维护窗口现在统一要求所有者或管理员角色。" },
+    points: [
+      { en: "Members can continue day-to-day monitoring and incident response, while owners and admins manage workspace structure, public status pages and alert suppression.", zh: "成员仍可处理日常监控和事件响应；工作区结构、公开状态页和告警抑制则由所有者及管理员管理。" },
+      { en: "Muting or unmuting a server's alerts follows the same rule as other maintenance windows.", zh: "静音或解除服务器告警遵循与其他维护窗口相同的规则。" },
+      { en: "The API reference now includes the complete role matrix, including what project-scoped API keys and agents may do.", zh: "API 参考现在包含完整的角色矩阵，并说明项目受限 API 密钥和智能体的权限。" },
+    ],
+    link: { href: "/docs/api#permissions", label: { en: "Read the permission matrix", zh: "阅读权限矩阵" } },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

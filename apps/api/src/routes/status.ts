@@ -85,6 +85,7 @@ export const statusPages = new Hono<AppEnv>()
   .get("/", async (c) => c.json(await c.get("repo").listStatusPages(c.get("orgId"), await listedProjects(c))))
   .post(
     "/",
+    requireManager,
     zValidator("json", z.object({ slug: z.string().regex(/^[a-z0-9-]{3,40}$/) }).and(pageBody.partial({ title: true }).required({ title: true }))),
     async (c) => {
       const repo = c.get("repo");
