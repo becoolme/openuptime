@@ -200,7 +200,7 @@ const groups: Group[] = [
     <p>公开状态页将缺失或过期的注册信息显示为未知，将到期预警显示为降级而非服务中断。注册日期检测不参与服务可用率计算，也不抑制依赖服务的告警。</p>
     <p>Protocol references: <a href="https://www.rfc-editor.org/rfc/rfc9224.html">RFC 9224 discovery</a>, <a href="https://www.rfc-editor.org/rfc/rfc9083.html">RFC 9083 domain events</a>, <a href="https://data.iana.org/rdap/dns.json">IANA bootstrap</a>.</p>
     <h2 id="permissions">Permissions</h2>
-    <p>Workspace roles apply in the same way to browser sessions, API keys and OAuth agents. “Manager” below means a workspace owner or admin. A key or agent acts with the role of the user it belongs to; workspace and project limits narrow which rows it may touch and never widen the role. For project resources, a project-scoped key or agent reads and writes only its permitted projects; it cannot use workspace-wide actions such as creating projects or changing workspace settings. An OAuth agent also needs its granted read or write scope; a read-only grant cannot write even for a manager. MCP tools call these same endpoints, so this matrix applies there too.</p>
+    <p>For the resource endpoints in this reference, workspace roles apply in the same way to browser sessions, API keys and OAuth agents. “Manager” below means a workspace owner or admin. A key or agent acts with the role of the user it belongs to; workspace and project limits narrow which rows it may touch and never widen the role. For project resources, a project-scoped key or agent reads and writes only its permitted projects; it cannot use workspace-wide actions such as creating projects or changing workspace settings. An OAuth agent also needs the appropriate read or write scope in its grant; a read-only grant cannot write even for a manager. MCP tools call these same endpoints, so this matrix applies there too.</p>
     <table>
       <thead><tr><th>Resource and action</th><th>Member</th><th>Manager</th><th>Scoped key or agent</th></tr></thead>
       <tbody>
@@ -307,7 +307,7 @@ contentType  the body's media type when a template is set (default "application/
     <h2 id="errors-zh">错误</h2>
     <p>错误响应为 JSON <code is:raw>{ "error": "message" }</code>，并带有对应状态码：<code>400</code> 请求无效，<code>401</code> 缺少或无效的凭证，<code>403</code> 无权限，<code>404</code> 不存在或不在你的项目内，<code>409</code> 冲突，<code>429</code> 请求过多，<code>5xx</code> 服务器错误。请求体校验失败返回 <code>400</code> 及无效字段的 JSON 描述。删除成功返回 <code>204</code>，无响应体。时间为 ISO 8601 UTC，id 为 UUID。</p>
     <h2 id="permissions-zh">权限</h2>
-    <p>工作区角色对浏览器会话、API 密钥和 OAuth Agent 一视同仁。密钥或 Agent 以其所属用户在工作区中的角色行事；工作区和项目限制只会缩小可访问的数据范围，不会提升角色。对项目资源，项目受限的密钥或 Agent 只能读写被授权的项目，也不能执行创建工作区项目、修改工作区设置等跨项目操作。OAuth Agent 还需具备相应的读写授权；只读授权即使属于所有者或管理员也不能写入。MCP 工具调用的也是这些接口，因此同样遵循这张矩阵。</p>
+    <p>对于本参考中的资源接口，工作区角色对浏览器会话、API 密钥和 OAuth Agent 一视同仁。密钥或 Agent 以其所属用户在工作区中的角色行事；工作区和项目限制只会缩小可访问的数据范围，不会提升角色。对项目资源，项目受限的密钥或 Agent 只能读写被授权的项目，也不能执行创建工作区项目、修改工作区设置等跨项目操作。OAuth Agent 还需具备相应的读写授权；只读授权即使属于所有者或管理员也不能写入。MCP 工具调用的也是这些接口，因此同样遵循这张矩阵。</p>
     <table>
       <thead><tr><th>资源与操作</th><th>成员</th><th>所有者/管理员</th><th>受限密钥或 Agent</th></tr></thead>
       <tbody>
