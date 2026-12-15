@@ -128,7 +128,7 @@ export const channels = new Hono<AppEnv>()
   // sends a harmless test message so people can verify the destination before an outage
   .post("/:id/test", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
-    // manager-only like every other destination control: each call makes an outbound request to that destination
+    // manager-only too: even this fixed message is an outbound delivery to the channel's destination
     if (!(await repo.withinLimit(`chtest:${c.get("userId")}`, 20, 600))) return c.json({ error: "Too many test messages, try again in a few minutes" }, 429);
     const ch = await repo.getChannel(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!ch) return c.json({ error: "Not found" }, 404);
