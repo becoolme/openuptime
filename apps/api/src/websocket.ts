@@ -64,25 +64,24 @@ export function encodeFrame(opcode: number, payload: Uint8Array, mask = crypto.g
 
 export type Frame = { fin: boolean; opcode: number; payload: Uint8Array };
 
-/**
- * The first complete frame in `buf` and how many bytes it took, null when more bytes are needed. A frame larger than
- * `max` is refused with an error rather than buffered.
- */
-export function decodeFrame(buf: Uint8Array, max = MAX_MESSAGE_BYTES): { frame: Frame; size: number } | null {
+type FrameBytes = { length: number; byte(index: number): number; copy(start: number, length: number): Uint8Array };
+
+function decodeFrameBytes(buf: FrameBytes, max: number): { frame: Frame; size: number } | null {
   if (buf.length < 2) return null;
-  const fin = (buf[0] & 0x80) !== 0;
-  const opcode = buf[0] & 0x0f;
-  const masked = (buf[1] & 0x80) !== 0;
-  let len = buf[1] & 0x7f;
+  const fin = (buf.byte(0) & 0x80) !== 0;
+  const opcode = buf.byte(0) & 0x0f;
+  const masked = (buf.byte(1) & 0x80) !== 0;
+  let len = buf.byte(1) & 0x7f;
   let at = 2;
-  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
   if (len === 126) {
     if (buf.length < 4) return null;
-    len = view.getUint16(2);
+    const bytes = buf.copy(2, 2);
+    len = new DataView(bytes.buffer).getUint16(0);
     at = 4;
   } else if (len === 127) {
     if (buf.length < 10) return null;
-    const big = view.getBigUint64(2);
+    const bytes = buf.copy(2, 8);
+    const big = new DataView(bytes.buffer).getBigUint64(0);
     if (big > BigInt(max)) throw new Error("Message is larger than 1 MB");
     len = Number(big);
     at = 10;
@@ -91,9 +90,20 @@ export function decodeFrame(buf: Uint8Array, max = MAX_MESSAGE_BYTES): { frame: 
   const maskAt = at;
   if (masked) at += 4;
   if (buf.length < at + len) return null;
-  const payload = buf.slice(at, at + len);
-  if (masked) for (let i = 0; i < len; i++) payload[i] ^= buf[maskAt + (i & 3)];
+  const payload = buf.copy(at, len);
+  if (masked) {
+    const mask = buf.copy(maskAt, 4);
+    for (let i = 0; i < len; i++) payload[i] ^= mask[i & 3];
+  }
   return { frame: { fin, opcode, payload }, size: at + len };
+}
+
+/**
+ * The first complete frame in `buf` and how many bytes it took, null when more bytes are needed. A frame larger than
+ * `max` is refused with an error rather than buffered.
+ */
+export function decodeFrame(buf: Uint8Array, max = MAX_MESSAGE_BYTES): { frame: Frame; size: number } | null {
+  return decodeFrameBytes({ length: buf.length, byte: (i) => buf[i], copy: (start, length) => buf.slice(start, start + length) }, max);
 }
 
 /** Code and reason of a close frame's payload. */
@@ -179,6 +189,79 @@ type WorkersSocket = {
 
 type Upgraded = { status: number; location?: string | null; acceptHeader?: string | null; socket?: import("node:stream").Duplex; head?: Buffer };
 
+const MAX_INCOMPLETE_FRAME_BYTES = MAX_MESSAGE_BYTES + 14;
+
+class ByteQueue {
+  private parts: Uint8Array[] = [];
+  private offset = 0;
+  length = 0;
+
+  append(part: Uint8Array) {
+    if (!part.byteLength) return;
+    this.parts.push(new Uint8Array(part));
+    this.length += part.byteLength;
+  }
+
+  byte(index: number): number {
+    let rest = index;
+    let offset = this.offset;
+    for (const part of this.parts) {
+      const available = part.length - offset;
+      if (rest < available) return part[offset + rest];
+      rest -= available;
+      offset = 0;
+    }
+    throw new RangeError("byte index outside the queue");
+  }
+
+  copy(start: number, length: number): Uint8Array {
+    const out = new Uint8Array(length);
+    let skip = start;
+    let offset = this.offset;
+    let written = 0;
+    for (const part of this.parts) {
+      const available = part.length - offset;
+      if (skip >= available) {
+        skip -= available;
+        offset = 0;
+        continue;
+      }
+      const take = Math.min(length - written, available - skip);
+      out.set(part.subarray(offset + skip, offset + skip + take), written);
+      written += take;
+      if (written === length) return out;
+      skip = 0;
+      offset = 0;
+    }
+    throw new RangeError("copy range outside the queue");
+  }
+
+  consume(count: number) {
+    if (count > this.length) throw new RangeError("cannot consume more bytes than the queue holds");
+    this.length -= count;
+    let left = count;
+    while (left) {
+      const first = this.parts[0];
+      const available = first.length - this.offset;
+      if (left < available) {
+        this.offset += left;
+        break;
+      }
+      left -= available;
+      this.parts.shift();
+      this.offset = 0;
+    }
+    if (!this.length) {
+      this.parts = [];
+      this.offset = 0;
+    }
+  }
+}
+
+function decodeQueuedFrame(buf: ByteQueue, max = MAX_MESSAGE_BYTES): { frame: Frame; size: number } | null {
+  return decodeFrameBytes(buf, max);
+}
+
 /** The upgrade request over Node's http client, connecting only to `addresses` when there are any (see pinnedFetch). */
 async function nodeUpgrade(u: URL, m: CheckInput, key: string, addresses: string[] | null, signal: AbortSignal): Promise<Upgraded> {
   const secure = u.protocol === "wss:";
@@ -226,28 +309,41 @@ async function nodeSession(u: URL, m: CheckInput, signal: AbortSignal): Promise<
     return { status: up.status, location: up.location, accepted: false, send: async () => {}, next: async () => ({ closed: { reason: "" } }), close: () => {} };
   }
   const accepted = up.acceptHeader === (await acceptFor(key));
-  let buf: Uint8Array = new Uint8Array(up.head ?? []);
+  const stream: import("node:stream").Duplex = socket;
+  const buf = new ByteQueue();
+  if (up.head?.length) buf.append(up.head);
   let ended = false;
   let failure: Error | null = null;
   let wake: (() => void) | null = null;
-  socket.on("data", (d: Buffer) => {
-    const next = new Uint8Array(buf.length + d.length);
-    next.set(buf); next.set(d, buf.length);
-    buf = next;
-    wake?.();
-  });
+  socket.on("readable", () => wake?.());
   socket.on("close", () => { ended = true; wake?.(); });
   socket.on("error", (e) => { failure = e; ended = true; wake?.(); });
   if (signal.aborted) socket.destroy();
   else signal.addEventListener("abort", () => socket.destroy(), { once: true });
   const write = (b: Uint8Array) => new Promise<void>((res, rej) => socket.write(b, (err) => (err ? rej(err) : res())));
 
+  async function readMore(): Promise<void> {
+    for (;;) {
+      const chunk = stream.read() as Buffer | null;
+      if (chunk?.length) {
+        buf.append(chunk);
+        return;
+      }
+      if (ended) return;
+      await new Promise<void>((r) => { wake = r; });
+    }
+  }
+
   async function frame(): Promise<Frame | null> {
     for (;;) {
-      const got = decodeFrame(buf);
-      if (got) { buf = buf.subarray(got.size); return got.frame; }
+      const got = decodeQueuedFrame(buf);
+      if (got) {
+        buf.consume(got.size);
+        return got.frame;
+      }
+      if (buf.length > MAX_INCOMPLETE_FRAME_BYTES) throw new Error("Message is larger than 1 MB");
       if (ended) return null;
-      await new Promise<void>((r) => { wake = r; });
+      await readMore();
     }
   }
 

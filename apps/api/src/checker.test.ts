@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MAX_BODY_BYTES, runCheck, type CheckInput } from "./checker";
+import { MAX_BODY_BYTES, MAX_EXCHANGE_BYTES, runCheck, type CheckInput } from "./checker";
 import { configureNetGuard } from "./netguard";
 
 // these tests talk to servers on 127.0.0.1; the guard has its own tests in netguard.test.ts
@@ -123,6 +123,21 @@ describe("database probes", () => {
     expect((await probe("redis", noauth)).ok).toBe(true);
     expect((await probe("redis", bad)).ok).toBe(false);
   });
+  it("redis: stops a newline-free stream at the byte cap", async () => {
+    const t = await fake((s) => {
+      const timer = setInterval(() => {
+        if (!s.destroyed) s.write("x".repeat(4096));
+      }, 1);
+      s.once("close", () => clearInterval(timer));
+      s.once("error", () => clearInterval(timer));
+    });
+    const started = Date.now();
+    const r = await probe("redis", t);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe(`Reply is larger than ${MAX_EXCHANGE_BYTES / 1024} KiB`);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
   it("fails when nothing listens", async () => {
     expect((await probe("redis", "127.0.0.1:1")).ok).toBe(false);
   });

@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "probe-resource-limits", date: "2026-12-15", edition: "community",
+    title: { en: "Safer probe resource limits", zh: "更安全的探针资源限制" },
+    summary: { en: "External probes now refuse oversized replies, repeated signed requests and excess concurrent checks.", zh: "外部探针现在会拒绝过大的回复、重复使用的签名请求以及过多的并发检测。" },
+    points: [
+      { en: "Database and WebSocket checks stop reading once the small part of the reply they need has passed its limit, so a target cannot exhaust probe memory.", zh: "数据库和 WebSocket 检测在所需回复部分超出限制后会停止读取，避免目标耗尽探针内存。" },
+      { en: "Node probes allow long checks up to the configured 30 second timeout, reject work beyond 20 concurrent checks, and reject exact replays of signed requests.", zh: "Node 探针支持最长 30 秒的检测，超过 20 个并发检测时会拒绝新请求，并拒绝重复使用的确切签名请求。" },
+    ],
+    upgrade: { en: "Update every remote probe together with the application; the scheduler now adds a fresh nonce to each signed probe request.", zh: "升级应用时请一并更新所有远程探针；调度器现在会为每个签名探针请求加入新的随机值。" },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

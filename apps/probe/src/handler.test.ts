@@ -1,16 +1,17 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "../../api/src/probe-protocol";
 import { configureNetGuard } from "../../api/src/netguard";
-import { MAX_BODY_BYTES, SMALL_BODY_BYTES, handleProbe, parseCheck } from "./handler";
+import { MAX_BODY_BYTES, MAX_CONCURRENT_CHECKS, SMALL_BODY_BYTES, handleProbe, parseCheck } from "./handler";
 
 const secret = "s3cret";
 const check = { type: "http", target: "https://example.com", method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", headers: {} };
 
 async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
-  const text = JSON.stringify(body);
+  const payload = !body || typeof body !== "object" || Array.isArray(body) ? body : { ...(body as Record<string, unknown>), nonce: randomUUID() };
+  const text = JSON.stringify(payload);
   const ts = o.ts ?? Math.floor(Date.now() / 1000);
   return new Request("http://probe/api/probe/eu-central", {
     method: "POST",
@@ -34,6 +35,16 @@ describe("probe handler", () => {
 
   it("refuses everything when no secret is configured", async () => {
     expect((await handleProbe(await signed(check), { secret: undefined })).status).toBe(503);
+  });
+
+  it("refuses a replayed signature, even when its hex case changes", async () => {
+    configureNetGuard({});
+    const body = JSON.stringify({ ...check, target: "http://169.254.169.254/latest/meta-data" });
+    const ts = Math.floor(Date.now() / 1000);
+    const signature = await signProbe(secret, ts, body);
+    const request = (sig: string) => new Request("http://probe/", { method: "POST", headers: { [TIMESTAMP_HEADER]: String(ts), [SIGNATURE_HEADER]: sig }, body });
+    expect((await handleProbe(request(signature), { secret })).status).toBe(400);
+    expect((await handleProbe(request(signature.toUpperCase()), { secret })).status).toBe(401);
   });
 
   it("only runs the configured outbound monitor protocols", async () => {
@@ -144,15 +155,31 @@ describe("probe handler", () => {
       const short = streamed(mcp, await headersFor(mcp, { envelope: true, length: SMALL_BODY_BYTES + 1 }));
       expect((await handleProbe(short.req, { secret })).status).toBe(413);
     });
+
+    it("counts the body cap in UTF-8 bytes, not UTF-16 characters", async () => {
+      const text = JSON.stringify({ ...check, pad: "你".repeat(25_000) });
+      expect(text.length).toBeLessThan(SMALL_BODY_BYTES);
+      expect(new TextEncoder().encode(text).byteLength).toBeGreaterThan(SMALL_BODY_BYTES);
+      const over = streamed(text, await headersFor(text));
+      expect((await handleProbe(over.req, { secret })).status).toBe(413);
+    });
   });
 
   describe("running a check", () => {
     let server: Server;
     let url = "";
+    let slowHits = 0;
+    const releaseSlow: (() => void)[] = [];
     beforeAll(async () => {
       // a loopback target is private; this suite opts in the way a self-hoster would
       configureNetGuard({ ALLOW_PRIVATE_TARGETS: "true" });
       server = createServer(async (req, res) => {
+        if (req.url === "/slow") {
+          slowHits++;
+          await new Promise<void>((r) => releaseSlow.push(r));
+          res.end("slow");
+          return;
+        }
         if (req.url === "/mcp") {
           const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(Buffer.from(chunk));
           const body = JSON.parse(Buffer.concat(chunks).toString());
@@ -175,6 +202,7 @@ describe("probe handler", () => {
       url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     });
     afterAll(() => {
+      for (const release of releaseSlow.splice(0)) release();
       configureNetGuard({});
       server.close();
     });
@@ -185,6 +213,26 @@ describe("probe handler", () => {
       expect(typeof up.latencyMs).toBe("number");
       const down = await (await handleProbe(await signed({ ...check, target: `${url}/down` }), { secret })).json() as { ok: boolean; statusCode: number };
       expect(down).toMatchObject({ ok: false, statusCode: 503 });
+    });
+
+    it("refuses checks beyond the concurrency limit without waiting", async () => {
+      const slow = { ...check, target: `${url}/slow`, timeoutMs: 5000 };
+      const requests = await Promise.all(Array.from({ length: MAX_CONCURRENT_CHECKS }, (_, i) => signed({ ...slow, run: i })));
+      const pending = requests.map((req) => handleProbe(req, { secret }));
+      try {
+        const started = Date.now();
+        while (slowHits < MAX_CONCURRENT_CHECKS && Date.now() - started < 3000) await new Promise((r) => setTimeout(r, 10));
+        expect(slowHits).toBe(MAX_CONCURRENT_CHECKS);
+        const before = Date.now();
+        const over = await handleProbe(await signed({ ...slow, run: "over" }), { secret });
+        expect(over.status).toBe(429);
+        expect(await over.json()).toMatchObject({ code: "probe_busy" });
+        expect(Date.now() - before).toBeLessThan(500);
+      } finally {
+        for (const release of releaseSlow.splice(0)) release();
+      }
+      const answers = await Promise.all(pending);
+      expect(answers.map((r) => r.status)).toEqual(Array(MAX_CONCURRENT_CHECKS).fill(200));
     });
 
     it("executes a signed MCP discovery against a private server and retains the complete schema", async () => {

@@ -258,6 +258,8 @@ async function tcpCheck(m: CheckInput, started: number): Promise<CheckOutcome> {
 
 type Conn = { write(b: Uint8Array): Promise<void>; read(): Promise<Uint8Array | null>; close(): void };
 
+export const MAX_EXCHANGE_BYTES = 64 * 1024;
+
 async function open(hostname: string, port: number, signal?: AbortSignal): Promise<Conn> {
   const cf = await workerSockets();
   if (cf) {
@@ -310,15 +312,16 @@ async function exchange(m: CheckInput, port: number, send: Uint8Array | null, do
     if (finished) { dialled.close(); throw new Error("Connection timed out"); }
     conn = dialled;
     if (send) await conn.write(send);
-    let buf = new Uint8Array(0);
-    while (!done(buf)) {
+    const store = new Uint8Array(MAX_EXCHANGE_BYTES);
+    let size = 0;
+    while (!done(store.subarray(0, size))) {
       const chunk = await conn.read();
       if (!chunk) break;
-      const next = new Uint8Array(buf.length + chunk.length);
-      next.set(buf); next.set(chunk, buf.length);
-      buf = next;
+      if (chunk.byteLength > MAX_EXCHANGE_BYTES - size) throw new Error(`Reply is larger than ${MAX_EXCHANGE_BYTES / 1024} KiB`);
+      store.set(chunk, size);
+      size += chunk.byteLength;
     }
-    return buf;
+    return store.slice(0, size);
   };
   try {
     return await Promise.race([run(), timeout]);
