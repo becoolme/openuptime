@@ -35,7 +35,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "Members can continue day-to-day monitoring and incident response, while owners and admins manage workspace structure, public status pages and alert suppression.", zh: "成员仍可处理日常监控和事件响应；工作区结构、公开状态页和告警抑制则由所有者及管理员管理。" },
       { en: "Muting or unmuting a server's alerts follows the same rule as other maintenance windows.", zh: "静音或解除服务器告警遵循与其他维护窗口相同的规则。" },
-      { en: "The API reference now includes the complete role matrix, including what project-scoped API keys and agents may do.", zh: "API 参考现在包含完整的角色矩阵，并说明项目受限 API 密钥和智能体的权限。" },
+      { en: "The API reference now includes the resource role matrix, including what project-scoped API keys and agents may do.", zh: "API 参考现在包含资源角色矩阵，并说明项目受限 API 密钥和智能体的权限。" },
     ],
     link: { href: "/docs/api#permissions", label: { en: "Read the permission matrix", zh: "阅读权限矩阵" } },
   },

@@ -200,23 +200,24 @@ const groups: Group[] = [
     <p>公开状态页将缺失或过期的注册信息显示为未知，将到期预警显示为降级而非服务中断。注册日期检测不参与服务可用率计算，也不抑制依赖服务的告警。</p>
     <p>Protocol references: <a href="https://www.rfc-editor.org/rfc/rfc9224.html">RFC 9224 discovery</a>, <a href="https://www.rfc-editor.org/rfc/rfc9083.html">RFC 9083 domain events</a>, <a href="https://data.iana.org/rdap/dns.json">IANA bootstrap</a>.</p>
     <h2 id="permissions">Permissions</h2>
-    <p>Workspace roles apply in the same way to browser sessions, API keys and OAuth agents. “Manager” below means a workspace owner or admin. A key or agent acts with the role of the user it belongs to; limiting it to projects only narrows which rows it may touch and never widens the role. For project resources, a project-scoped key or agent reads and writes only its permitted projects; it cannot use workspace-wide actions such as creating projects or changing workspace settings. MCP tools call these same endpoints, so this matrix applies there too.</p>
+    <p>Workspace roles apply in the same way to browser sessions, API keys and OAuth agents. “Manager” below means a workspace owner or admin. A key or agent acts with the role of the user it belongs to; workspace and project limits narrow which rows it may touch and never widen the role. For project resources, a project-scoped key or agent reads and writes only its permitted projects; it cannot use workspace-wide actions such as creating projects or changing workspace settings. An OAuth agent also needs its granted read or write scope; a read-only grant cannot write even for a manager. MCP tools call these same endpoints, so this matrix applies there too.</p>
     <table>
-      <thead><tr><th>Resource and action</th><th>Member</th><th>Manager</th><th>Project-scoped key or agent</th></tr></thead>
+      <thead><tr><th>Resource and action</th><th>Member</th><th>Manager</th><th>Scoped key or agent</th></tr></thead>
       <tbody>
-        <tr><td>Read monitors, incidents, channels, status pages, maintenance, servers, projects, settings and the alert log</td><td>Yes; stored credentials are masked</td><td>Yes</td><td>Permitted projects only</td></tr>
+        <tr><td>Read monitors, incidents, channels, status pages and subscriber lists, maintenance, server records, projects, settings and the alert log</td><td>Yes; stored credentials are masked</td><td>Yes</td><td>Granted workspaces and projects only</td></tr>
         <tr><td>Monitors: create, import, edit, pause or resume, and run checks</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
         <tr><td>Monitors: delete, configure or preview MCP monitors, read MCP schema history, accept or reset MCP baselines</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
         <tr><td>Incidents: open, acknowledge, post updates, and write or publish the root cause and postmortem</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
         <tr><td>Incidents: mark or unmark a false alarm</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
-        <tr><td>Alert channels: create, rename, toggle, change auto-enable, and send a test</td><td>Yes</td><td>Yes</td><td>Same as the user's role; a scoped credential creates project channels only</td></tr>
+        <tr><td>Alert channels: create, rename, toggle, change auto-enable, and send a test</td><td>Yes</td><td>Yes</td><td>Same as the user's role; a project-scoped credential creates project channels only</td></tr>
         <tr><td>Alert channels: change destination configuration, rotate a webhook signing secret, or delete</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
         <tr><td>Maintenance windows: create, end, skip one occurrence, or cancel a series, including muting or unmuting a server's alerts</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
         <tr><td>Status pages: create, edit, delete, or remove subscribers</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
-        <tr><td>Projects: create, rename, or delete</td><td>No</td><td>Yes</td><td>No: project-scoped credentials cannot manage the project list</td></tr>
+        <tr><td>Projects: create, rename, or delete</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
         <tr><td>Servers: rename, replace tags, or change the report interval</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
         <tr><td>Servers: read or rotate the agent key, create an install command, or delete a server</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
-        <tr><td>Workspace settings and default alerting rules</td><td>No</td><td>Yes</td><td>No: these are workspace-wide</td></tr>
+        <tr><td>Workspace settings and default alerting rules</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
+        <tr><td>Read the workspace list, own profile and active workspace metadata, usage, counts and available regions</td><td>Yes</td><td>Yes</td><td>Yes; workspace and project listings are limited to the credential's grant</td></tr>
         <tr><td>Own push devices</td><td>Yes</td><td>Yes</td><td>Yes; they belong to the user, not to a project</td></tr>
         <tr><td>Own email language and account export</td><td>Yes, with a browser session</td><td>Yes, with a browser session</td><td>No: keys and agents receive 403</td></tr>
         <tr><td>Create a workspace</td><td>Yes</td><td>Yes</td><td>No for a workspace- or project-scoped credential; an OAuth agent authorized for all workspaces may</td></tr>
@@ -306,23 +307,24 @@ contentType  the body's media type when a template is set (default "application/
     <h2 id="errors-zh">错误</h2>
     <p>错误响应为 JSON <code is:raw>{ "error": "message" }</code>，并带有对应状态码：<code>400</code> 请求无效，<code>401</code> 缺少或无效的凭证，<code>403</code> 无权限，<code>404</code> 不存在或不在你的项目内，<code>409</code> 冲突，<code>429</code> 请求过多，<code>5xx</code> 服务器错误。请求体校验失败返回 <code>400</code> 及无效字段的 JSON 描述。删除成功返回 <code>204</code>，无响应体。时间为 ISO 8601 UTC，id 为 UUID。</p>
     <h2 id="permissions-zh">权限</h2>
-    <p>工作区角色对浏览器会话、API 密钥和 OAuth Agent 一视同仁。密钥或 Agent 以其所属用户在工作区中的角色行事；把密钥或 Agent 限定到部分项目只会缩小可访问的数据范围，不会提升角色。对项目资源，项目受限的密钥或 Agent 只能读写被授权的项目，也不能执行创建工作区项目、修改工作区设置等跨项目操作。MCP 工具调用的也是这些接口，因此同样遵循这张矩阵。</p>
+    <p>工作区角色对浏览器会话、API 密钥和 OAuth Agent 一视同仁。密钥或 Agent 以其所属用户在工作区中的角色行事；工作区和项目限制只会缩小可访问的数据范围，不会提升角色。对项目资源，项目受限的密钥或 Agent 只能读写被授权的项目，也不能执行创建工作区项目、修改工作区设置等跨项目操作。OAuth Agent 还需具备相应的读写授权；只读授权即使属于所有者或管理员也不能写入。MCP 工具调用的也是这些接口，因此同样遵循这张矩阵。</p>
     <table>
-      <thead><tr><th>资源与操作</th><th>成员</th><th>所有者/管理员</th><th>项目受限密钥或 Agent</th></tr></thead>
+      <thead><tr><th>资源与操作</th><th>成员</th><th>所有者/管理员</th><th>受限密钥或 Agent</th></tr></thead>
       <tbody>
-        <tr><td>读取监控项、事件、渠道、状态页、维护窗口、服务器、项目、设置和告警日志</td><td>可以；存储的凭据会掩码显示</td><td>可以</td><td>仅限已授权项目</td></tr>
+        <tr><td>读取监控项、事件、渠道、状态页及订阅者列表、维护窗口、服务器记录、项目、设置和告警日志</td><td>可以；存储的凭据会掩码显示</td><td>可以</td><td>仅限已授权的工作区和项目</td></tr>
         <tr><td>监控项：创建、导入、编辑、暂停或恢复、手动执行检测</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
         <tr><td>监控项：删除、配置或预览 MCP 监控、读取 MCP schema 历史、接受或重置 MCP 基线</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
         <tr><td>事件：创建、确认、发布更新，以及撰写或发布根因和复盘</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
         <tr><td>事件：标记或撤销误报</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
-        <tr><td>告警渠道：创建、重命名、启用或停用、修改自动启用、发送测试</td><td>可以</td><td>可以</td><td>按用户角色；受限凭证只能创建项目渠道</td></tr>
+        <tr><td>告警渠道：创建、重命名、启用或停用、修改自动启用、发送测试</td><td>可以</td><td>可以</td><td>按用户角色；项目受限凭证只能创建项目渠道</td></tr>
         <tr><td>告警渠道：修改目标配置、轮换 Webhook 签名密钥或删除</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
         <tr><td>维护窗口：创建、结束、跳过单次或取消系列，包括静音或解除服务器告警静音</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
         <tr><td>状态页：创建、编辑、删除或移除订阅者</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
-        <tr><td>项目：创建、重命名或删除</td><td>不可以</td><td>可以</td><td>不可以：项目受限凭证不能管理项目列表</td></tr>
+        <tr><td>项目：创建、重命名或删除</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
         <tr><td>服务器：重命名、替换标签或修改上报间隔</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
         <tr><td>服务器：读取或轮换 Agent 密钥、生成安装命令或删除服务器</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
-        <tr><td>工作区设置和默认告警规则</td><td>不可以</td><td>可以</td><td>不可以：这些设置属于整个工作区</td></tr>
+        <tr><td>工作区设置和默认告警规则</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
+        <tr><td>读取工作区列表、自己的资料和当前工作区元数据、用量、计数和可用区域</td><td>可以</td><td>可以</td><td>可以；工作区和项目列表按凭证授权范围过滤</td></tr>
         <tr><td>自己的推送设备</td><td>可以</td><td>可以</td><td>可以；设备属于用户，不属于项目</td></tr>
         <tr><td>自己的邮件语言和账号导出</td><td>可以，但需浏览器会话</td><td>可以，但需浏览器会话</td><td>不可以：密钥和 Agent 会得到 403</td></tr>
         <tr><td>创建工作区</td><td>可以</td><td>可以</td><td>工作区或项目受限凭证不可以；已授权全部工作区的 OAuth Agent 可以</td></tr>
