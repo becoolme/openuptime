@@ -13,7 +13,8 @@ import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
 import { community, type Edition } from "./edition";
 import type { Bindings } from "./env";
-import { processCheckMessage, runDueChecks, type CheckMessage, type CheckQueue } from "./scheduler";
+import { processCheckMessage, runDueChecks } from "./scheduler";
+import { createInProcessQueue } from "./node-queue";
 
 /**
  * Self-hosted entry point (Docker): one Node process serving the API, the Astro web build and the check
@@ -76,31 +77,12 @@ const entitlements = edition.entitlements({ database, env: env as never });
 const app = createApp(shared, { edition });
 
 // in-process stand-in for the Cloudflare Queue: same packing and slot delays, executed in this process
-const CHECK_CONCURRENCY = 4;
-let running = 0;
-const waiting: CheckMessage[] = [];
-const pump = () => {
-  while (running < CHECK_CONCURRENCY && waiting.length) {
-    const msg = waiting.shift()!;
-    running++;
-    processCheckMessage(database.repo, msg, entitlements)
-      .catch((e) => console.error("check batch failed", e))
-      .finally(() => {
-        running--;
-        pump();
-      });
-  }
-};
-const queue: CheckQueue = {
-  async sendBatch(messages) {
-    for (const m of messages) {
-      setTimeout(() => {
-        waiting.push(m.body);
-        pump();
-      }, (m.delaySeconds ?? 0) * 1000).unref();
-    }
-  },
-};
+const queue = createInProcessQueue({
+  concurrency: 4,
+  processMessage: (msg) => processCheckMessage(database.repo, msg, entitlements),
+  releaseClaims: (claims) => database.repo.releaseClaims(claims),
+  onError: (e) => console.error("check batch failed", e),
+});
 
 // the web build is optional so the API can also run on its own
 const webDist = resolve(env.WEB_DIST ?? "web");
@@ -165,11 +147,19 @@ const watchdog = setInterval(() => {
 }, 30_000);
 watchdog.unref();
 
+let stopping = false;
 const stop = () => {
+  if (stopping) return;
+  stopping = true;
   clearInterval(tick);
   clearInterval(watchdog);
   server.close();
-  database.close(5).finally(() => process.exit(0));
+  void (async () => {
+    // Running batches get a short chance to finish; batches still waiting are handed back inside close().
+    await queue.close(3000).catch((e) => console.error("check queue shutdown failed", e));
+    await database.close(5).catch((e) => console.error("database shutdown failed", e));
+    process.exit(0);
+  })();
   setTimeout(() => process.exit(0), 8000).unref();
 };
 process.on("SIGTERM", stop);

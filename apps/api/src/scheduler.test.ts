@@ -17,6 +17,7 @@ describe("runDueChecks", () => {
       claimReminders: async () => [],
       claimEscalations: async () => [],
       purgeExpired: async () => {},
+      claimPeriodicWork: async () => false,
     } as unknown as Repo;
     const sent: { body: CheckMessage; delaySeconds?: number }[] = [];
     const n = await runDueChecks(repo, { sendBatch: async (m) => void sent.push(...m) });
@@ -45,6 +46,7 @@ describe("housekeeping", () => {
       claimReminders: record("reminders", []),
       claimEscalations: record("escalations", []),
       purgeExpired: async () => {},
+      claimPeriodicWork: async () => false,
     } as unknown as Repo;
     return { repo, called };
   }
@@ -84,6 +86,8 @@ describe("housekeeping", () => {
       let stuck = 0;
       Object.assign(repo, {
         purgeExpired: async () => { throw new Error("purge failed"); },
+        claimPeriodicWork: async () => true,
+        finishPeriodicWork: async () => {},
         endStuckWork: async () => (stuck++, { ended: 0, overdue: 0 }),
       });
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
@@ -113,6 +117,61 @@ describe("housekeeping", () => {
       expect(error).toHaveBeenCalledWith("3 monitors are more than 10 minutes overdue");
     } finally {
       error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("drains retry, reminder and escalation backlogs in several batches per tick", async () => {
+    const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: true, followUps: true }));
+    const monitor = { id: "m", organizationId: "o", projectId: null, name: "API", target: "https://example.com", type: "http", channelIds: [] };
+    const incident = { id: "i", organizationId: "o", title: "API is down", startedAt: new Date(), resolvedAt: null, acknowledgedAt: new Date() };
+    const retry = (id: string) => ({ delivery: { id, kind: "incident.reminder" }, incident, monitor, channel: { id: "c" } });
+    const reminder = (id: string) => ({ incident: { ...incident, id, acknowledgedAt: null }, monitor, project: { reminderEmail: false }, number: 1 });
+    const escalation = (id: string) => ({ incident: { ...incident, id, acknowledgedAt: null }, monitor, step: { channelIds: ["c"] }, level: 1 });
+    const left = { retry: 2, reminders: 2, escalations: 2 };
+    const claims = { retry: 0, reminders: 0, escalations: 0 };
+    const batch = <T,>(kind: keyof typeof left, limit: number, make: (id: string) => T) => {
+      claims[kind]++;
+      if (!left[kind]) return [];
+      left[kind]--;
+      return Array.from({ length: limit }, (_, i) => make(`${kind}-${left[kind]}-${i}`));
+    };
+    Object.assign(repo, {
+      claimRetries: async (limit: number) => batch("retry", limit, retry),
+      claimReminders: async (limit: number) => batch("reminders", limit, reminder),
+      claimEscalations: async (limit: number) => batch("escalations", limit, escalation),
+      finishDelivery: async () => {},
+      channelsToAlert: async () => [],
+      channelsByIds: async () => [],
+      underMaintenance: async () => false,
+      logDeliveries: async () => {},
+    });
+    await runDueChecks(repo, { sendBatch: async () => {} });
+    expect(claims).toEqual({ retry: 3, reminders: 3, escalations: 3 });
+  });
+
+  it("leases the purge on any minute and finishes the lease with its result", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false }));
+      const calls: string[] = [];
+      const finished: boolean[] = [];
+      let claim = true;
+      let purges = 0;
+      Object.assign(repo, {
+        claimPeriodicWork: async (key: string, options: unknown) => (calls.push(`${key}:${JSON.stringify(options)}`), claim),
+        finishPeriodicWork: async (_key: string, ok: boolean) => void finished.push(ok),
+        purgeExpired: async () => void purges++,
+      });
+      vi.setSystemTime(new Date("2026-01-01T00:37:00Z"));
+      await runDueChecks(repo);
+      expect(purges).toBe(1);
+      expect(finished).toEqual([true]);
+      expect(calls[0]).toBe('scheduler:purge-expired:{"windowSec":3600,"leaseSec":600}');
+      claim = false;
+      await runDueChecks(repo);
+      expect(purges).toBe(1);
+    } finally {
       vi.useRealTimers();
     }
   });
@@ -166,6 +225,7 @@ describe("queue delivery", () => {
       claimReminders: async () => [],
       claimEscalations: async () => [],
       purgeExpired: async () => {},
+      claimPeriodicWork: async () => false,
     } as unknown as Repo;
     const n = await runDueChecks(repo, { sendBatch: async () => { throw new Error("queue down"); } });
     expect(new Set(released)).toEqual(new Set(["m0", "m1", "m2"]));
@@ -191,6 +251,7 @@ function fakeRepo(opts: { failCreate?: () => boolean; maintenance?: boolean; mon
   const deliveries: { kind: string; createdAt: Date }[] = [];
   const marked: string[] = [];
   const repo = {
+    withMonitorResult: async (snapshot: Monitor, apply: (tx: Repo, current: Monitor) => Promise<unknown>) => apply(repo, snapshot),
     underMaintenance: async () => !!opts.maintenance,
     monitorsByIds: async (ids: string[]) => (opts.monitors ?? []).filter((m) => ids.includes(m.id)),
     reopenIncident: async (_id: string, _since: Date, _body: string, note: string) => {
@@ -268,6 +329,48 @@ describe("checkOne", () => {
     const record = vi.fn(async () => false); repo.recordObservation = record;
     await processCheckMessage(repo, { ids: [m.id], at: [due.toISOString()], generations: [7] });
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ runGeneration: 7 }), expect.objectContaining({ ok: false }), { generation: 7 });
+  });
+
+  it("keeps the measured snapshot's coverage fence while reading the locked current row", async () => {
+    const measured = hb({ coverageRevision: 1 });
+    const current = hb({ coverageRevision: 2 });
+    const { repo } = fakeRepo();
+    repo.withMonitorResult = async (_snapshot, apply) => apply(repo, current);
+    const record = vi.fn(async () => false);
+    repo.recordObservation = record;
+    await checkOne(repo, measured);
+    expect(record).toHaveBeenCalledWith(expect.objectContaining({ coverageRevision: 1 }), expect.objectContaining({ ok: false }), { generation: undefined });
+  });
+
+  it("counts interleaved failures against the locked current monitor, not their stale snapshots", async () => {
+    const { repo, states } = fakeRepo();
+    const current = hb({ failureThreshold: 3, consecutiveFailures: 0 });
+    let chain = Promise.resolve();
+    repo.withMonitorResult = async (_snapshot, apply) => {
+      const run = chain.then(() => apply(repo, current));
+      chain = run.then(() => undefined, () => undefined);
+      return run;
+    };
+    repo.setMonitorState = async (_id, state) => { states.push(state); Object.assign(current, state); };
+    let entered!: () => void;
+    let release!: () => void;
+    const inside = new Promise<void>((resolve) => { entered = resolve; });
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    let first = true;
+    repo.recordCheck = async () => {
+      if (first) {
+        first = false;
+        entered();
+        await gate;
+      }
+    };
+    const snapshot = hb({ failureThreshold: 3, consecutiveFailures: 0 });
+    const one = checkOne(repo, snapshot);
+    await inside;
+    const two = checkOne(repo, snapshot);
+    release();
+    await Promise.all([one, two]);
+    expect(current.consecutiveFailures).toBe(2);
   });
 
   it("opens an outage even while a latency incident is open, and supersedes the latency one", async () => {

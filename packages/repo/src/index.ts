@@ -731,7 +731,9 @@ export interface Repo {
    * request may be slow). Returns null when another refresh holds the lease or the configuration changed.
    */
   withMcpOAuth<T>(snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null>;
-  /** Serialize MCP result application on its monitor row; external notifications must wait for commit. */
+  /** Serialize result application on its monitor row; external notifications must wait for commit. */
+  withMonitorResult<T>(snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null>;
+  /** Serialize MCP result application on its monitor row, with its configuration fences; external notifications must wait for commit. */
   withMcpResult<T>(snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null>;
   /** Accept bounded MCP diagnostics and, once, the discovery baseline, only for the current configuration. */
   acceptMcpObservation(snapshot: Monitor, observation: McpObservation, options?: { generation?: number; ok?: boolean }): Promise<boolean>;
@@ -754,6 +756,13 @@ export interface Repo {
   underMaintenance(m: Pick<Monitor, "id" | "organizationId" | "projectId">): Promise<boolean>;
   /** Delete raw results and alert history past each workspace's retention, and old rollups. */
   purgeExpired(): Promise<void>;
+  /**
+   * Lease a named periodic task once per `windowSec` across workers. A worker that disappears while holding it
+   * makes it available again after `leaseSec`; `finishPeriodicWork` must be called for success or failure.
+   */
+  claimPeriodicWork(key: string, o: { windowSec: number; leaseSec: number }): Promise<boolean>;
+  /** End a periodic-work lease: success starts the next window now, failure makes the work due again right away. */
+  finishPeriodicWork(key: string, ok: boolean): Promise<void>;
   /** Fixed-window counter shared across isolates; true while within `limit`. */
   withinLimit(key: string, limit: number, windowSec: number): Promise<boolean>;
 

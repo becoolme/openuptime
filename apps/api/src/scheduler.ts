@@ -17,6 +17,11 @@ const INLINE_LIMIT = 40;
 /** No transaction of the app takes minutes; one open this long belongs to a worker that is gone. */
 const STUCK_TRANSACTION_SEC = 300;
 const OVERDUE_SEC = 600;
+/** Alert follow-up work drains several small batches per tick, without letting an endless backlog take over the tick. */
+const HOUSEKEEPING_BATCHES = 5;
+const PURGE_WORK = "scheduler:purge-expired";
+const PURGE_WINDOW_SEC = 3600;
+const PURGE_LEASE_SEC = 600;
 
 /** Checks of one cron tick are spread over this many delay slots so they don't all hit the network in the same second. */
 const SLOTS = 6;
@@ -88,6 +93,27 @@ const step = async (what: string, run: () => Promise<unknown>) => {
   try { await run(); } catch (e) { console.error(`${what} failed`, e); }
 };
 
+/** Empty a backlog in batches; a full batch means more may be waiting, an endless one yields to the next tick. */
+async function drainBatch(run: (limit: number) => Promise<number>, limit: number, batches = HOUSEKEEPING_BATCHES) {
+  let total = 0;
+  for (let round = 0; round < batches; round++) {
+    const n = await run(limit);
+    total += n;
+    if (n < limit) break;
+  }
+  return total;
+}
+
+async function runPurge(repo: Repo) {
+  try {
+    await repo.purgeExpired();
+  } catch (e) {
+    await repo.finishPeriodicWork(PURGE_WORK, false).catch((finishError) => console.error("could not make housekeeping purge due again", finishError));
+    throw e;
+  }
+  await repo.finishPeriodicWork(PURGE_WORK, true);
+}
+
 async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0, entitlements: Entitlements = unmetered) {
   // most ticks have nothing to deliver: one read decides which steps run, and a failed read runs them all
   const pending = await repo.pendingHousekeeping?.().catch((e) => (console.error("housekeeping check failed, running every step", e), undefined));
@@ -95,16 +121,18 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
   if (!pending || pending.deliveries) {
     // alerts a dead worker left half-sent go back in line before the retries are picked up
     await step("delivery sweep", () => sweepDeliveries(repo));
-    // failed incident alerts get another attempt (a few per tick; fewer when everything runs inline)
-    await step("alert retry", () => retryDeliveries(repo, queue ? 10 : 3, entitlements));
+    // failed incident alerts get another attempt (in batches until the backlog is empty; fewer when everything runs inline)
+    await step("alert retry", () => drainBatch((limit) => retryDeliveries(repo, limit, entitlements), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
   }
   if (!pending || pending.followUps) {
     // incidents nobody has acknowledged: repeat the alert, escalate to the next level
-    await step("alert reminders", () => sendReminders(repo, entitlements, queue ? 10 : 3));
-    await step("alert escalations", () => sendEscalations(repo, entitlements, queue ? 10 : 3));
+    await step("alert reminders", () => drainBatch((limit) => sendReminders(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
+    await step("alert escalations", () => drainBatch((limit) => sendEscalations(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
   }
-  // cheap housekeeping once an hour
-  if (new Date().getMinutes() === 0) await step("hourly housekeeping", () => repo.purgeExpired());
+  // cheap housekeeping once an hour, on a database lease rather than on one particular minute of the hour
+  const purge = await repo.claimPeriodicWork(PURGE_WORK, { windowSec: PURGE_WINDOW_SEC, leaseSec: PURGE_LEASE_SEC })
+    .catch((e) => (console.error("housekeeping purge lease failed", e), false));
+  if (purge) await step("hourly housekeeping", () => runPurge(repo));
   // reminders and reports are claimed in the database before they are sent, so a coarse cadence is enough
   if (new Date().getMinutes() % 5 === 0) {
     // A worker killed mid-transaction can leave its connection open and its rows locked; claims skip locked monitors
@@ -203,16 +231,26 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
     await step("MCP alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
     return;
   }
-  await applyMeasured(repo, m, { out, results, note: regionNote }, entitlements, scheduled);
+  const calls: { orgId: string; event: Parameters<typeof dispatchAlert>[2]; channelIds: string[] }[] = [];
+  const collect: typeof dispatchAlert = async (_repo, orgId, event, channels) => void calls.push({ orgId, event, channelIds: channels ?? [] });
+  const applied = await repo.withMonitorResult(m, async (tx, current) => {
+    // The measurement used the snapshot's configuration; the streaks and status are decided from the row as it is now,
+    // under its lock. Interleaved manual and scheduled checks therefore apply in completion order instead of overwriting
+    // each other from stale snapshots.
+    await applyMeasured(tx, current, { out, results, note: regionNote }, entitlements, scheduled, collect, m);
+  });
+  if (applied === null) return;
+  for (const call of calls) await dispatchAlert(repo, call.orgId, call.event, call.channelIds, entitlements);
 }
 
-async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitlements: Entitlements, scheduled: boolean, notify: typeof dispatchAlert = dispatchAlert) {
+async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitlements: Entitlements, scheduled: boolean, notify: typeof dispatchAlert = dispatchAlert, observation: Monitor = m) {
   const { out, results, note: regionNote } = measured;
   // a region that failed without the monitor going down leaves a trace, so a skipped change can be explained
   if (regionNote && out.ok) console.info(`monitor ${m.id}: no change, ${regionNote}`);
-  if (!(await repo.recordObservation(m, out, { generation: scheduled ? m.runGeneration : undefined }))) return;
+  // The observation fence belongs to the snapshot that was measured; state and counters below belong to the locked current row.
+  if (!(await repo.recordObservation(observation, out, { generation: scheduled ? observation.runGeneration : undefined }))) return;
   if (out.domainExpiry) {
-    if (!(await repo.acceptDomainExpiry(m, out.domainExpiry))) return;
+    if (!(await repo.acceptDomainExpiry(observation, out.domainExpiry))) return;
     m = { ...m, domainExpiry: out.domainExpiry };
   }
   const inMaintenance = await repo.underMaintenance(m);

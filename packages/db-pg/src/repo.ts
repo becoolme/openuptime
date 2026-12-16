@@ -612,14 +612,16 @@ export function createRepo(db: DbExecutor): Repo {
     async deleteMonitor(orgId, id, scope) {
       const mine = and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId));
       await db.transaction(async (tx) => {
+        // Lock the monitor before its incidents, the same order a check result takes, so deletion cannot deadlock with one.
+        const [owned] = await tx.select({ id: schema.monitor.id }).from(schema.monitor).where(mine).for("update");
+        if (!owned) return;
         // an outage of a monitor that no longer exists can never recover, so it is closed here rather than left open
-        const owned = tx.select({ id: schema.monitor.id }).from(schema.monitor).where(mine);
-        const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: new Date() }).where(and(inArray(schema.incident.monitorId, owned), isNull(schema.incident.resolvedAt))).returning({ id: schema.incident.id });
+        const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: new Date() }).where(and(eq(schema.incident.monitorId, owned.id), isNull(schema.incident.resolvedAt))).returning({ id: schema.incident.id });
         // the timeline says why it ended, as it does when checks pass again
         if (closed.length) await tx.insert(schema.incidentUpdate).values(closed.map((inc) => ({ incidentId: inc.id, status: "resolved" as const, body: "The monitor was deleted." })));
         // a server's monitor is the server's offline alert: deleting it deletes the server too, never leaves it unwatched
-        await tx.delete(schema.server).where(inArray(schema.server.monitorId, owned));
-        await tx.delete(schema.monitor).where(mine);
+        await tx.delete(schema.server).where(eq(schema.server.monitorId, owned.id));
+        await tx.delete(schema.monitor).where(eq(schema.monitor.id, owned.id));
       });
     },
     async ownedMonitorIds(orgId, ids, scope) {
@@ -805,6 +807,16 @@ export function createRepo(db: DbExecutor): Repo {
       } finally {
         await db.delete(t).where(and(eq(t.monitorId, snapshot.id), eq(t.leaseToken, leaseToken)));
       }
+    },
+    async withMonitorResult(snapshot, apply) {
+      return db.transaction(async (tx) => {
+        const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
+          eq(schema.monitor.organizationId, snapshot.organizationId))).for("update");
+        if (!current) return null;
+        // Every result/state/incident write in apply uses this same transaction and row lock.
+        // The caller performs external notifications only after this promise commits.
+        return apply(createRepo(tx), current);
+      });
     },
     async withMcpResult(snapshot, apply) {
       return db.transaction(async (tx) => {
@@ -1053,6 +1065,24 @@ export function createRepo(db: DbExecutor): Repo {
       // a phone that has not opened the app (which re-registers on launch) for half a year is gone or has a stale token
       await db.delete(schema.pushDevice).where(lte(schema.pushDevice.lastSeenAt, new Date(Date.now() - PUSH_DEVICE_STALE_DAYS * 864e5)));
       await purgeServerMetrics(db);
+    },
+    async claimPeriodicWork(key, o) {
+      // rate_limit doubles as a tiny lease table here: count 1 means leased, with window_start holding the lease
+      // deadline; count 0 means idle, with window_start holding the last successful finish. The conflict UPDATE's
+      // WHERE is what makes concurrent workers disagree without overwriting one another.
+      const rows = await db.execute(sql`
+        insert into rate_limit (key, window_start, count)
+        values (${key}, now() + make_interval(secs => ${o.leaseSec}), 1)
+        on conflict (key) do update set
+          window_start = now() + make_interval(secs => ${o.leaseSec}),
+          count = 1
+        where (rate_limit.count = 0 and rate_limit.window_start <= now() - make_interval(secs => ${o.windowSec}))
+           or (rate_limit.count = 1 and rate_limit.window_start <= now())
+        returning key`);
+      return rows.length > 0;
+    },
+    async finishPeriodicWork(key, ok) {
+      await db.execute(sql`update rate_limit set count = 0, window_start = case when ${ok} then now() else 'epoch'::timestamptz end where key = ${key}`);
     },
     async withinLimit(key, limit, windowSec) {
       const t = schema.rateLimit;

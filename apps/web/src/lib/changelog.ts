@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "scheduler-reliability", date: "2026-12-15", edition: "community",
+    title: { en: "More reliable check scheduling", zh: "更可靠的检测调度" },
+    summary: { en: "Concurrent checks, alert backlogs and shutdowns no longer lose monitor state or claimed work.", zh: "并发检测、告警积压和进程停止不再丢失监控状态或已认领的检测。" },
+    points: [
+      { en: "Manual and scheduled checks that finish at the same time now update failure and recovery streaks in order, so incidents open after the intended number of failures.", zh: "手动检测和定时检测同时完成时，现在会按顺序更新失败与恢复计数，事件会在达到预期失败次数后才开启。" },
+      { en: "Backlogs of failed alert deliveries, repeats and escalations now drain in several batches per tick instead of a single small batch.", zh: "发送失败的告警、重复提醒和升级通知现在每次调度会分批清理积压，不再每轮只处理一小批。" },
+      { en: "Retention cleanup runs when the scheduler starts again, even if it missed the first minute of an hour.", zh: "即使调度器错过了整点后的第一分钟，数据保留清理恢复后也会及时运行。" },
+      { en: "Stopping the self-hosted process hands unstarted claimed checks back immediately instead of leaving them waiting until their next interval.", zh: "停止自托管进程时，尚未开始但已认领的检测会立即交还，不再等到下一个检测间隔。" },
+    ],
+  },
+  {
     id: "tighter-private-target-checks", date: "2026-12-15", edition: "community",
     title: { en: "Tighter private-target checks", zh: "更严格的内网目标检查" },
     summary: { en: "A few paths that could reach a private address or leak a message were closed.", zh: "修复了几处可能连到内网地址或泄露告警内容的路径。" },
