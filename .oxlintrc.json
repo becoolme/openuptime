@@ -1,7 +1,8 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
   "rules": {
-    "no-control-regex": "off"
+    "no-control-regex": "off",
+    "no-useless-escape": "off"
   },
   "overrides": [
     {

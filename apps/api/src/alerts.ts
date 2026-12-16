@@ -133,7 +133,7 @@ const TEAMS_LIMIT = 4000;
  */
 export function teamsText(text: string, limit = TEAMS_LIMIT): string {
   // each piece is one whole code point with its escape, so a cut can neither split a surrogate pair nor leave a lone backslash
-  const pieces = Array.from(text, (ch) => (/[\\*_[\]()`]/.test(ch) ? `\\${ch}` : ch));
+  const pieces = Array.from(text, (ch) => (/[\\*_\[\]()`]/.test(ch) ? `\\${ch}` : ch));
   if (pieces.reduce((n, piece) => n + piece.length, 0) <= limit) return pieces.join("");
   let out = "";
   for (const piece of pieces) {
