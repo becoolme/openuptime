@@ -31,7 +31,8 @@ describe.skipIf(!url)("withinLimit", () => {
   it("leases periodic work once, retries failures immediately and spaces successes", async () => {
     const k = `periodic:${crypto.randomUUID()}`;
     const lease = { windowSec: 3600, leaseSec: 60 };
-    expect(await repo.claimPeriodicWork(k, lease)).toBe(true);
+    const first = await Promise.all(Array.from({ length: 4 }, () => repo.claimPeriodicWork(k, lease)));
+    expect(first.filter(Boolean)).toHaveLength(1);
     expect(await repo.claimPeriodicWork(k, lease)).toBe(false);
     await repo.finishPeriodicWork(k, false);
     expect(await repo.claimPeriodicWork(k, lease)).toBe(true);
