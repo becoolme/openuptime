@@ -81,8 +81,8 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
  */
 export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string }): Promise<Response> {
   // Liveness is process-only. Readiness is "can accept signed checks": without a secret this probe refuses every
-  // check, so it must not report ready. Both are answered on any path ending in /live or /ready (the Node server
-  // serves them at the root, a Vercel function under /api/probe/<region>); a plain GET elsewhere keeps answering
+  // check, so it must not report ready. Both are answered on any path ending in /live or /ready where the
+  // deployment routes them (the Node server serves them at the root); a plain GET elsewhere keeps answering
   // the capability list the scheduler discovers probes with.
   const path = new URL(req.url).pathname;
   if (req.method === "GET" && path.endsWith("/live")) return json(200, { ok: true, region: o.region ?? null });
