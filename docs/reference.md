@@ -150,7 +150,8 @@ TEST_DATABASE_URL=postgres://…/empty_db pnpm --filter @openuptime/api test   #
 ```
 
 The API tests that need a database are skipped when `TEST_DATABASE_URL` is unset; it must point at an **empty** database
-because the OAuth/MCP end-to-end test applies the migrations itself.
+because the OAuth/MCP end-to-end test applies the migrations itself. In CI the workflow sets `OPENUPTIME_REQUIRE_TEST_DB=1`
+(and `DATABASE_URL` for the db-pg suite), so a missing database URL fails the run instead of skipping it.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, the web build, migrations and the tests against a Postgres service.
 
@@ -166,7 +167,7 @@ Both migration entry points validate that the database's applied timestamps and 
 
 ### Transaction limits
 
-`migrate-plain.mjs` and `migrate.ts` apply all pending migrations in one transaction. Consequently `CREATE INDEX CONCURRENTLY` (and other statements that cannot run in a transaction) is not supported, and an enum value added with `ALTER TYPE … ADD VALUE` cannot be used by a later migration in the same run. Ship such changes as separate deploys.
+`migrate-plain.mjs` and `migrate.ts` apply all pending migrations in one transaction. Consequently `CREATE INDEX CONCURRENTLY` (and other statements that cannot run in a transaction) is not supported, and an enum value added with `ALTER TYPE … ADD VALUE` cannot be used by a later migration in the same run. Ship such changes as separate deploys. Inside that transaction both entry points set `lock_timeout` to 30 seconds and `statement_timeout` to 300 seconds, so a migrator waiting on another one, or a stuck statement, fails instead of blocking every later start indefinitely; callers that start together can simply retry.
 
 ### 迁移历史与并行开发
 
@@ -180,7 +181,7 @@ Both migration entry points validate that the database's applied timestamps and 
 
 ### 事务限制
 
-两个迁移入口都在同一个事务中执行所有待执行迁移，因此不支持 `CREATE INDEX CONCURRENTLY` 等不能在事务内运行的语句，同一次运行中也不能使用 `ALTER TYPE … ADD VALUE` 刚新增的枚举值。这类变更请拆成单独的部署。
+两个迁移入口都在同一个事务中执行所有待执行迁移，因此不支持 `CREATE INDEX CONCURRENTLY` 等不能在事务内运行的语句，同一次运行中也不能使用 `ALTER TYPE … ADD VALUE` 刚新增的枚举值。这类变更请拆成单独的部署。两个入口都会在事务内设置 `lock_timeout` 为 30 秒、`statement_timeout` 为 300 秒，等待另一场升级或卡住的语句会失败退出，而不是无限阻塞后续启动；同时启动的调用方重新尝试即可。
 
 ### Status distribution policies
 
