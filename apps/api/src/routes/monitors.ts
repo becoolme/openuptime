@@ -743,11 +743,13 @@ export const monitors = new Hono<AppEnv>()
       return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
     }
     if (region === undefined) {
-      // a manual check is a request like any other: it takes a credit
+      // a manual check is a request like any other: it takes a credit, but only when a check was actually attempted
+      if (!(await checkOne(repo, m, entitlements))) {
+        return c.json({ error: "The check could not run here", code: "probe_unreachable" }, 502);
+      }
       if ((await entitlements.spendCredits(m.organizationId, cost)) < cost) {
         return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
       }
-      await checkOne(repo, m, entitlements);
       return c.json({ ok: true });
     }
     const run = await runInRegion(region, m, repo);

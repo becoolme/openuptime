@@ -178,7 +178,8 @@ async function checkMany(repo: Repo, due: Monitor[], entitlements: Entitlements)
   }
 }
 
-export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlements = unmetered, scheduled = false) {
+/** Runs one check and applies it. Resolves true when a check was attempted, false when the prober itself could not run it. */
+export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlements = unmetered, scheduled = false): Promise<boolean> {
   // a due heartbeat monitor means no ping arrived in time
   const { out, results, note: regionNote } =
     m.type === "heartbeat"
@@ -187,7 +188,7 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
   // the prober itself had no connectivity: the check says nothing about the monitor, so nothing is recorded or counted
   if (out.inconclusive) {
     console.warn(`check for ${m.id} discarded: ${out.error ?? "this location is offline"}`);
-    return;
+    return false;
   }
   if (m.type === "mcp") {
     // Apply a result under the monitor row lock. Protocol I/O stays outside the transaction,
@@ -201,9 +202,10 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
     });
     // Failure here cannot lose the notification: its recipient tasks committed with the incident.
     await step("MCP alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
-    return;
+    return true;
   }
   await applyMeasured(repo, m, { out, results, note: regionNote }, entitlements, scheduled);
+  return true;
 }
 
 async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitlements: Entitlements, scheduled: boolean, notify: typeof dispatchAlert = dispatchAlert) {
