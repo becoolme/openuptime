@@ -77,8 +77,21 @@ const { title = "OpenUptime", router = true, noindex = false, description = "" }
         } catch (err) {}
       });
     </script>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" />
+    <link rel="preload" href="/fonts/files/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/fonts/files/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="/fonts/fonts.css" />
+    <script is:inline>
+      // CJK fonts are split by script so a page only loads the slices of its own language.
+      (function () {
+        var l = document.documentElement.lang;
+        var f = l === "zh-CN" ? "sc" : l === "zh-TW" ? "tc" : l === "ja" ? "jp" : l === "ko" ? "kr" : "";
+        if (!f) return;
+        var link = document.createElement("link");
+        link.rel = "stylesheet";
+        link.href = "/fonts/noto-sans-" + f + ".css";
+        document.head.appendChild(link);
+      })();
+    </script>
   </head>
   <body><slot /></body>
 </html>

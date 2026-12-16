@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "self-hosted-fonts", date: "2026-12-16", edition: "community",
+    title: { en: "Self-hosted web fonts", zh: "自托管网页字体" },
+    summary: { en: "Every page now serves its fonts from the app's own origin instead of Google Fonts.", zh: "所有页面的字体现在都由应用自己的域名提供，不再从 Google Fonts 加载。" },
+    points: [
+      { en: "Pages make no requests to Google Fonts, so visitors' IP addresses are no longer sent there.", zh: "页面不再向 Google Fonts 发出请求，访客的 IP 地址不会再被发送出去。" },
+      { en: "Self-hosted installs show the same fonts offline and where Google Fonts is slow or blocked.", zh: "自托管的安装在离线或 Google Fonts 缓慢、无法访问的环境中也能显示相同的字体。" },
+      { en: "Chinese, Japanese and Korean pages load only the font slices their own script needs.", zh: "中文、日文和韩文页面只加载各自文字所需的字体切片。" },
+    ],
+  },
+  {
     id: "auth-loading-error-states", date: "2026-12-15", edition: "community",
     title: { en: "Clearer sign-in and loading errors", zh: "更清楚的登录与加载错误" },
     summary: { en: "Sign-in verification, detail pages and recurring maintenance now fail visibly instead of blocking or loading forever.", zh: "登录验证、详情页和周期维护现在会明确显示失败原因，不再一直卡住或无限加载。" },

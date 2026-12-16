@@ -18,9 +18,9 @@ if (start < 0 || end < 0) throw new Error("dictionary not found in public/index.
 const T = new Function(`${src.slice(start, end + 4)}; return T;`)();
 
 const LOCALES = [
-  { code: "zh-CN", file: "zh-Hans", path: "/zh-Hans", hreflang: "zh-Hans" },
-  { code: "ja", file: "ja", path: "/ja", hreflang: "ja" },
-  { code: "es", file: "es", path: "/es", hreflang: "es" },
+  { code: "zh-CN", file: "zh-Hans", path: "/zh-Hans", hreflang: "zh-Hans", cjk: "sc" },
+  { code: "ja", file: "ja", path: "/ja", hreflang: "ja", cjk: "jp" },
+  { code: "es", file: "es", path: "/es", hreflang: "es", cjk: "" },
 ];
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
 
@@ -72,6 +72,11 @@ function build(loc) {
   if (loc.code === "zh-CN") html = html.replace(ZH_LINKS, 'href="/zh-Hans/$1"');
   // home links stay in this language; the language menu (data-l) keeps pointing at each language
   html = html.replace(/href="\/"(?![^>]*data-l=)/g, `href="${loc.path}"`);
+  // each language page loads only its own CJK font subsets, never every script
+  html = html.replace(
+    /<!-- ou-cjk-font:[^>]*-->\n?/,
+    loc.cjk ? `<link rel="stylesheet" href="/fonts/noto-sans-${loc.cjk}.css">\n` : "",
+  );
   html = html.replace("</head>", `${headTags(html, loc)}\n</head>`);
   return html;
 }
