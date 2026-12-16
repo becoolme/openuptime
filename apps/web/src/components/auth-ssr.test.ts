@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import AuthForm from "./AuthForm";
 import { ForgotPassword, ResetPassword } from "./ResetPassword";
 import AcceptInvite from "./AcceptInvite";
+import OAuthConsent from "./OAuthConsent";
 
 // The auth pages render on the server now: the components must produce real HTML without any browser API,
 // in the language the server resolved. These tests run in plain node — no document, no location, no matchMedia.
@@ -50,5 +51,14 @@ describe("auth pages render server-side", () => {
   it("server-rendered markup contains no client-side search-dependent links", () => {
     const html = renderToStaticMarkup(createElement(AuthForm, { mode: "login" }));
     expect(html).toContain('href="/signup"');
+  });
+  it("oauth consent renders the scope list server-side from the query prop", () => {
+    const html = renderToStaticMarkup(createElement(OAuthConsent, { mode: "consent", query: "client_id=abc&scope=mcp%3Aread+mcp%3Awrite" }));
+    expect(html).toContain("See monitors, incidents, status pages");
+    expect(html).toContain("Create, change, pause and delete monitors");
+  });
+  it("oauth consent renders in Chinese when the server locale is zh-CN", () => {
+    const html = renderToStaticMarkup(createElement(OAuthConsent, { mode: "consent", lang: "zh-CN", query: "client_id=abc&scope=openid" }));
+    expect(html).toContain("授权");
   });
 });

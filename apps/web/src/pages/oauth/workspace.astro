@@ -5,4 +5,4 @@ import OAuthConsent from "../../components/OAuthConsent";
 import { translate } from "../../lib/i18n";
 const lang = Astro.locals.lang ?? "en";
 ---
-<Base noindex title={`${translate(lang, "Choose workspace")} · OpenUptime`}><OAuthConsent client:load mode="workspace" lang={lang} /></Base>
+<Base noindex title={`${translate(lang, "Choose workspace")} · OpenUptime`}><OAuthConsent client:load mode="workspace" lang={lang} query={Astro.url.search.slice(1)} /></Base>

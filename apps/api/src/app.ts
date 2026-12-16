@@ -41,6 +41,30 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     return (await directoryResponse(new URL(c.req.url).host)) ?? c.notFound();
   });
 
+  // CSP violation reports from the report-only policy the web pages carry. Machine traffic that needs no database,
+  // so it is answered before one is opened. Never stores or logs query strings: page URLs can carry tokens
+  // (password reset, OAuth), and non-http(s) blocked URIs are logged as their scheme only.
+  app.post("/api/csp-report", async (c) => {
+    if (Number(c.req.header("content-length") ?? 0) > 8192) return c.json({ error: "Report too large" }, 413);
+    const body = (await c.req.json().catch(() => null)) as { "csp-report"?: Record<string, unknown> } | null;
+    const report = body?.["csp-report"];
+    if (!report) return c.body(null, 204);
+    const safe = (u: unknown) => {
+      if (typeof u !== "string" || !u) return "";
+      try {
+        const x = new URL(u);
+        if (x.protocol !== "http:" && x.protocol !== "https:") return x.protocol;
+        return `${x.host}${x.pathname}`.slice(0, 120);
+      } catch {
+        return u.replace(/\?.*$/, "").slice(0, 120);
+      }
+    };
+    // reports are attacker-controlled text: keep control characters out of the log line
+    const clean = (s: string) => s.replace(/[\x00-\x1f\x7f]+/g, " ");
+    console.log(clean(`csp-report: ${String(report["violated-directive"] ?? "?").slice(0, 60)} on ${safe(report["document-uri"])} blocked ${safe(report["blocked-uri"]) || "(inline)"}`));
+    return c.body(null, 204);
+  });
+
   // the database and auth are created per request: required on Workers (no cross-request I/O objects).
   app.use("*", async (c, next) => {
     configureEmail(c.env);
@@ -149,26 +173,6 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     return new Response(null, { status: 302, headers });
   });
   app.on(["GET", "POST"], "/api/auth/*", (c) => c.get("auth").handler(c.req.raw));
-
-  // CSP violation reports from the report-only policy the web pages carry. Answers fast and never stores or logs
-  // query strings: page URLs can carry tokens (password reset, OAuth).
-  app.post("/api/csp-report", async (c) => {
-    if (Number(c.req.header("content-length") ?? 0) > 8192) return c.json({ error: "Report too large" }, 413);
-    const body = (await c.req.json().catch(() => null)) as { "csp-report"?: Record<string, unknown> } | null;
-    const report = body?.["csp-report"];
-    if (!report) return c.body(null, 204);
-    const safe = (u: unknown) => {
-      if (typeof u !== "string" || !u) return "";
-      try {
-        const x = new URL(u);
-        return `${x.host}${x.pathname}`.slice(0, 120);
-      } catch {
-        return u.replace(/\?.*$/, "").slice(0, 120);
-      }
-    };
-    console.log(`csp-report: ${String(report["violated-directive"] ?? "?").slice(0, 60)} on ${safe(report["document-uri"])} blocked ${safe(report["blocked-uri"]) || "(inline)"}`);
-    return c.body(null, 204);
-  });
 
   // public
   app.route("/api/public/status", publicStatus);
