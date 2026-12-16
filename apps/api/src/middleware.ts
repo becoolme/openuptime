@@ -15,7 +15,7 @@ export const ALL_PROJECTS = "all";
 /** Request bodies accepted by ordinary API routes. Monitor imports keep their own larger route limit. */
 export const API_BODY_LIMIT_BYTES = 256 * 1024;
 
-const importBodyRoute = /^\/api\/monitors\/import(?:\/preview)?\/?$/;
+const importBodyRoute = /^\/api\/monitors\/import(?:\/preview)?$/;
 const tooLarge = (c: Context<AppEnv>) => c.json({ error: "Request body too large" }, 413);
 const ordinaryBodyLimit = bodyLimit({ maxSize: API_BODY_LIMIT_BYTES, onError: tooLarge });
 
@@ -24,7 +24,7 @@ const ordinaryBodyLimit = bodyLimit({ maxSize: API_BODY_LIMIT_BYTES, onError: to
  * already carry a 4 MB route limit; every other route (including auth and MCP transport) is held to 256 KB.
  */
 export const apiBodyLimit = createMiddleware<AppEnv>(async (c, next) => {
-  if (importBodyRoute.test(c.req.path)) return next();
+  if (c.req.method === "POST" && importBodyRoute.test(c.req.path)) return next();
   return ordinaryBodyLimit(c, next);
 });
 

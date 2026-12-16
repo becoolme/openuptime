@@ -79,9 +79,9 @@ describe("apiBodyLimit", () => {
       await c.req.json();
       return c.json({ ok: true });
     });
-    const post = (path: string, size: number) =>
-      app.request(path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ pad: "x".repeat(size) }) });
-    return { hits, post, app };
+    const send = (path: string, size: number, method = "POST") =>
+      app.request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify({ pad: "x".repeat(size) }) });
+    return { hits, post: send, send, app };
   };
 
   it("rejects an oversized ordinary JSON body with 413 before the handler parses it", async () => {
@@ -97,6 +97,13 @@ describe("apiBodyLimit", () => {
     expect((await post("/api/ordinary", 100)).status).toBe(200);
     expect((await post("/api/monitors/import", API_BODY_LIMIT_BYTES)).status).toBe(200);
     expect(hits).toEqual(["ordinary", "import"]);
+  });
+
+  it("exempts only exact POST import paths", async () => {
+    const { hits, send } = build();
+    expect((await send("/api/monitors/import/", API_BODY_LIMIT_BYTES)).status).toBe(413);
+    expect((await send("/api/monitors/import", API_BODY_LIMIT_BYTES, "PUT")).status).toBe(413);
+    expect(hits).toEqual([]);
   });
 
   it("caps a streamed body when no content-length header is present", async () => {

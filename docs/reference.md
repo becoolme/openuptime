@@ -78,11 +78,12 @@ service environment can do that, but every self-hosted install would then have t
 losing it irreversibly destroys the credentials alerting depends on, and there is no key-management service every install
 can assume.
 
-Treat database read access, replicas, backups and dumps as credential access. Keep Postgres on a private network or behind
-TLS, use a least-privilege database role, encrypt disks and backup storage, and do not hand out read access to operators
-who may not use the connected integrations. Managed Postgres transparent encryption or a volume/database KMS provides the
-storage-layer protection this design relies on. Bearer tokens that only need lookup should be hashed in new schema designs;
-changing the existing heartbeat and subscriber token columns needs a dedicated migration.
+Treat database read access, replicas, backups and dumps as credential access. Keep Postgres on a private network,
+require TLS for remote connections, use a least-privilege database role, encrypt disks and backup storage, and do not hand
+out read access to operators who may not use the connected integrations. Managed Postgres transparent encryption or a
+volume/database KMS adds storage-layer protection, but neither replaces the access boundary above. Lookup-only tokens
+should be hashed in new schema designs; changing the existing heartbeat and subscriber token columns needs a dedicated
+migration.
 
 ## MCP (agents)
 

@@ -30,7 +30,7 @@
   // Cloudflare Email Service: onboard your sending domain in the dashboard (Email Sending), then set EMAIL_FROM.
   "send_email": [{ "name": "EMAIL", "remote": true }],
   "vars": {
-    // sender address; optional (without it emails are written to the log)
+    // sender address; optional (without it only masked recipients and subjects are written to the log)
     "EMAIL_FROM": "alerts@example.com",
     // days a team invitation stays valid (default 7)
     "INVITE_TTL_DAYS": "7",

@@ -1,0 +1,53 @@
+import { openDatabase } from "@openuptime/db-pg";
+import { describe, expect, it } from "vitest";
+import { createApp } from "./app";
+import { API_READ_LIMIT } from "./middleware";
+
+const url = process.env.TEST_DATABASE_URL;
+const origin = "http://localhost:8787";
+const env = { DATABASE_URL: url, BETTER_AUTH_SECRET: "rate-limit-test-secret-not-for-production", BETTER_AUTH_URL: origin, WEB_ORIGIN: origin };
+
+describe.skipIf(!url)("credentialRateLimit end to end", () => {
+  it("enforces the read window for real session and API-key credentials independently", async () => {
+    const db = openDatabase(url!, { max: 1 });
+    await db.migrate();
+    const app = createApp(openDatabase);
+    const call = (path: string, options: RequestInit = {}) => app.fetch(new Request(`${origin}/api${path}`, options), env as never);
+    const json = (cookie: string, body: unknown) => ({
+      method: "POST",
+      headers: { cookie, origin, "content-type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    try {
+      const email = `rate-${crypto.randomUUID()}@example.com`;
+      const signup = await call("/auth/sign-up/email", json("", { email, name: "Rate", password: "correct horse battery" }));
+      expect(signup.status).toBe(200);
+      const cookie = signup.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+      const me = await (await call("/me", { headers: { cookie } })).json() as { userId: string; organization: { id: string } };
+      const seedCounter = (key: string) =>
+        db.query("insert into rate_limit (key, window_start, count) values ($1, now(), $2) on conflict (key) do update set window_start = now(), count = $2", [key, API_READ_LIMIT - 1]);
+      const sessions = await db.query<{ id: string }>(`select id from "session" where user_id = $1`, [me.userId]);
+      expect(sessions).toHaveLength(1);
+      await seedCounter(`api:read:session:${sessions[0].id}`);
+      expect((await call("/monitors", { headers: { cookie } })).status).toBe(200);
+      expect((await call("/monitors", { headers: { cookie } })).status).toBe(429);
+
+      const createKey = async (name: string) => {
+        const res = await call("/auth/api-key/create", json(cookie, { name, metadata: { organizationId: me.organization.id } }));
+        expect(res.status).toBe(200);
+        return await res.json() as { id: string; key: string };
+      };
+      const limited = await createKey("limited");
+      const other = await createKey("other");
+      await seedCounter(`api:read:key:${limited.id}`);
+
+      expect((await call("/monitors", { headers: { "x-api-key": limited.key } })).status).toBe(200);
+      const blocked = await call("/monitors", { headers: { "x-api-key": limited.key } });
+      expect(blocked.status).toBe(429);
+      expect(await blocked.json()).toEqual({ error: "Too many requests, try again later" });
+      expect((await call("/monitors", { headers: { "x-api-key": other.key } })).status).toBe(200);
+    } finally {
+      await db.close(1);
+    }
+  });
+});

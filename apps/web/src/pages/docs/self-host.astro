@@ -1,7 +1,7 @@
 ---
 import Doc from "../../layouts/Doc.astro";
 ---
-<Doc titleZh="自托管：Cloudflare Workers 或 Docker" descriptionZh="在 Cloudflare Workers 加 Postgres 上运行 OpenUptime，或用一个 Docker 容器部署。" description="Run OpenUptime on Cloudflare Workers with Postgres, or in one Docker container." title="Self-host" updated="2026-11-02" toc>
+<Doc titleZh="自托管：Cloudflare Workers 或 Docker" descriptionZh="在 Cloudflare Workers 加 Postgres 上运行 OpenUptime，或用一个 Docker 容器部署。" description="Run OpenUptime on Cloudflare Workers with Postgres, or in one Docker container." title="Self-host" updated="2026-12-15" toc>
   <div lang="en">
     <h1>Self-host OpenUptime</h1>
     <p class="lede">Run your own copy on Cloudflare Workers or in Docker. Both use the same code and a Postgres database you control.</p>
@@ -50,7 +50,7 @@ docker compose up -d --build</code></pre>
         <tr><td><code>OUTBOUND_PROXY</code></td><td>Optional. <code>http://user:pass@host:port</code> (or <code>https://</code>) of a proxy, for servers that may only reach the internet through one. HTTP, MCP and blockchain checks, domain expiry lookups, alert webhooks and the offline self-check go through it; TCP, DNS, database (Postgres, MySQL, Redis) and WebSocket checks still connect directly. Each request is a CONNECT tunnel to the address OpenUptime already validated, also for plain-http targets, so the proxy must allow CONNECT to every port your monitors use.</td></tr>
         <tr><td><code>SELFCHECK_URLS</code></td><td>Optional. Comma-separated URLs a failed check fetches to tell a down target from an offline server. Unset uses three public sites; empty turns it off.</td></tr>
         <tr><td><code>PROBE_REGIONS</code><br><code>PROBE_SECRET</code></td><td>Optional. Remote probes for <a href="#regions">multi-region checks</a>. Unset, every check runs from this deployment.</td></tr>
-        <tr><td><code>EMAIL_FROM</code><br>+ one transport</td><td>Optional outgoing email. Transport is <code>RESEND_API_KEY</code>, <code>SMTP_URL</code> (<code>smtps://user:pass@host:465</code>) or <code>SMTP_HOST</code> / <code>SMTP_PORT</code> / <code>SMTP_USER</code> / <code>SMTP_PASS</code> (<code>SMTP_SECURE=true</code> for port 465). Without it emails are written to the container log.</td></tr>
+        <tr><td><code>EMAIL_FROM</code><br>+ one transport</td><td>Optional outgoing email. Transport is <code>RESEND_API_KEY</code>, <code>SMTP_URL</code> (<code>smtps://user:pass@host:465</code>) or <code>SMTP_HOST</code> / <code>SMTP_PORT</code> / <code>SMTP_USER</code> / <code>SMTP_PASS</code> (<code>SMTP_SECURE=true</code> for port 465). Without it only a masked recipient and the subject are written to the container log.</td></tr>
         <tr><td><code>GITHUB_CLIENT_ID</code><br><code>GITHUB_CLIENT_SECRET</code></td><td>Optional "Sign in with GitHub". <a href="#github">Setup and troubleshooting</a>.</td></tr>
         <tr><td><code>PLAUSIBLE_DOMAIN</code><br><code>PLAUSIBLE_SRC</code></td><td>Optional Plausible analytics. Off when the domain is empty.</td></tr>
       </tbody>
@@ -110,7 +110,7 @@ cd ../web &amp;&amp; pnpm build &amp;&amp; pnpm exec wrangler deploy</code></pre
       <thead><tr><th>Where</th><th>Variable</th><th>Meaning</th></tr></thead>
       <tbody>
         <tr><td>api vars</td><td><code>BETTER_AUTH_URL</code><br><code>WEB_ORIGIN</code></td><td>Public origin of the site. Used for cookies, OAuth and email links.</td></tr>
-        <tr><td>api vars</td><td><code>EMAIL_FROM</code></td><td>Sender address. Onboard the domain in Cloudflare Email Sending; without it emails are logged.</td></tr>
+        <tr><td>api vars</td><td><code>EMAIL_FROM</code></td><td>Sender address. Onboard the domain in Cloudflare Email Sending; without it only a masked recipient and the subject are logged.</td></tr>
         <tr><td>api vars</td><td><code>INVITE_TTL_DAYS</code></td><td>How long invitations stay valid. Default 7.</td></tr>
         <tr><td>api vars</td><td><code>ALLOW_PRIVATE_TARGETS</code></td><td>Set to <code>true</code> to let monitors and alert webhooks target private addresses. Default: refused. Cloudflare Workers cannot reach private ranges anyway; this mostly matters for Docker.</td></tr>
         <tr><td>api vars + secret</td><td><code>PROBE_REGIONS</code>, <code>PROBE_SECRET</code></td><td>Optional. Remote probes for <a href="#regions">multi-region checks</a>. Put the region list in <code>vars</code> and the shared secret with <code>wrangler secret put PROBE_SECRET</code>.</td></tr>
@@ -286,7 +286,7 @@ docker compose up -d --build</code></pre>
         <tr><td><code>OUTBOUND_PROXY</code></td><td>可选。代理地址 <code>http://user:pass@host:port</code>（或 <code>https://</code>），适用于只能通过代理访问外网的服务器。HTTP、MCP 和区块链检测、域名到期查询、告警 Webhook 以及断网自检都会经过它；TCP、DNS、数据库（Postgres、MySQL、Redis）和 WebSocket 检测仍直接连接。每个请求都通过 CONNECT 隧道连到 OpenUptime 已校验过的地址，明文 http 目标也一样，因此代理需要允许对监控用到的所有端口发起 CONNECT。</td></tr>
         <tr><td><code>SELFCHECK_URLS</code></td><td>可选。检查失败时用来区分“目标故障”与“服务器断网”的网址，逗号分隔。不设置则使用三个公共站点；留空则关闭。</td></tr>
         <tr><td><code>PROBE_REGIONS</code><br><code>PROBE_SECRET</code></td><td>可选。用于<a href="#regions-zh">多区域检测</a>的远程探针。不设置时，所有检测都从本部署发起。</td></tr>
-        <tr><td><code>EMAIL_FROM</code><br>+ 一种发信方式</td><td>可选的发信配置。方式为 <code>RESEND_API_KEY</code>、<code>SMTP_URL</code>（<code>smtps://user:pass@host:465</code>）或 <code>SMTP_HOST</code> / <code>SMTP_PORT</code> / <code>SMTP_USER</code> / <code>SMTP_PASS</code>（465 端口加 <code>SMTP_SECURE=true</code>）。不配置时邮件只写入容器日志。</td></tr>
+        <tr><td><code>EMAIL_FROM</code><br>+ 一种发信方式</td><td>可选的发信配置。方式为 <code>RESEND_API_KEY</code>、<code>SMTP_URL</code>（<code>smtps://user:pass@host:465</code>）或 <code>SMTP_HOST</code> / <code>SMTP_PORT</code> / <code>SMTP_USER</code> / <code>SMTP_PASS</code>（465 端口加 <code>SMTP_SECURE=true</code>）。不配置时，容器日志只包含脱敏收件人和主题。</td></tr>
         <tr><td><code>GITHUB_CLIENT_ID</code><br><code>GITHUB_CLIENT_SECRET</code></td><td>可选，启用 GitHub 登录。<a href="#github-zh">配置与排错</a>。</td></tr>
         <tr><td><code>PLAUSIBLE_DOMAIN</code><br><code>PLAUSIBLE_SRC</code></td><td>可选的 Plausible 统计。域名为空则关闭。</td></tr>
       </tbody>
@@ -346,7 +346,7 @@ cd ../web &amp;&amp; pnpm build &amp;&amp; pnpm exec wrangler deploy</code></pre
       <thead><tr><th>位置</th><th>变量</th><th>说明</th></tr></thead>
       <tbody>
         <tr><td>api vars</td><td><code>BETTER_AUTH_URL</code><br><code>WEB_ORIGIN</code></td><td>站点公网地址，用于 Cookie、OAuth 和邮件链接。</td></tr>
-        <tr><td>api vars</td><td><code>EMAIL_FROM</code></td><td>发件地址。需在 Cloudflare Email Sending 中接入该域名；不配置则邮件只写日志。</td></tr>
+        <tr><td>api vars</td><td><code>EMAIL_FROM</code></td><td>发件地址。需在 Cloudflare Email Sending 中接入该域名；不配置时，日志只包含脱敏收件人和主题。</td></tr>
         <tr><td>api vars</td><td><code>INVITE_TTL_DAYS</code></td><td>邀请有效天数，默认 7。</td></tr>
         <tr><td>api vars</td><td><code>ALLOW_PRIVATE_TARGETS</code></td><td>设为 <code>true</code> 允许监控项和告警 Webhook 指向私有地址，默认拒绝。Cloudflare Workers 本身无法访问私有网段，此项主要影响 Docker 部署。</td></tr>
         <tr><td>api vars + secret</td><td><code>PROBE_REGIONS</code>, <code>PROBE_SECRET</code></td><td>可选。用于<a href="#regions-zh">多区域检测</a>的远程探针。区域列表放在 <code>vars</code>，共享密钥用 <code>wrangler secret put PROBE_SECRET</code> 设置。</td></tr>
