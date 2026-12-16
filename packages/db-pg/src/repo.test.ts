@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import type { NewMonitor } from "@openuptime/repo";
 import { and, createDb, createRepo, eq, schema, sql } from "./index";
 
 const url = process.env.DATABASE_URL;
@@ -1590,5 +1591,95 @@ describe.skipIf(!url)("default email channel", () => {
     expect(await repo.addDefaultEmailChannels({ orgId: org })).toBe(0);
     expect(await repo.addDefaultEmailChannels({ ownerId: guest.id })).toBe(0);
     expect((await channels(org)).map((c) => c.type)).toEqual(["webhook"]);
+  });
+});
+
+describe.skipIf(!url)("monitor caps and idempotency claims", () => {
+  const orgId = `cap-org-${crypto.randomUUID()}`;
+  let projectId = "";
+
+  beforeAll(async () => {
+    const [org] = await db.insert(schema.organization).values({ id: orgId, name: "Cap", slug: orgId, createdAt: new Date() }).returning({ id: schema.organization.id });
+    expect(org.id).toBe(orgId);
+    const [project] = await db.insert(schema.project).values({ organizationId: orgId, name: "P" }).returning({ id: schema.project.id });
+    projectId = project.id;
+  });
+  afterAll(async () => {
+    await db.delete(schema.organization).where(eq(schema.organization.id, orgId));
+  });
+
+  const input = (name: string): NewMonitor => ({
+    name, type: "tcp", target: "127.0.0.1:1", method: "GET", mcpConfig: null, requestBody: null, domainExpiryWarnDays: 30,
+    expectedStatus: 200, acceptedStatuses: null, intervalSec: 60, timeoutMs: 10000, failureThreshold: 3, recoveryThreshold: 1,
+    regions: ["auto"], dnsRecordType: "A", dnsExpectedValue: null, dnsMatchMode: "exact", graceSec: 0, channelIds: [], tags: [],
+    slowThresholdMs: 1500, slowAlertAfter: 0, dependsOnMonitorId: null, minRegionsFailing: 0,
+    keyword: null, keywordMode: "contains", expectedLocation: null, jsonAssertions: [], apiFlow: null, headers: {}, wsMessage: null,
+  });
+
+  it("admits only up to the cap when creates race", async () => {
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => repo.createMonitorWithinCap(orgId, projectId, input(`race${i}`), 2)));
+    const created = results.filter((r) => !("limit" in r));
+    const refused = results.filter((r) => "limit" in r);
+    expect(created).toHaveLength(2);
+    expect(refused).toHaveLength(4);
+    for (const r of refused) expect(r).toMatchObject({ limit: { active: 2, max: 2 } });
+    expect(await repo.activeMonitorCount(orgId)).toBe(2);
+  });
+
+  it("refuses a resume that would pass the cap, and allows it once a slot frees", async () => {
+    const monitors = await repo.listMonitors(orgId, projectId);
+    const [paused] = monitors;
+    expect(paused).toBeDefined();
+    await repo.updateMonitor(orgId, paused.id, null, { paused: true, status: "paused" });
+    expect(await repo.activeMonitorCount(orgId)).toBe(1);
+
+    const refused = await repo.updateMonitorWithinCap(orgId, paused.id, null, { paused: false, status: "pending" }, 1);
+    expect(refused).toMatchObject({ limit: { active: 1, max: 1 } });
+    expect((await repo.getMonitor(orgId, paused.id, null))?.status).toBe("paused");
+
+    await repo.deleteMonitor(orgId, monitors[1].id, null);
+    const resumed = await repo.updateMonitorWithinCap(orgId, paused.id, null, { paused: false, status: "pending" }, 1);
+    expect(resumed).toMatchObject({ id: paused.id, paused: false });
+    expect(await repo.activeMonitorCount(orgId)).toBe(1);
+  });
+
+  it("claims, completes, replays, and releases idempotency keys", async () => {
+    const claim = { scope: "session:user-1", organizationId: orgId, method: "POST", path: "/api/monitors", key: `k-${crypto.randomUUID()}`, requestHash: "hash-a" };
+    const first = await repo.claimIdempotencyKey(claim);
+    expect(first).toMatchObject({ claimed: true });
+    if (!first.claimed) throw new Error("unreachable");
+    const claimId = first.claimId;
+    expect(claimId).toBeTruthy();
+
+    const concurrent = await repo.claimIdempotencyKey(claim);
+    expect(concurrent).toMatchObject({ claimed: false, record: { state: "in_progress", requestHash: "hash-a" } });
+
+    await repo.completeIdempotencyKey(claim, claimId, { status: 201, body: '{"id":"m1"}', contentType: "application/json" });
+    expect(await repo.claimIdempotencyKey(claim)).toMatchObject({
+      claimed: false,
+      record: { state: "completed", requestHash: "hash-a", responseStatus: 201, responseBody: '{"id":"m1"}' },
+    });
+
+    // releasing a completed claim changes nothing; a released in-progress claim can be claimed again
+    await repo.releaseIdempotencyKey(claim, claimId);
+    expect(await repo.claimIdempotencyKey(claim)).toMatchObject({ claimed: false, record: { state: "completed" } });
+
+    const other = { ...claim, key: `${claim.key}-released` };
+    const released = await repo.claimIdempotencyKey(other);
+    expect(released).toMatchObject({ claimed: true });
+    if (!released.claimed) throw new Error("unreachable");
+    await repo.releaseIdempotencyKey(other, released.claimId);
+    expect(await repo.claimIdempotencyKey(other)).toMatchObject({ claimed: true });
+
+    // completing with a claim id that is not the owner's touches nothing
+    const stray = { ...claim, key: `${claim.key}-stray` };
+    const strayClaim = await repo.claimIdempotencyKey(stray);
+    if (!strayClaim.claimed) throw new Error("unreachable");
+    await repo.completeIdempotencyKey(stray, crypto.randomUUID(), { status: 500, body: "nope", contentType: null });
+    expect(await repo.claimIdempotencyKey(stray)).toMatchObject({ claimed: false, record: { state: "in_progress", requestHash: "hash-a" } });
+
+    // the same key and scope with a different request is distinguishable by its hash
+    const clash = await repo.claimIdempotencyKey({ ...claim, requestHash: "hash-b" });
+    expect(clash).toMatchObject({ claimed: false, record: { requestHash: "hash-a" } });
   });
 });

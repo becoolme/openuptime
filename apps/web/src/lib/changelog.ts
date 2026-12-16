@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "idempotent-creates", date: "2026-12-15", edition: "community",
+    title: { en: "Retry-safe creates with Idempotency-Key", zh: "带 Idempotency-Key 的安全重试" },
+    summary: { en: "Create requests can carry an Idempotency-Key, so a retry after a dropped connection returns the first result instead of making a duplicate.", zh: "创建请求可以携带 Idempotency-Key，断线后重试会返回第一次的结果，不会再创建一份重复记录。" },
+    points: [
+      { en: "POST /monitors, /projects, /incidents, /channels, /status-pages, /workspaces and /maintenance accept an Idempotency-Key header; send the same key and body when retrying.", zh: "POST /monitors、/projects、/incidents、/channels、/status-pages、/workspaces 和 /maintenance 接受 Idempotency-Key 请求头，重试时发送相同的键和请求体即可。" },
+      { en: "A retry answers with the original response (marked Idempotency-Replayed: true); the same key with a different body is refused, and a duplicate that arrives mid-request is asked to retry.", zh: "重试会返回原响应（带 Idempotency-Replayed: true）；同一键配不同请求体会遭到拒绝，请求进行中的重复请求会被提示重试。" },
+      { en: "The monitor limit a plan sets is now checked together with the write, so two requests racing at the limit cannot both get through.", zh: "计划中的监控数量上限现在与写入一并检查，两条同时到达上限的请求不会都通过。" },
+    ],
+    cloud: { en: "On the hosted service the same keys are honoured, scoped to the calling credential and workspace.", zh: "在托管服务上同样支持这些键，并按调用凭据和工作区隔离。" },
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "heartbeat-token-and-manual-check-limits", date: "2026-12-15", edition: "community",
     title: { en: "Safer heartbeat tokens and manual checks", zh: "更安全的心跳令牌与手动检测" },
     summary: { en: "Heartbeat ping tokens are shown only to workspace owners and admins, manual checks are rate limited, and monitors can no longer alert through another project's channels.", zh: "心跳令牌只显示给工作区所有者和管理员，手动检测增加了频率限制，监控也不能再通过其他项目的通知渠道报警。" },

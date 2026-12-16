@@ -182,6 +182,11 @@ export type ImportMonitor = { source: string; sourceId: string; input: NewMonito
 export type ImportResult = { source: string; sourceId: string; status: "ready" | "created" | "duplicate"; monitorId: string | null; /** For a duplicate: what already holds this identity. */ existing?: { name: string; target: string } };
 export type ImportBatch = { rows: ImportResult[]; limit: { active: number; max: number; requested: number } | null };
 export type NewMonitor = MonitorInput & { heartbeatToken?: string | null; nextCheckAt?: Date };
+/** A plan's active-monitor cap refused a create or resume: `active` monitors counted against a `max` cap (null = no cap, never refused). */
+export type MonitorCapLimit = { active: number; max: number };
+/** One claimed `Idempotency-Key` for a create request: `scope` names the verified credential (never a secret), the rest pin the request. */
+export type IdempotencyInput = { scope: string; organizationId: string; method: string; path: string; key: string; requestHash: string };
+export type IdempotencyRecord = { state: "in_progress" | "completed"; requestHash: string; responseStatus: number | null; responseBody: string | null; responseContentType: string | null; createdAt: Date };
 /** Only named fields change; the type is immutable. */
 export type MonitorPatch = Partial<Omit<MonitorInput, "type">> & { paused?: boolean; status?: MonitorStatus; nextCheckAt?: Date };
 /** Bookkeeping written by the checker and the heartbeat endpoint. */
@@ -683,8 +688,20 @@ export interface Repo {
   getMonitor(orgId: string, id: string, scope: Scope): Promise<Monitor | null>;
   monitorDetail(orgId: string, monitorId: string, scope: Scope): Promise<MonitorDetail | null>;
   createMonitor(orgId: string, projectId: string, input: NewMonitor): Promise<Monitor>;
+  /**
+   * Create one monitor only while it fits the active-monitor cap (`maxActive` null = no cap), counted and inserted in
+   * one transaction behind a per-workspace advisory lock shared with import and resume, so concurrent creates cannot
+   * both slip past the cap. A refusal writes nothing and answers the count it saw.
+   */
+  createMonitorWithinCap(orgId: string, projectId: string, input: NewMonitor, maxActive: number | null): Promise<Monitor | { limit: MonitorCapLimit }>;
   importMonitors(orgId: string, projectId: string, inputs: ImportMonitor[], options: { preview: boolean; maxActive: number | null }): Promise<ImportBatch>;
   updateMonitor(orgId: string, id: string, scope: Scope, patch: MonitorPatch): Promise<Monitor | null>;
+  /**
+   * `updateMonitor` with the active-monitor cap re-checked in the same transaction (same per-workspace lock as
+   * create/import) when the patch would count a monitor that does not count yet, such as a resume. A refusal writes
+   * nothing; null means no such monitor in scope, as with `updateMonitor`.
+   */
+  updateMonitorWithinCap(orgId: string, id: string, scope: Scope, patch: MonitorPatch, maxActive: number | null): Promise<Monitor | { limit: MonitorCapLimit } | null>;
   deleteMonitor(orgId: string, id: string, scope: Scope): Promise<void>;
   /** Which of `ids` belong to the workspace (and the key's projects). */
   ownedMonitorIds(orgId: string, ids: string[], scope: Scope): Promise<string[]>;
@@ -962,6 +979,18 @@ export interface Repo {
   deleteServer(orgId: string, projectId: string, id: string): Promise<Server | null>;
   /** Chart points since `from`, averaged per `stepSec` bucket, oldest first. */
   serverMetrics(serverId: string, from: Date, stepSec: number): Promise<ServerMetricPoint[]>;
+
+  // ── idempotency ──────────────────────────────────────────────────────────────────
+  /**
+   * Claim an `Idempotency-Key` for one create request. The first caller wins and runs the request; a later caller
+   * sees the winner's record (a completed response to replay, or `in_progress`). A completed claim older than a day
+   * and an `in_progress` claim abandoned for over five minutes can be claimed again.
+   */
+  claimIdempotencyKey(input: IdempotencyInput): Promise<{ claimed: true; claimId: string } | { claimed: false; record: IdempotencyRecord }>;
+  /** Store the finished response on the claim this caller owns (by `claimId`); anything else is left alone. */
+  completeIdempotencyKey(input: IdempotencyInput, claimId: string, result: { status: number; body: string; contentType: string | null }): Promise<void>;
+  /** Drop the caller's own `in_progress` claim (the request failed or its response could not be stored), so a retry runs again. */
+  releaseIdempotencyKey(input: IdempotencyInput, claimId: string): Promise<void>;
 }
 
 /** An open database: the repo plus the pieces that are tied to a specific backend. */

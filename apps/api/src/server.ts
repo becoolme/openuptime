@@ -11,7 +11,7 @@ import { configureEmail, setMailTransport } from "./email";
 import { configureApns } from "./apns";
 import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
-import { community, type Edition } from "./edition";
+import { community, runPeriodic, type Edition } from "./edition";
 import type { Bindings } from "./env";
 import { processCheckMessage, runDueChecks } from "./scheduler";
 import { createInProcessQueue } from "./node-queue";
@@ -113,6 +113,9 @@ for (let attempt = 1; ; attempt++) {
   try {
     const applied = await database.migrate();
     if (applied.length) console.log(`migrations applied: ${applied.join(", ")}`);
+    // a hosted build on Node needs its own tables too; the community edition has none
+    const editionApplied = (await edition.migrate?.(database)) ?? [];
+    if (editionApplied.length) console.log(`edition migrations applied: ${editionApplied.join(", ")}`);
     break;
   } catch (e) {
     if (attempt >= 30) throw e;
@@ -133,6 +136,7 @@ const tick = setInterval(async () => {
   tickStartedAt = Date.now();
   try {
     await runDueChecks(database.repo, queue, entitlements);
+    await runPeriodic(edition, { database, env: env as never });
   } catch (e) {
     console.error("scheduler", e);
   } finally {

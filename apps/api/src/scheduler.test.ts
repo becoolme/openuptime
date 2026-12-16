@@ -79,6 +79,29 @@ describe("housekeeping", () => {
     error.mockRestore();
   });
 
+  it("runs the edition's hourly work before the purge, and keeps going when it fails", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false }));
+      const order: string[] = [];
+      Object.assign(repo, { purgeExpired: async () => { order.push("purge"); } });
+      const entitlements: Entitlements = { ...unmetered, hourly: async () => { order.push("hourly"); throw new Error("retention fit failed"); } };
+      vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+      await runDueChecks(repo, undefined, entitlements);
+      expect(order).toEqual(["hourly", "purge"]);
+      expect(error).toHaveBeenCalledWith("edition hourly work failed", expect.any(Error));
+
+      order.length = 0;
+      vi.setSystemTime(new Date("2026-01-01T00:01:00Z"));
+      await runDueChecks(repo, undefined, entitlements);
+      expect(order).toEqual([]);
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the five-minute work when the hourly purge fails", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const error = vi.spyOn(console, "error").mockImplementation(() => {});

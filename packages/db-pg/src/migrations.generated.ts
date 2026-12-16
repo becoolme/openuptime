@@ -309,5 +309,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0061_huge_valkyrie",
     "when": 1797455928610,
     "sql": "DROP INDEX \"monitor_heartbeat_token_idx\";--> statement-breakpoint\nCREATE UNIQUE INDEX \"monitor_heartbeat_token_idx\" ON \"monitor\" USING btree (\"heartbeat_token\");"
+  },
+  {
+    "tag": "0062_slimy_onslaught",
+    "when": 1797456119331,
+    "sql": "CREATE TABLE \"idempotency_key\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"scope\" text NOT NULL,\n\t\"organization_id\" text NOT NULL,\n\t\"method\" text NOT NULL,\n\t\"path\" text NOT NULL,\n\t\"key\" text NOT NULL,\n\t\"request_hash\" text NOT NULL,\n\t\"state\" text DEFAULT 'in_progress' NOT NULL,\n\t\"response_status\" integer,\n\t\"response_body\" text,\n\t\"response_content_type\" text,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\t\"completed_at\" timestamp with time zone\n);\n--> statement-breakpoint\nALTER TABLE \"idempotency_key\" ADD CONSTRAINT \"idempotency_key_organization_id_organization_id_fk\" FOREIGN KEY (\"organization_id\") REFERENCES \"public\".\"organization\"(\"id\") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint\nCREATE UNIQUE INDEX \"idempotency_key_unique\" ON \"idempotency_key\" USING btree (\"scope\",\"organization_id\",\"method\",\"path\",\"key\");--> statement-breakpoint\nCREATE INDEX \"idempotency_key_created_idx\" ON \"idempotency_key\" USING btree (\"created_at\");"
   }
 ];

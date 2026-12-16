@@ -175,6 +175,86 @@ export function createRepo(db: DbExecutor): Repo {
       });
   }
 
+  /**
+   * The lock every path that can raise a workspace's active-monitor count takes (create, import, resume), so the
+   * count it checks and the writes that follow stay atomic against each other.
+   */
+  const monitorCapLock = async (tx: Tx, orgId: string) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"monitor-cap:" + orgId}))`);
+  };
+
+  /** Active monitors as the plan cap counts them: not paused, and not a server's own monitor. Callers hold `monitorCapLock`. */
+  async function countedMonitors(tx: Tx, orgId: string) {
+    const [{ n }] = await tx
+      .select({ n: count() })
+      .from(schema.monitor)
+      .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.status} <> 'paused'`, sql`${schema.monitor.id} not in (select monitor_id from server where organization_id = ${orgId} and monitor_id is not null)`));
+    return n;
+  }
+
+  /**
+   * The body of `updateMonitor`, on a caller's transaction so the cap check can share it. With `maxActive` set, a
+   * patch that would start counting a monitor that does not count yet is refused under the row lock, before any write.
+   */
+  async function applyMonitorPatch(tx: Tx, orgId: string, id: string, scope: Scope, patch: Parameters<Repo["updateMonitor"]>[3], maxActive?: number | null) {
+    const [current] = await tx.select().from(schema.monitor)
+      .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId))).for("update");
+    if (!current) return null;
+    if (maxActive !== undefined && maxActive !== null) {
+      const [server] = await tx.select({ id: schema.server.id }).from(schema.server).where(and(eq(schema.server.monitorId, id), eq(schema.server.organizationId, orgId)));
+      const before = current.status !== "paused" && !server;
+      const afterStatus = patch.status ?? (patch.paused === true ? "paused" : patch.paused === false && current.status === "paused" ? "pending" : current.status);
+      if (!before && afterStatus !== "paused" && !server) {
+        const active = await countedMonitors(tx, orgId);
+        if (active + 1 > maxActive) return { limit: { active, max: maxActive } };
+      }
+    }
+    // Only actual changes to measurement or freshness invalidate observation coverage.
+    const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
+    const effective = { ...patch };
+    if (patch.mcpConfig && patch.mcpConfig.oauth === undefined) {
+      // Retain the locked current token: the form may predate an OAuth refresh rotation.
+      effective.mcpConfig = { ...patch.mcpConfig, oauth: current.mcpConfig?.oauth ?? null };
+    } else if (patch.mcpConfig?.oauth?.mode === "refresh_token" && !patch.mcpConfig.oauth.refreshToken) {
+      // Clients never echo the rotating token back (a copy is stale after the next check): an omitted one means
+      // "keep the stored token", read here under the row lock so a concurrent rotation is never overwritten.
+      const stored = current.mcpConfig?.oauth;
+      const { refreshToken: _omitted, ...oauth } = patch.mcpConfig.oauth;
+      effective.mcpConfig = { ...patch.mcpConfig, oauth: stored?.mode === "refresh_token" && stored.refreshToken ? { ...oauth, refreshToken: stored.refreshToken } : oauth };
+    }
+    if (patch.paused !== undefined && !changedPause) {
+      // The route derives these controls from paused; repeating the current value is not a resume.
+      delete effective.status;
+      delete effective.nextCheckAt;
+    }
+    const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "apiFlow", "headers", "wsMessage", "mcpConfig"];
+    const comparable = (key: string, value: unknown) => JSON.stringify(
+      key === "regions" && Array.isArray(value) ? [...value].sort()
+        : key === "mcpConfig" ? comparableMcpConfig(value as import("@openuptime/repo").McpConfig | null | undefined) : value,
+      (_name, part) => part && typeof part === "object" && !Array.isArray(part)
+        ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part,
+    );
+    const changed = Object.entries(effective).some(([key, value]) => measured.includes(key)
+      && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+    const resetExpiry = (effective.target !== undefined && effective.target !== current.target) || (effective.domainExpiryWarnDays !== undefined && effective.domainExpiryWarnDays !== current.domainExpiryWarnDays);
+    // The baseline is approval of this server's contract, not of a probe's arguments or assertions.
+    // Editing a check (including switching schema checks off/on) must not silently approve a changed schema.
+    const resetMcpBaseline = current.type === "mcp" && Object.entries(effective).some(([key, value]) => ["target", "headers"].includes(key)
+      && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+    const resetMcpObservation = resetMcpBaseline || (current.type === "mcp" && effective.mcpConfig !== undefined
+      && comparable("mcpConfig", effective.mcpConfig) !== comparable("mcpConfig", current.mcpConfig));
+    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+      .where(eq(schema.monitor.id, id)).returning();
+    if (changed) {
+      const at = await coverageTime(tx, id);
+      await tx.insert(schema.monitorObservation).values({
+        monitorId: id, observedAt: at,
+        state: row.paused ? "paused" : "unknown", revision: row.coverageRevision,
+      });
+    }
+    return row;
+  }
+
   const repo: Repo = {
     ...serverRepo(db),
     // ── workspaces, users, projects ────────────────────────────────────────────
@@ -539,11 +619,25 @@ export function createRepo(db: DbExecutor): Repo {
       const [row] = await db.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
       return row;
     },
+    async createMonitorWithinCap(orgId, projectId, input, maxActive) {
+      if (maxActive === null) {
+        const [row] = await db.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
+        return row;
+      }
+      return db.transaction(async (tx) => {
+        await monitorCapLock(tx, orgId);
+        const active = await countedMonitors(tx, orgId);
+        if (active + 1 > maxActive) return { limit: { active, max: maxActive } };
+        const [row] = await tx.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
+        return row;
+      });
+    },
     async importMonitors(orgId, projectId, inputs, options) {
       return db.transaction(async (tx) => {
-        // A read-only preview never writes or reserves ids. Executions serialize within a workspace;
-        // the unique index remains a second safeguard against duplicate source identities.
-        if (!options.preview) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"monitor-import:" + orgId}))`);
+        // A read-only preview never writes or reserves ids. Executions take the same per-workspace cap lock as
+        // single creates and resumes, so no path can raise the count past the cap under another; the unique index
+        // remains a second safeguard against duplicate source identities.
+        if (!options.preview) await monitorCapLock(tx, orgId);
         const existing = await tx.select({ id: schema.monitor.id, source: schema.monitor.importSource, sourceId: schema.monitor.importSourceId, name: schema.monitor.name, target: schema.monitor.target })
           .from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId)));
         const seen = new Map(existing.map((r) => [r.id as string, { name: r.name, target: r.target }]));
@@ -558,7 +652,7 @@ export function createRepo(db: DbExecutor): Repo {
         });
         const requested = results.filter((r) => r.status === "ready").length;
         if (options.maxActive !== null) {
-          const [{ n }] = await tx.select({ n: count() }).from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.status} <> 'paused'`));
+          const n = await countedMonitors(tx, orgId);
           if (requested && n + requested > options.maxActive) return { rows: results, limit: { active: n, max: options.maxActive, requested } };
         }
         if (!options.preview && requested) {
@@ -584,54 +678,14 @@ export function createRepo(db: DbExecutor): Repo {
       });
     },
     async updateMonitor(orgId, id, scope, patch) {
+      const row = await db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
+      return row && "limit" in row ? null : row; // no cap was passed, so a limit cannot occur
+    },
+    async updateMonitorWithinCap(orgId, id, scope, patch, maxActive) {
+      if (maxActive === null) return db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
       return db.transaction(async (tx) => {
-        const [current] = await tx.select().from(schema.monitor)
-          .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId))).for("update");
-        if (!current) return null;
-        // Only actual changes to measurement or freshness invalidate observation coverage.
-        const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
-        const effective = { ...patch };
-        if (patch.mcpConfig && patch.mcpConfig.oauth === undefined) {
-          // Retain the locked current token: the form may predate an OAuth refresh rotation.
-          effective.mcpConfig = { ...patch.mcpConfig, oauth: current.mcpConfig?.oauth ?? null };
-        } else if (patch.mcpConfig?.oauth?.mode === "refresh_token" && !patch.mcpConfig.oauth.refreshToken) {
-          // Clients never echo the rotating token back (a copy is stale after the next check): an omitted one means
-          // "keep the stored token", read here under the row lock so a concurrent rotation is never overwritten.
-          const stored = current.mcpConfig?.oauth;
-          const { refreshToken: _omitted, ...oauth } = patch.mcpConfig.oauth;
-          effective.mcpConfig = { ...patch.mcpConfig, oauth: stored?.mode === "refresh_token" && stored.refreshToken ? { ...oauth, refreshToken: stored.refreshToken } : oauth };
-        }
-        if (patch.paused !== undefined && !changedPause) {
-          // The route derives these controls from paused; repeating the current value is not a resume.
-          delete effective.status;
-          delete effective.nextCheckAt;
-        }
-        const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "apiFlow", "headers", "wsMessage", "mcpConfig"];
-        const comparable = (key: string, value: unknown) => JSON.stringify(
-          key === "regions" && Array.isArray(value) ? [...value].sort()
-            : key === "mcpConfig" ? comparableMcpConfig(value as import("@openuptime/repo").McpConfig | null | undefined) : value,
-          (_name, part) => part && typeof part === "object" && !Array.isArray(part)
-            ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part,
-        );
-        const changed = Object.entries(effective).some(([key, value]) => measured.includes(key)
-          && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-        const resetExpiry = (effective.target !== undefined && effective.target !== current.target) || (effective.domainExpiryWarnDays !== undefined && effective.domainExpiryWarnDays !== current.domainExpiryWarnDays);
-        // The baseline is approval of this server's contract, not of a probe's arguments or assertions.
-        // Editing a check (including switching schema checks off/on) must not silently approve a changed schema.
-        const resetMcpBaseline = current.type === "mcp" && Object.entries(effective).some(([key, value]) => ["target", "headers"].includes(key)
-          && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-        const resetMcpObservation = resetMcpBaseline || (current.type === "mcp" && effective.mcpConfig !== undefined
-          && comparable("mcpConfig", effective.mcpConfig) !== comparable("mcpConfig", current.mcpConfig));
-        const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
-          .where(eq(schema.monitor.id, id)).returning();
-        if (changed) {
-          const at = await coverageTime(tx, id);
-          await tx.insert(schema.monitorObservation).values({
-            monitorId: id, observedAt: at,
-            state: row.paused ? "paused" : "unknown", revision: row.coverageRevision,
-          });
-        }
-        return row;
+        await monitorCapLock(tx, orgId);
+        return applyMonitorPatch(tx, orgId, id, scope, patch, maxActive);
       });
     },
     async deleteMonitor(orgId, id, scope) {
@@ -1071,6 +1125,8 @@ export function createRepo(db: DbExecutor): Repo {
       await db.delete(schema.checkRollup).where(lte(schema.checkRollup.bucket, new Date(Date.now() - ROLLUP_RETENTION_DAYS * 864e5)));
       // counters only matter within their window (the longest is an hour)
       await db.execute(sql`delete from rate_limit where window_start < now() - interval '1 day'`);
+      // idempotency claims are replayable for a day (see claimIdempotencyKey); older ones have served their purpose
+      await db.delete(schema.idempotencyKey).where(lt(schema.idempotencyKey.createdAt, new Date(Date.now() - 864e5)));
       await db.execute(sql`delete from alert_delivery d
         where d.created_at < now() - make_interval(days => coalesce((select s.alert_log_retention_days from workspace_setting s where s.organization_id = d.organization_id), ${DEFAULT_ALERT_LOG_DAYS}))
           and not exists (select 1 from mcp_alert_outbox q where q.delivery_id = d.id and q.status in ('pending', 'leased'))`);
@@ -2184,6 +2240,41 @@ export function createRepo(db: DbExecutor): Repo {
       if (!r) return null;
       const [page] = await db.select({ slug: schema.statusPage.slug }).from(schema.statusPage).where(eq(schema.statusPage.id, r.pageId));
       return page?.slug ?? null;
+    },
+
+    // ── idempotency ──────────────────────────────────────────────────────────────
+    async claimIdempotencyKey(input) {
+      const keys = [eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key)];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const inserted = await db.insert(schema.idempotencyKey).values(input)
+          .onConflictDoNothing({ target: [schema.idempotencyKey.scope, schema.idempotencyKey.organizationId, schema.idempotencyKey.method, schema.idempotencyKey.path, schema.idempotencyKey.key] })
+          .returning({ id: schema.idempotencyKey.id });
+        if (inserted.length) return { claimed: true as const, claimId: inserted[0].id };
+        const [existing] = await db.select().from(schema.idempotencyKey).where(and(...keys));
+        if (!existing) continue; // the winner released it between the two calls: claim again
+        const ageMs = Date.now() - existing.createdAt.getTime();
+        const reusable = existing.state === "in_progress" ? ageMs > 5 * 60_000 : ageMs > 24 * 3_600_000;
+        if (reusable) {
+          // A completed claim is replayable for a day; an in-progress one whose worker died must not block retries for good.
+          await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, existing.id), eq(schema.idempotencyKey.createdAt, existing.createdAt)));
+          continue;
+        }
+        return {
+          claimed: false as const,
+          record: { state: existing.state, requestHash: existing.requestHash, responseStatus: existing.responseStatus, responseBody: existing.responseBody, responseContentType: existing.responseContentType, createdAt: existing.createdAt },
+        };
+      }
+      // Lost three races in a row: answer as in-progress on this very request; the caller can simply retry.
+      return { claimed: false as const, record: { state: "in_progress" as const, requestHash: input.requestHash, responseStatus: null, responseBody: null, responseContentType: null, createdAt: new Date() } };
+    },
+    async completeIdempotencyKey(input, claimId, result) {
+      // scoped to this caller's claim row: a claim an abandoned predecessor left behind must not complete its replacement
+      await db.update(schema.idempotencyKey)
+        .set({ state: "completed", responseStatus: result.status, responseBody: result.body, responseContentType: result.contentType, completedAt: new Date() })
+        .where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
+    },
+    async releaseIdempotencyKey(input, claimId) {
+      await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
     },
   };
   return repo;

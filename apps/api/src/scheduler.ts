@@ -132,7 +132,11 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
   // cheap housekeeping once an hour, on a database lease rather than on one particular minute of the hour
   const purge = await repo.claimPeriodicWork(PURGE_WORK, { windowSec: PURGE_WINDOW_SEC, leaseSec: PURGE_LEASE_SEC })
     .catch((e) => (console.error("housekeeping purge lease failed", e), false));
-  if (purge) await step("hourly housekeeping", () => runPurge(repo));
+  if (purge) {
+    // the edition first brings stored settings inside its plans, so what a plan no longer keeps goes in this purge
+    await step("edition hourly work", async () => void (await entitlements.hourly?.()));
+    await step("hourly housekeeping", () => runPurge(repo));
+  }
   // reminders and reports are claimed in the database before they are sent, so a coarse cadence is enough
   if (new Date().getMinutes() % 5 === 0) {
     // A worker killed mid-transaction can leave its connection open and its rows locked; claims skip locked monitors
