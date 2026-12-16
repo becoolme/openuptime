@@ -44,7 +44,9 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
       const workspaceHeader = c.req.header("x-workspace-id");
       const asked = workspaceHeader?.trim() || undefined;
       if (grant.all) {
-        if (!asked) throw new HTTPException(403, { message: "This authorization covers every workspace; send the x-workspace-id header" });
+        // listing and creating workspaces is how such an agent finds one to name, so those two need no header
+        const discovery = c.req.path === "/api/workspaces" && (c.req.method === "GET" || c.req.method === "POST");
+        if (!asked && !discovery) throw new HTTPException(403, { message: "This authorization covers every workspace; send the x-workspace-id header" });
         granted = "all";
         orgId = asked;
       } else {

@@ -176,7 +176,9 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
     const missingWorkspace = await req("/api/monitors", { headers: allRead });
     expect(missingWorkspace.status).toBe(403);
     expect(await missingWorkspace.json()).toEqual({ error: "This authorization covers every workspace; send the x-workspace-id header" });
-    expect((await req("/api/workspaces", { headers: allRead })).status).toBe(403);
+    // listing workspaces is how the agent discovers one to name, so it works without the header
+    const discovered: any = await (await req("/api/workspaces", { headers: allRead })).json();
+    expect(discovered.workspaces).toHaveLength(2);
     const everyWs: any = await (await req("/api/workspaces", { headers: { ...allRead, "x-workspace-id": first } })).json();
     expect(everyWs.workspaces).toHaveLength(2);
     expect((await req("/api/monitors", { headers: { ...allRead, "x-workspace-id": first } })).status).toBe(200);
