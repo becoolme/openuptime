@@ -8,6 +8,14 @@ import { configureNetGuard } from "./netguard";
 beforeAll(() => configureNetGuard({ ALLOW_PRIVATE_TARGETS: "true" }));
 afterAll(() => configureNetGuard({}));
 
+describe("unknown check types", () => {
+  it("fails closed instead of reporting the target up", async () => {
+    const r = await runCheck({ type: "bogus" as never, target: "https://93.184.216.34/", method: "GET", expectedStatus: 200, timeoutMs: 1000 });
+    expect(r).toMatchObject({ ok: false, error: "unsupported type" });
+    expect(typeof r.latencyMs).toBe("number");
+  });
+});
+
 describe("http keyword checks", () => {
   const server = createServer((req, res) => {
     if (req.url === "/echo") return res.end(JSON.stringify(req.headers["x-token"] ?? ""));

@@ -87,7 +87,7 @@ export async function runCheck(m: CheckInput, repo?: Repo): Promise<CheckOutcome
       case "redis": return await redisCheck(m, started);
       case "websocket": return await websocketCheck(m, started);
       case "ping": return await pingCheck(m, started);
-      default: return { ok: true };
+      default: return { ok: false, latencyMs: Date.now() - started, error: "unsupported type" };
     }
   } catch (e) {
     const latencyMs = Date.now() - started;
