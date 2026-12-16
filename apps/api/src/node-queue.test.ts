@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 import { claimsOf, createInProcessQueue } from "./node-queue";
 import type { CheckMessage } from "./scheduler";
 
-const tick = (ms = 10) => new Promise((resolve) => setTimeout(resolve, ms));
+const eventually = async (check: () => boolean) => {
+  for (let i = 0; i < 50 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 2));
+  expect(check()).toBe(true);
+};
 
 describe("in-process check queue shutdown", () => {
   it("releases delayed checks that never started, exactly once", async () => {
@@ -28,8 +31,7 @@ describe("in-process check queue shutdown", () => {
       { body: { ids: ["running"], at: [new Date().toISOString()] }, delaySeconds: 0 },
       { body: { ids: ["waiting"], at: [token.toISOString()] }, delaySeconds: 0 },
     ]);
-    await tick();
-    expect(processMessage).toHaveBeenCalledTimes(1);
+    await eventually(() => processMessage.mock.calls.length === 1);
     const closing = queue.close(100);
     finishFirst();
     await closing;
