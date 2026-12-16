@@ -39,7 +39,7 @@ export async function drainMcpAlerts(repo: Repo, entitlements: Entitlements = un
         const lastAttempt = task.attempts + 1 >= MAX_ATTEMPTS;
         // Provider errors may include credentials or payloads: persist only a fixed error category.
         await repo.finishMcpAlert(task.id, task.leaseToken, { status: skipped ? "skipped" : lastAttempt ? "failed" : "retry",
-          error: skipped ? error.message : "MCP alert delivery unavailable", retryInSec: Math.min(3600, 60 * 2 ** Math.min(task.attempts, 6)) });
+          error: skipped ? error.message : task.event.kind === "monitor.changed" ? "Field change alert delivery unavailable" : "MCP alert delivery unavailable", retryInSec: Math.min(3600, 60 * 2 ** Math.min(task.attempts, 6)) });
       }
     }));
     if (completed.some(result => result.status === "rejected")) throw new Error("MCP outbox could not persist delivery state");

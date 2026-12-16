@@ -24,7 +24,7 @@ describe.skipIf(!url)("MCP degraded drift and historical diagnostics", () => {
       await checkOne(db.repo, m);
       let current = (await db.repo.getMonitor(org, m.id, null))!;
       vi.mocked(deliverMcpAlertTask).mockImplementation(async (_repo, task) => {
-        expect(task.event.schemaDrift).toBe(true);
+        expect(task.event).toMatchObject({ schemaDrift: true });
         expect((await db.repo.getMonitor(org, m.id, null))?.status).toBe("degraded");
       });
       vi.mocked(mcpCheck).mockResolvedValue({ ok: true, degraded: true, latencyMs: 20,

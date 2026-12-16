@@ -23,7 +23,14 @@ async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
 describe("probe handler", () => {
   it("answers a health GET without credentials", async () => {
     const res = await handleProbe(new Request("http://probe/"), { secret, region: "fra1" });
-    expect(await res.json()).toMatchObject({ ok: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1"]) });
+    expect(await res.json()).toMatchObject({ ok: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+  });
+
+  it("validates field paths and preserves them in probe input", () => {
+    expect(parseCheck({ ...check, changePaths: ["$.data.version"] })).toMatchObject({ input: { changePaths: ["$.data.version"] } });
+    expect(parseCheck({ ...check, changePaths: ["$..bad"] })).toHaveProperty("error");
+    expect(parseCheck({ ...check, method: "HEAD", changePaths: ["$.version"] })).toHaveProperty("error");
+    expect(parseCheck({ ...check, type: "websocket", target: "wss://example.com", changePaths: ["$.version"] })).toHaveProperty("error");
   });
 
   it("separates liveness from readiness: a probe without a secret is live but not ready", async () => {

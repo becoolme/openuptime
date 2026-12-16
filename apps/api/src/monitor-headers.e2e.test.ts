@@ -35,7 +35,7 @@ describe.skipIf(!url)("monitor request permissions", () => {
       expect((await call(member.cookie, "GET", path)).body.headers).toEqual({ Authorization: MASK });
       for (const patch of [
         { target: "https://8.8.8.8/health" }, { method: "POST" },
-        { headers: { Authorization: MASK, Host: "example.com" } },
+        { headers: { Authorization: MASK, Host: "example.com" } }, { changePaths: ["$"] },
       ]) {
         expect(await call(member.cookie, "PATCH", path, patch)).toMatchObject({ status: 403, body: { code: "protected_request_headers" } });
       }

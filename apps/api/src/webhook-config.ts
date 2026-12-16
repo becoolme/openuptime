@@ -8,7 +8,7 @@ import { isWebhookSecret } from "./webhook-signing";
 
 export const WEBHOOK_METHODS = ["POST", "PUT", "PATCH"] as const;
 /** The alert kinds a webhook can receive; reminders only go to the mobile app and email. */
-export const WEBHOOK_EVENTS = ["incident.opened", "incident.resolved", "incident.escalated"] as const;
+export const WEBHOOK_EVENTS = ["incident.opened", "incident.resolved", "incident.escalated", "monitor.changed"] as const;
 export const MAX_WEBHOOK_HEADERS = 10;
 export const MAX_TEMPLATE_LENGTH = 8000;
 
@@ -104,7 +104,7 @@ export type WebhookAlert = {
   status: "down" | "degraded" | "up";
   /** the same text the chat channels get */
   message: string;
-  incident: { id: string; title: string };
+  incident: { id: string; title: string } | null;
   monitor: { name: string; target: string };
   project?: { name: string };
   /** the incident in the app, or "" when there is no address to give */
@@ -128,7 +128,7 @@ export function webhookRequest(config: Record<string, unknown>, alert: WebhookAl
   const contentType = typeof config.contentType === "string" && config.contentType ? config.contentType : "application/json";
   const body = renderTemplate(template, contentType, {
     id, event: alert.kind, status: alert.status, timestamp: now.toISOString(), message: alert.message,
-    "incident.id": alert.incident.id, "incident.title": alert.incident.title, "incident.url": alert.url,
+    "incident.id": alert.incident?.id ?? "", "incident.title": alert.incident?.title ?? "", "incident.url": alert.incident ? alert.url : "",
     "monitor.name": alert.monitor.name, "monitor.target": alert.monitor.target, "project.name": alert.project?.name ?? "",
     payload: JSON.stringify(payload),
   });

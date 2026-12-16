@@ -9,6 +9,10 @@ export const langFromHeader = (h: string | null | undefined): Lang => (h?.toLowe
 const zh: Record<string, string> = {
   // generic
   "Sent by OpenUptime, open-source uptime monitoring.": "此邮件由 OpenUptime 发送，开源的可用性监控。",
+  "{name}: fields changed": "{name}：字段发生变化",
+  "Fields changed": "字段变化",
+  "Missing": "缺失",
+  "View monitor": "查看监控",
   // alerts
   "{name}: tool schema changed": "{name}：工具结构发生变化",
   "{name}: tool schema alert cleared": "{name}：工具结构告警已解除",
