@@ -1,6 +1,7 @@
 import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import { oauthNavigationTarget } from "../lib/oauth-redirect";
 import { AuthShell } from "./AuthShell";
 
@@ -111,7 +112,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     // the session's own workspace follows the first one granted, as before
     const lead = value === "*" ? picked : value.split(";")[0].split("|")[0];
     const set = await authClient.organization.setActive({ organizationId: lead });
-    if (set.error) { setBusy(false); return setError(set.error.message ?? t("Something went wrong")); }
+    if (set.error) { setBusy(false); return setError(errorMessage(set.error)); }
     writeGrant(value);
     const r = await post("/oauth2/continue", { postLogin: true, oauth_query: query });
     const to = target(r.data);
@@ -182,7 +183,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
                 ))}
               </div>
             )}
-            {error && <p className="err">{error}</p>}
+            {error && <p className="err" role="alert">{error}</p>}
             <button className="btn primary full" disabled={busy || !ready || !value}>{t("Continue")}</button>
           </form>
         </>
@@ -214,7 +215,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
               <li key={s} className="consent-scope"><span className="show-tick">✓</span><span>{t(SCOPE_TEXT[s] ?? s)}</span></li>
             ))}
           </ul>
-          {error && <p className="err">{error}</p>}
+          {error && <p className="err" role="alert">{error}</p>}
           <div className="consent-actions">
             <button className="btn primary full" disabled={busy || !ready} onClick={() => decide(true)}>{t("Allow")}</button>
             <button className="btn full" disabled={busy || !ready} onClick={() => decide(false)}>{t("Deny")}</button>

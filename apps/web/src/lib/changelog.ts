@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "auth-loading-error-states", date: "2026-12-15", edition: "community",
+    title: { en: "Clearer sign-in and loading errors", zh: "更清楚的登录与加载错误" },
+    summary: { en: "Sign-in verification, detail pages and recurring maintenance now fail visibly instead of blocking or loading forever.", zh: "登录验证、详情页和周期维护现在会明确显示失败原因，不再一直卡住或无限加载。" },
+    points: [
+      { en: "Existing accounts with shorter passwords can sign in again; the eight-character minimum still applies to new passwords.", zh: "使用较短密码的现有账号可以正常登录；新密码仍至少需要 8 个字符。" },
+      { en: "The sign-in form waits for its options, shows a retry when verification cannot load, and only submits after verification succeeds where it is required.", zh: "登录表单会先等待登录选项加载；验证加载失败时可重试，需要人机验证时必须验证成功后才能提交。" },
+      { en: "Monitor, incident and status page details say when they are missing or cannot load, with a way back and a retry instead of an endless skeleton.", zh: "监控、事件和状态页详情会明确提示不存在或加载失败，并提供返回和重试，不再一直显示骨架屏。" },
+      { en: "Form errors are announced to assistive technology, and recurring maintenance checks the time zone before it is sent.", zh: "表单错误现在会被辅助技术朗读，周期维护窗口也会在提交前检查时区。" },
+      { en: "Known server, sign-in and workspace invitation errors use the Chinese interface language instead of falling back to English.", zh: "已知的服务器、登录和工作区邀请错误在中文界面中显示中文，不再直接显示英文。" },
+    ],
+  },
+  {
     id: "http-field-change-alerts", date: "2026-12-16", edition: "community",
     title: { en: "HTTP field change alerts", zh: "HTTP 字段变化提醒" },
     summary: { en: "Get notified when selected JSON response fields or the whole response content changes.", zh: "JSON 响应中指定字段的值或整个响应内容变化时，发送提醒。" },

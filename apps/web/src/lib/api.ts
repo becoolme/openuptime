@@ -1,4 +1,5 @@
 import { resolveRoute } from "./routes";
+import { errorMessage } from "./errors";
 import { go } from "./locale-path";
 
 /** contains/absent: plain text; matches/not_matches: an RE2 regular expression */
@@ -172,7 +173,7 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!res.ok) {
     const body = (await res.json().catch(() => null)) as { error?: string; code?: string; upgradeUrl?: string } | null;
-    throw new ApiError(body?.error ?? res.statusText, res.status, body);
+    throw new ApiError(errorMessage({ code: body?.code, message: body?.error ?? res.statusText }), res.status, body);
   }
   return res.status === 204 ? (undefined as T) : res.json();
 }

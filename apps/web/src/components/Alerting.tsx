@@ -164,11 +164,11 @@ export default function Alerting() {
     <>
       <PageHeader title={<>{t("Alerting")}{everything && <ScopeChip />}</>} description={t("Where we tell you when something breaks, and when it’s back.")}
         actions={<button className="btn primary" onClick={openAdd}>{t("+ Add channel")}</button>} />
-      {err && !adding && <p className="err">{err}</p>}
+      {err && !adding && <p className="err" role="alert">{err}</p>}
       {note && <p className="ok-note">{note}</p>}
       <div className="cols">
         <div className="col">
-          {bp.err && <p className="err">{bp.err}</p>}
+          {bp.err && <p className="err" role="alert">{bp.err}</p>}
           {items === null && <div className="card tbl"><SkeletonRows cols={4} rows={3} /></div>}
           {items?.length === 0 && !showBrowserRow ? (
             <EmptyState title={t("No channels yet")} description={t("Add one so you hear about problems first.")}
@@ -253,7 +253,7 @@ export default function Alerting() {
               <button type="button" className="btn sm" onClick={() => setRules({ ...rules, escalation: [...rules.escalation, { escalateAfterMin: (rules.escalation.at(-1)?.escalateAfterMin ?? 0) + 15, channelIds: [targets[0].id] }] })}>{t("+ Add level")}</button>
             )}
             </fieldset>
-            {rulesErr && <p className="err">{rulesErr}</p>}
+            {rulesErr && <p className="err" role="alert">{rulesErr}</p>}
             {rulesNote && <p className="ok-note">{rulesNote}</p>}
             <div className="formact"><button type="button" className="btn primary sm" disabled={savingRules} onClick={saveRules}>{savingRules ? t("Saving…") : t("Save changes")}</button></div>
           </div>
@@ -403,7 +403,7 @@ export default function Alerting() {
             <div><b style={{ fontWeight: 500 }}>{t("Turn on for new monitors")}</b><small>{t("Every monitor you create alerts this channel from the start.")}</small></div>
             <span className={`tg ${f.auto ? "on" : ""}`} />
           </button>
-          {err && <p className="err">{err}</p>}
+          {err && <p className="err" role="alert">{err}</p>}
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setAdding(false)}>{t("Cancel")}</button>
             <button className="btn primary" disabled={busy}>{busy ? (editId ? t("Saving…") : t("Adding…")) : editId ? t("Save changes") : t("Add channel")}</button>

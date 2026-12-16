@@ -45,7 +45,7 @@ export function ResetPassword() {
         <><p className="auth-note">{t("Your password was updated.")}</p><a className="btn primary full auth-go" href="/login">{t("Sign in")}</a></>
       ) : (
         <form className="auth-fields" onSubmit={submit}>
-          {state === "bad" && <p className="err">{t("This reset link is invalid or has expired.")}</p>}
+          {state === "bad" && <p className="err" role="alert">{t("This reset link is invalid or has expired.")}</p>}
           <label className="fld">{t("New password")}<input className="in" type="password" minLength={8} required value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" placeholder={t("At least 8 characters")} /></label>
           <button className="btn primary full auth-go" disabled={busy}>{busy ? t("Saving…") : t("Save password")}</button>
         </form>

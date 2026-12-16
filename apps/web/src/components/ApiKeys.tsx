@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { ago, api, type Project } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import QRCode from "qrcode";
 import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
@@ -83,14 +84,14 @@ export default function ApiKeys() {
         const me = await api.me();
         if (!all && !picked.length) return setErr(t("Pick at least one project."));
         const res = await authClient.apiKey.create({ name, metadata: { organizationId: me.organization.id, ...(all ? {} : { projectIds: picked }) } });
-        if (res.error) return setErr(res.error.message ?? "Could not create key");
+        if (res.error) return setErr(errorMessage(res.error, "Could not create key"));
         setFresh((res.data as { key: string }).key);
         setName("");
         setAll(true);
         setPicked([]);
         setOpen(false);
         await load();
-      } catch (e) { setErr((e as Error).message); }
+      } catch (e) { setErr(errorMessage(e)); }
     });
   }
   // the mobile app reads this link: scan it from Settings, or on the welcome screen
@@ -123,7 +124,7 @@ export default function ApiKeys() {
           )}
         </div>
       )}
-      {err && !open && <p className="err">{err}</p>}
+      {err && !open && <p className="err" role="alert">{err}</p>}
       <div className="card tbl">
         <div className="tr th ak-tr"><span>{t("Name")}</span><span>{t("Key")}</span><span>{t("Projects")}</span><span>{t("Created")}</span><span /></div>
         {keys === null && <SkeletonRows cols={5} rows={3} rowClassName="tr ak-tr" />}
@@ -137,7 +138,7 @@ export default function ApiKeys() {
             <button className="btn sm" disabled={revoking === k.id} onClick={async () => {
               if (!confirm(t("Revoke this key?"))) return;
               setRevoking(k.id);
-              try { await authClient.apiKey.delete({ keyId: k.id }); await load(); } catch (e) { setErr((e as Error).message); } finally { setRevoking(""); }
+              try { const res = await authClient.apiKey.delete({ keyId: k.id }); if (res.error) setErr(errorMessage(res.error, "Could not revoke key")); else await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRevoking(""); }
             }}>{revoking === k.id ? t("Revoking…") : t("Revoke")}</button>
           </div>
         ))}
@@ -163,7 +164,7 @@ export default function ApiKeys() {
               </div>
             )}
           </div>
-          {err && <p className="err">{err}</p>}
+          {err && <p className="err" role="alert">{err}</p>}
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setOpen(false)}>{t("Cancel")}</button>
             <button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create key")}</button>
