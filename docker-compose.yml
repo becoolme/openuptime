@@ -16,6 +16,7 @@ services:
       WEB_ORIGIN: ${PUBLIC_URL:-http://localhost:8080}
       # optional: outgoing email (invitations, password reset, alerts). Without it only masked recipients and subjects are written to the log.
       EMAIL_FROM: ${EMAIL_FROM:-}
+      EMAIL_LOG_BODY: ${EMAIL_LOG_BODY:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       SMTP_URL: ${SMTP_URL:-}
       SMTP_HOST: ${SMTP_HOST:-}

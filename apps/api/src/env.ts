@@ -21,6 +21,8 @@ export type Bindings = {
   EMAIL?: { send(msg: { from: string | { email: string; name: string }; to: string; subject: string; html?: string; text?: string; headers?: Record<string, string> }): Promise<{ messageId?: string }> };
   /** Sender address on a domain onboarded to Email Sending, e.g. "alerts@example.com". */
   EMAIL_FROM?: string;
+  /** "true" writes whole emails, links included, to the log while no mail transport is configured. For local development only. */
+  EMAIL_LOG_BODY?: string;
   /** Node/Docker only: SMTP connection URL, e.g. smtps://user:pass@smtp.example.com. With EMAIL_FROM it enables outgoing mail. */
   SMTP_URL?: string;
   /** Alternative to SMTP_URL: host, port (default 587, or 465 with SMTP_SECURE=true), SMTP_USER/SMTP_PASS. */

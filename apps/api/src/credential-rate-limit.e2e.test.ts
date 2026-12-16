@@ -1,7 +1,7 @@
 import { openDatabase } from "@openuptime/db-pg";
 import { describe, expect, it } from "vitest";
 import { createApp } from "./app";
-import { API_READ_LIMIT } from "./middleware";
+import { API_READ_LIMIT, API_SESSION_READ_LIMIT } from "./middleware";
 
 const url = process.env.TEST_DATABASE_URL;
 const origin = "http://localhost:8787";
@@ -24,11 +24,11 @@ describe.skipIf(!url)("credentialRateLimit end to end", () => {
       expect(signup.status).toBe(200);
       const cookie = signup.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
       const me = await (await call("/me", { headers: { cookie } })).json() as { userId: string; organization: { id: string } };
-      const seedCounter = (key: string) =>
-        db.query("insert into rate_limit (key, window_start, count) values ($1, now(), $2) on conflict (key) do update set window_start = now(), count = $2", [key, API_READ_LIMIT - 1]);
+      const seedCounter = (key: string, limit = API_READ_LIMIT) =>
+        db.query("insert into rate_limit (key, window_start, count) values ($1, now(), $2) on conflict (key) do update set window_start = now(), count = $2", [key, limit - 1]);
       const sessions = await db.query<{ id: string }>(`select id from "session" where user_id = $1`, [me.userId]);
       expect(sessions).toHaveLength(1);
-      await seedCounter(`api:read:session:${sessions[0].id}`);
+      await seedCounter(`api:read:session:${sessions[0].id}`, API_SESSION_READ_LIMIT);
       expect((await call("/monitors", { headers: { cookie } })).status).toBe(200);
       expect((await call("/monitors", { headers: { cookie } })).status).toBe(429);
 

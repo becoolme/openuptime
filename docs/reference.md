@@ -95,7 +95,8 @@ proxy in front, appending `X-Forwarded-For`); without it only the per-email limi
 
 Ordinary API request bodies are capped at 256 KB before JSON or form parsing; the monitor import endpoints keep their
 own 4 MB limit. Larger bodies are refused with HTTP 413. Authenticated API access is also limited per credential: one
-session, API key or authorized agent may make 300 read requests and 120 write requests in five minutes. These fixed-window
+session, API key or authorized agent may make 120 write requests in five minutes, and 300 read requests (1,200 for a browser
+session, whose dashboard polls several endpoints, often from more than one tab). These fixed-window
 counters cover list, report and rollup endpoints as well as mutations, so a runaway or leaked credential cannot repeat
 expensive reads without bound. Sessions are checked against the database on every request rather than served from a
 signed cookie cache, so password resets and other session revocation take effect immediately.
@@ -205,7 +206,7 @@ Light/dark is toggled from the same place. To add strings, wrap them with `t()` 
 Behaviour that changed and can surprise an existing install. Run `pnpm db:migrate` (Docker applies migrations on start) before deploying.
 
 - **Private targets are refused.** Monitors and alert webhooks that resolve to private, loopback or link-local addresses fail unless `ALLOW_PRIVATE_TARGETS=true`. Docker users who monitor services on their own network need that setting.
-- **API abuse limits apply.** Ordinary request bodies over 256 KB are refused with HTTP 413 (monitor imports keep a 4 MB limit), and each authenticated session, API key or agent is limited to 300 reads and 120 writes in five minutes.
+- **API abuse limits apply.** Ordinary request bodies over 256 KB are refused with HTTP 413 (monitor imports keep a 4 MB limit), and each authenticated session, API key or agent is limited to 300 reads (1,200 for a browser session) and 120 writes in five minutes.
 - **Session revocation is immediate.** Sessions are checked in the database on every request rather than through a short-lived signed cookie cache.
 - **Unsent email bodies stay out of logs.** Without an email binding or SMTP transport, logs contain only a masked recipient and the subject, not reset links or message bodies.
 - **Credentials are masked for members.** Channel configs and monitor headers show `••••••••` to non-admins; owners and admins see the real values.

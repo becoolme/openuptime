@@ -30,6 +30,8 @@ export const apiBodyLimit = createMiddleware<AppEnv>(async (c, next) => {
 
 export const API_RATE_WINDOW_SEC = 300;
 export const API_READ_LIMIT = 300;
+/** A signed-in dashboard polls several endpoints per page and often runs in more than one tab. */
+export const API_SESSION_READ_LIMIT = 1200;
 export const API_WRITE_LIMIT = 120;
 
 /** Stable, non-secret identity of the credential a request was verified with. */
@@ -47,7 +49,7 @@ function credentialKey(c: Context<AppEnv>) {
  */
 export const credentialRateLimit = createMiddleware<AppEnv>(async (c, next) => {
   const write = !["GET", "HEAD"].includes(c.req.method);
-  const limit = write ? API_WRITE_LIMIT : API_READ_LIMIT;
+  const limit = write ? API_WRITE_LIMIT : c.get("requestPrincipal")?.kind === "session" ? API_SESSION_READ_LIMIT : API_READ_LIMIT;
   const key = `api:${write ? "write" : "read"}:${credentialKey(c)}`;
   if (!(await c.get("repo").withinLimit(key, limit, API_RATE_WINDOW_SEC))) {
     return c.json({ error: "Too many requests, try again later" }, 429);
