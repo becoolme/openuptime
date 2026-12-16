@@ -79,8 +79,9 @@ it, build the web app and open `/changelog`.
 - **A rule that has bitten us gets a test.** When a mistake slips through (an undocumented variable, a stale embedded
   migration, hosted code on `main`), add a check for it rather than a reminder here. Repo-wide checks live in
   `apps/api/src/guards/`.
-- **Environment variables** are documented in `.env.example`, `.env.docker.example` and `docker-compose.yml`; the guard
-  tests fail when they and the code disagree.
+- **Environment variables** are documented in `.env.example`, `.env.docker.example` and `docker-compose.yml` (and, for
+  the probe, `apps/probe/.env.example` and `apps/probe/docker-compose.yml`); the guard tests fail when they and the
+  code disagree.
 - **Hosted-edition code** (`apps/api/src/cloud/`, `worker.cloud.ts`, `wrangler.cloud.jsonc`, `apps/web/edge/`) never
   appears on `main`; nothing there may import from it.
 - **Migrations**: change the schema in `packages/db-pg/src/`, run `pnpm db:generate`, then

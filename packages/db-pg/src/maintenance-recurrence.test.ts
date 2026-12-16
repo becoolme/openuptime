@@ -64,8 +64,10 @@ describe.skipIf(!url)("recurring maintenance", () => {
       } finally { vi.useRealTimers(); }
       const [ended] = await db.select().from(schema.maintenanceWindow).where(eq(schema.maintenanceWindow.id, windows[0].id));
       expect(+ended.endsAt).toBeGreaterThanOrEqual(+ended.startsAt);
-      expect(+ended.endsAt).toBeGreaterThanOrEqual(now);
-      expect(+ended.endsAt).toBeLessThanOrEqual(Date.now());
+      // the database clock may differ from this machine's by a little (a hosted database on another host);
+      // the fake application clock above is a day behind, so a few seconds of skew still proves the DB clock was used
+      expect(+ended.endsAt).toBeGreaterThanOrEqual(now - 5000);
+      expect(+ended.endsAt).toBeLessThanOrEqual(Date.now() + 5000);
     }
   });
   it("claims each occurrence reminder once even with concurrent consumers", async () => {

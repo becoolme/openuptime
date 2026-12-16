@@ -65,7 +65,7 @@ Keeping the API under `/api/*` of the same domain means session cookies stay sam
 
 - A Cloudflare account and a domain whose DNS is on Cloudflare (the zone).
 - A Postgres database reachable from the internet (Neon, Supabase, RDS, your own). Workers connect through Hyperdrive.
-- Node.js 22+ and pnpm (`corepack enable` provides the pinned version).
+- Node.js `^22.23.4 || ^24.22.1 || >=26.12.1` (the `engines` range in `package.json`) and pnpm (`corepack enable` provides the pinned version).
 - Workers **Paid** plan for the Queue (default). On the Free plan, run in inline mode instead: see [Reference](docs/reference.md#cloudflare-free-plan).
 
 ### 1. Get the code and sign in

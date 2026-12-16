@@ -8,8 +8,9 @@ COPY . .
 RUN pnpm install --frozen-lockfile
 # web: Node flavour of the Astro build (no Cloudflare bindings)
 RUN DEPLOY_TARGET=node pnpm --filter @openuptime/web build
-# api: embed the SQL migrations, then bundle everything into one file
-RUN node scripts/gen-migrations.mjs && pnpm --filter @openuptime/api build:node
+# api: the embedded SQL migrations must be the committed ones (fail the build if they are stale,
+# instead of regenerating a different copy inside the image), then bundle everything into one file
+RUN node scripts/gen-migrations.mjs --check && pnpm --filter @openuptime/api build:node
 
 FROM node:22.23.4-alpine
 ENV NODE_ENV=production PORT=8080 WEB_DIST=/app/web

@@ -48,7 +48,7 @@ PROBE_DOMAIN=probe-sao.example.com docker compose --profile tls up -d   # DNS na
 Without the `tls` profile it listens on `127.0.0.1:8787` for your own reverse proxy. OpenUptime needs an `https` URL
 (plain `http` is accepted for `localhost` only).
 
-Without Docker (Node 22):
+Without Docker (supported Node version):
 
 ```bash
 pnpm install
