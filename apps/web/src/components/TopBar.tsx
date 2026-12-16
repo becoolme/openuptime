@@ -5,12 +5,15 @@ import { switchLocale } from "../lib/locale-path";
 
 /** Top-bar language select + theme toggle (locale in a cookie read by SSR, theme in localStorage). */
 export default function TopBar() {
-  // the server-rendered locale comes from context; browser-only values resolve after mount
+  // the server-rendered locale comes from context; where there is no server rendering (the client-only app
+  // shell) the first client render reads the document straight away, so the label never flickers
   const ctxLocale = useContext(LocaleContext);
-  const [lang, setLang] = useState<Locale>(ctxLocale ?? "en");
+  const docLang = () => ((document.documentElement.lang as Locale) in LOCALES ? (document.documentElement.lang as Locale) : "en");
+  const [lang, setLang] = useState<Locale>(() => ctxLocale ?? (typeof document === "undefined" ? "en" : docLang()));
+  // the theme icon must match the server HTML on first render, so it only resolves after mount
   const [dark, setDark] = useState(false);
   useEffect(() => {
-    setLang((document.documentElement.lang as Locale) in LOCALES ? (document.documentElement.lang as Locale) : "en");
+    setLang(docLang());
     setDark(document.documentElement.dataset.theme === "dark" ||
       (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches));
   }, []);
