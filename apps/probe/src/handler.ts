@@ -8,6 +8,7 @@ import { targetProblem } from "../../api/src/netguard";
 import { parseStatusSpec, STATUS_SPEC_CAPABILITY } from "../../api/src/status-spec";
 import { ICMP_PING_CAPABILITY, pingAvailable } from "../../api/src/ping";
 import { ENVELOPE_HEADER, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
+import { metrics } from "@openuptime/kit/metrics";
 
 /** Any request whose length is not vouched for by a valid envelope signature: every non-MCP check fits. */
 export const SMALL_BODY_BYTES = 64 * 1024;
@@ -79,19 +80,31 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
  * function is deployed to.
  */
 export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string }): Promise<Response> {
+  // Liveness is process-only. Readiness is "can accept signed checks": without a secret this probe refuses every
+  // check, so it must not report ready. Both are answered on any path ending in /live or /ready (the Node server
+  // serves them at the root, a Vercel function under /api/probe/<region>); a plain GET elsewhere keeps answering
+  // the capability list the scheduler discovers probes with.
+  const path = new URL(req.url).pathname;
+  if (req.method === "GET" && path.endsWith("/live")) return json(200, { ok: true, region: o.region ?? null });
+  if (req.method === "GET" && path.endsWith("/ready")) return o.secret
+    ? json(200, { ok: true, ready: true, region: o.region ?? null })
+    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET configured" });
+  if (req.method === "GET" && path.endsWith("/metrics")) {
+    return new Response(metrics.render(), { status: 200, headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" } });
+  }
   if (req.method === "GET") return json(200, { ok: true, region: o.region ?? null, capabilities: [HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
   if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint" });
-  if (!o.secret) return json(503, { error: "Probe has no PROBE_SECRET configured" });
+  if (!o.secret) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "no_secret" }); return json(503, { error: "Probe has no PROBE_SECRET configured" }); }
   const declared = req.headers.get("content-length");
   const length = declared !== null && /^\d{1,10}$/.test(declared) ? Number(declared) : null;
-  if (length !== null && length > MAX_BODY_BYTES) return json(413, { error: "Request too large" });
+  if (length !== null && length > MAX_BODY_BYTES) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
   // Nothing is buffered for a request that cannot be the scheduler's: stale or missing timestamp, no signature.
   const timestamp = req.headers.get(TIMESTAMP_HEADER), signature = req.headers.get(SIGNATURE_HEADER);
-  if (!probeHeadersPlausible({ timestamp, signature })) return json(401, { error: "Bad or expired signature" });
+  if (!probeHeadersPlausible({ timestamp, signature })) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
   // A large body is read only when the scheduler signed its exact length; anyone else gets the small limit.
   const vouched = length !== null && length > SMALL_BODY_BYTES
     && await verifyProbeEnvelope(o.secret, { timestamp, envelope: req.headers.get(ENVELOPE_HEADER), byteLength: length });
-  if (length !== null && length > SMALL_BODY_BYTES && !vouched) return json(413, { error: "Request too large" });
+  if (length !== null && length > SMALL_BODY_BYTES && !vouched) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
   const limit = vouched ? length! : SMALL_BODY_BYTES;
   const reader = req.body?.getReader();
   if (!reader) return json(400, { error: "Body is required" });
@@ -102,21 +115,22 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > limit) return json(413, { error: "Request too large" });
+      if (bytes > limit) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
       text += decoder.decode(value, { stream: true });
     }
     text += decoder.decode();
   } finally { void reader.cancel().catch(() => {}); }
   const verified = await verifyProbe(o.secret, { timestamp, signature, body: text });
-  if (!verified) return json(401, { error: "Bad or expired signature" });
+  if (!verified) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return json(400, { error: "Body is not valid JSON" }); }
   const parsed = parseCheck(raw);
   if ("error" in parsed) return json(400, { error: parsed.error });
-  if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") return json(413, { error: "Request too large" });
+  if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
   // a signed request is still not allowed to aim the probe at a private address
   const blocked = await targetProblem(parsed.input.type, parsed.input.target);
   if (blocked) return json(400, { error: blocked, code: "target_not_allowed" });
   const outcome = await runCheck(parsed.input);
+  metrics.inc("openuptime_probe_checks_total", 1, { type: parsed.input.type, outcome: outcome.ok ? "ok" : outcome.inconclusive ? "inconclusive" : "failed" });
   return json(200, outcome);
 }

@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { OpenDatabase } from "@openuptime/repo";
 import { openDatabase } from "@openuptime/db-pg";
 import { createApp } from "./app";
@@ -28,7 +29,7 @@ export function createWorker(edition: Edition = community) {
       configureProbes(env);
       configureApns(env);
       const database = open(connectionString(env), { max: 2 });
-      ctx.waitUntil(runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env })).finally(() => database.close(5)));
+      ctx.waitUntil(runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env })).catch((e) => log.error("scheduler tick failed", { err: e })).finally(() => database.close(5)));
     },
 
     // Queue consumer: each message is a pack of monitor ids, handled in its own invocation.
@@ -45,7 +46,7 @@ export function createWorker(edition: Edition = community) {
             await processCheckMessage(database.repo, msg.body, entitlements);
             msg.ack();
           } catch (e) {
-            console.error("check batch failed", e);
+            log.error("check batch failed", { err: e });
             msg.retry({ delaySeconds: 10 });
           }
         }

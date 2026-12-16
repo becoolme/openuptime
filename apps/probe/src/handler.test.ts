@@ -25,6 +25,26 @@ describe("probe handler", () => {
     expect(await res.json()).toMatchObject({ ok: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1"]) });
   });
 
+  it("separates liveness from readiness: a probe without a secret is live but not ready", async () => {
+    const live = await handleProbe(new Request("http://probe/live"), { secret: undefined, region: "fra1" });
+    expect(live.status).toBe(200);
+    expect(await live.json()).toMatchObject({ ok: true, region: "fra1" });
+    const ready = await handleProbe(new Request("http://probe/ready"), { secret: undefined, region: "fra1" });
+    expect(ready.status).toBe(503);
+    expect(await ready.json()).toMatchObject({ ok: false, ready: false });
+    const readyUp = await handleProbe(new Request("http://probe/api/probe/fra1/ready"), { secret, region: "fra1" });
+    expect(readyUp.status).toBe(200);
+    expect(await readyUp.json()).toMatchObject({ ok: true, ready: true, region: "fra1" });
+  });
+
+  it("serves probe counters as Prometheus text at /metrics", async () => {
+    await handleProbe(new Request("http://probe/", { method: "POST", body: "{}" }), { secret });
+    const res = await handleProbe(new Request("http://probe/metrics"), { secret });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/plain");
+    expect(await res.text()).toContain('openuptime_probe_refused_total{reason="signature"}');
+  });
+
   it("is not an open proxy: unsigned, wrongly signed and stale requests are refused", async () => {
     const unsigned = await handleProbe(new Request("http://probe/", { method: "POST", body: JSON.stringify(check) }), { secret });
     expect(unsigned.status).toBe(401);

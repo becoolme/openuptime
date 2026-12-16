@@ -66,7 +66,7 @@ describe("alert routing policy", () => {
   it("logs the cause of a policy failure on the server only", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const result = await run(async () => { throw new Error("secret token"); });
-    expect(log.mock.calls.flat().some((a) => a instanceof Error && a.message === "secret token")).toBe(true);
+    expect(log.mock.calls.flat().some((a) => typeof a === "string" && a.includes('"message":"secret token"'))).toBe(true);
     expect(JSON.stringify(result.finished)).not.toContain("secret token");
   });
   it("does not spend the attempt budget while the policy is down, and gives up after the window", async () => {

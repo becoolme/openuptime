@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import {
   DEFAULT_ALERT_LOG_DAYS,
   PUSH_DEVICE_STALE_DAYS,
@@ -315,7 +316,7 @@ export function createRepo(db: DbExecutor): Repo {
       await db.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: new Date() });
       await ensureDefaultProject(w.id);
       // alerts need somewhere to go from the first monitor on: the owner's own address, when it is verified
-      await repo.addDefaultEmailChannels({ orgId: w.id }).catch((e) => console.error("default email channel failed", e));
+      await repo.addDefaultEmailChannels({ orgId: w.id }).catch((e) => log.error("default email channel failed", e));
     },
     async preferredWorkspace(userId) {
       const mine = await db
@@ -1462,14 +1463,14 @@ export function createRepo(db: DbExecutor): Repo {
       if (!list.length) return;
       // best effort: a failure to write the log must never break alerting
       const values = list.map((r) => ({ ...r, status: r.status ?? (r.ok ? ("sent" as const) : ("failed" as const)), nextAttemptAt: null }));
-      await db.insert(schema.alertDelivery).values(values).catch((e) => console.error("alert log write failed", e));
+      await db.insert(schema.alertDelivery).values(values).catch((e) => log.error("alert log write failed", e));
     },
     async queueDeliveries(list) {
       if (!list.length) return [];
       try {
         return (await db.insert(schema.alertDelivery).values(list.map((r) => ({ ...r, ok: false, status: "pending" as const, attempts: 0 }))).returning()) as AlertDelivery[];
       } catch (e) {
-        console.error("alert log write failed", e);
+        log.error("alert log write failed", { err: e });
         return [];
       }
     },
@@ -1623,7 +1624,7 @@ export function createRepo(db: DbExecutor): Repo {
             if (skip) {
               if (!skipped.has(c.monitor.id)) {
                 // a failing check of the skip rule must not hold the reminder back: when in doubt, send it
-                skipped.set(c.monitor.id, await skip(c.monitor).catch((e) => (console.error("reminder skip check failed, not skipping", e), false)));
+                skipped.set(c.monitor.id, await skip(c.monitor).catch((e) => (log.error("reminder skip check failed, not skipping", e), false)));
               }
               if (skipped.get(c.monitor.id)) continue;
             }
@@ -1648,7 +1649,7 @@ export function createRepo(db: DbExecutor): Repo {
         }
       } catch (e) {
         // rows already claimed have used up their repeat: hand them back to be sent rather than lose them with the error
-        console.error("claiming reminders stopped early", e);
+        log.error("claiming reminders stopped early", { err: e });
       }
       return out as unknown as ReminderDue[];
     },

@@ -16,5 +16,5 @@ WORKDIR /app
 COPY --from=build /src/apps/probe/dist/server.mjs ./server.mjs
 USER node
 EXPOSE 8787
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD wget -qO- "http://127.0.0.1:${PORT}/" >/dev/null || exit 1
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s CMD wget -qO- "http://127.0.0.1:${PORT}/ready" >/dev/null || exit 1
 CMD ["node", "server.mjs"]

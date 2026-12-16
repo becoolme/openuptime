@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { PushDevice, Repo } from "@openuptime/repo";
 import { appUrl } from "./email";
 import { buildPayload, type PushEvent } from "./apns";
@@ -190,11 +191,11 @@ export async function sendWebPush(repo: Pick<Repo, "deletePushDeviceByToken">, d
     devices.map(async (d) => {
       const lang: Lang = isLang(d.locale) ? d.locale : "en";
       const r = await sendOne(v, d, text(JSON.stringify(buildWebPayload(ev, orgId, lang))), topic);
-      if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => console.error("could not remove a dead browser subscription", (e as Error).message));
+      if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => log.error("could not remove a dead browser subscription", { err: e }));
       return r;
     }),
   );
   const failed = results.filter((r) => r.outcome === "failed");
   if (failed.length && failed.length === results.length) throw new Error(`${failed[0].detail}${failed.length > 1 ? ` (${failed.length} browsers)` : ""}`);
-  if (failed.length) console.error(`web push: ${failed.length}/${results.length} browsers failed (${failed[0].detail})`);
+  if (failed.length) log.error("web push delivery failures", { failed: failed.length, total: results.length, firstDetail: failed[0].detail });
 }

@@ -65,6 +65,14 @@ describe("probe as a Node server", () => {
     expect(await (await fetch(base)).json()).toMatchObject({ ok: true, region: "test-region", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1"]) });
   });
 
+  it("answers liveness and readiness over HTTP", async () => {
+    expect((await fetch(`${base}live`)).status).toBe(200);
+    const ready = await fetch(`${base}ready`);
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({ ok: true, ready: true, region: "test-region" });
+    expect((await fetch(`${base}metrics`)).status).toBe(200);
+  });
+
   it("runs a signed check and returns the outcome", async () => {
     const res = await post({ type: "http", target: targetUrl, expectedStatus: 200, timeoutMs: 3000 });
     expect(res.status).toBe(200);

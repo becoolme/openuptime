@@ -1,3 +1,5 @@
+import { log } from "@openuptime/kit/logger";
+import { inc, noteSchedulerTickFinished, noteSchedulerTickStarted } from "./metrics";
 import type { IncidentDiagnostics, Monitor, RegionResult, Repo, McpCheckDiagnostics } from "@openuptime/repo";
 import { dispatchAlert, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
 import type { CheckOutcome } from "./checker";
@@ -40,10 +42,23 @@ export type CheckQueue = { sendBatch(messages: { body: CheckMessage; delaySecond
  * (production) or runs the checks inline (local dev / no queue bound). Returns how many were due.
  */
 export async function runDueChecks(repo: Repo, queue?: CheckQueue, entitlements: Entitlements = unmetered) {
+  noteSchedulerTickStarted();
+  try {
+    const total = await runDueChecksInner(repo, queue, entitlements);
+    noteSchedulerTickFinished(true);
+    return total;
+  } catch (e) {
+    noteSchedulerTickFinished(false);
+    throw e;
+  }
+}
+
+async function runDueChecksInner(repo: Repo, queue?: CheckQueue, entitlements: Entitlements = unmetered) {
   let total = 0;
   const limit = queue ? CLAIM_LIMIT : INLINE_LIMIT;
   for (let round = 0; round < (queue ? MAX_ROUNDS : 1); round++) {
     const due = await repo.claimDue(limit);
+    inc("openuptime_checks_claimed_total", due.length);
     total += due.length;
     if (queue) {
       const claimed = new Map(due.map((m) => [m.id, m.nextCheckAt] as const));
@@ -65,12 +80,13 @@ export async function runDueChecks(repo: Repo, queue?: CheckQueue, entitlements:
         const chunk = messages.slice(i, i + 100);
         try {
           await queue.sendBatch(chunk);
+          inc("openuptime_checks_queued_total", chunk.reduce((n, m) => n + m.body.ids.length, 0));
         } catch (e) {
           // Claimed but not queued: without this the monitors would sit idle until their next interval. Hand back everything
           // of this round that was not sent and stop; the next tick picks it up again.
-          console.error("could not queue checks, releasing them", e);
+          log.error("could not queue checks, releasing them", { err: e });
           const unsent = messages.slice(i).flatMap((m) => m.body.ids.map((id) => ({ id, token: claimed.get(id)! }))).filter((r) => r.token);
-          await repo.releaseClaims(unsent).catch((err) => console.error("could not release claims", err));
+          await repo.releaseClaims(unsent).catch((err) => log.error("could not release claims", err));
           total -= unsent.length;
           return housekeeping(repo, queue, total, entitlements);
         }
@@ -85,12 +101,12 @@ export async function runDueChecks(repo: Repo, queue?: CheckQueue, entitlements:
 
 /** One housekeeping step must not stop the next. */
 const step = async (what: string, run: () => Promise<unknown>) => {
-  try { await run(); } catch (e) { console.error(`${what} failed`, e); }
+  try { await run(); } catch (e) { log.error(`${what} failed`, { err: e, step: what }); }
 };
 
 async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0, entitlements: Entitlements = unmetered) {
   // most ticks have nothing to deliver: one read decides which steps run, and a failed read runs them all
-  const pending = await repo.pendingHousekeeping?.().catch((e) => (console.error("housekeeping check failed, running every step", e), undefined));
+  const pending = await repo.pendingHousekeeping?.().catch((e) => (log.error("housekeeping check failed, running every step", e), undefined));
   if (!pending || pending.mcpAlerts) await step("MCP alert outbox", () => drainMcpAlerts(repo, entitlements, queue ? 20 : 5));
   if (!pending || pending.deliveries) {
     // alerts a dead worker left half-sent go back in line before the retries are picked up
@@ -111,11 +127,11 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
     // without a word, so end such sessions and say when monitors fall behind.
     await step("stuck work", async () => {
       const stuck = await repo.endStuckWork?.({ transactionSec: STUCK_TRANSACTION_SEC, overdueSec: OVERDUE_SEC });
-      if (stuck?.ended) console.error(`ended ${stuck.ended} database sessions stuck in a transaction`);
-      if (stuck?.overdue) console.error(`${stuck.overdue} monitors are more than ${OVERDUE_SEC / 60} minutes overdue`);
+      if (stuck?.ended) log.error("ended database sessions stuck in a transaction", { ended: stuck.ended });
+      if (stuck?.overdue) log.error("monitors overdue", { overdue: stuck.overdue, overdueSec: OVERDUE_SEC });
     });
-    await sendMaintenanceReminders(repo, entitlements).catch((e) => console.error("maintenance reminders failed", e));
-    await sendMonthlyReports(repo, new Date(), entitlements).catch((e) => console.error("monthly reports failed", e));
+    await sendMaintenanceReminders(repo, entitlements).catch((e) => log.error("maintenance reminders failed", e));
+    await sendMonthlyReports(repo, new Date(), entitlements).catch((e) => log.error("monthly reports failed", e));
     await step("edition five-minute work", async () => void (await entitlements.everyFiveMinutes?.()));
   }
   return total;
@@ -154,27 +170,33 @@ export async function withinCredits(monitors: Monitor[], entitlements: Entitleme
   await Promise.all([...byWorkspace].map(async ([workspaceId, list]) => {
     const wanted = list.reduce((n, m) => n + creditCost(m), 0);
     // a failing ledger must not silence monitoring: the checks run and the gap is only logged
-    const granted = wanted === 0 ? 0 : await entitlements.spendCredits(workspaceId, wanted).catch((e) => (console.error("credits unavailable", e), wanted));
+    const granted = wanted === 0 ? 0 : await entitlements.spendCredits(workspaceId, wanted).catch((e) => (log.error("credits unavailable", { err: e, workspaceId }), wanted));
     let left = granted;
+    let skipped = 0;
     for (const m of list) {
       const cost = creditCost(m);
       if (cost <= left) {
         left -= cost;
         allowed.add(m.id);
-      }
+      } else skipped++;
     }
+    if (skipped) inc("openuptime_credit_denials_total", skipped);
   }));
   return monitors.filter((m) => allowed.has(m.id));
 }
 
 async function checkMany(repo: Repo, due: Monitor[], entitlements: Entitlements) {
   const monitors = await withinCredits(due, entitlements);
-  if (monitors.length < due.length) console.warn(`credits exhausted: skipped ${due.length - monitors.length} of ${due.length} checks`);
+  if (monitors.length < due.length) log.warn("credits exhausted", { skipped: due.length - monitors.length, total: due.length });
   for (let i = 0; i < monitors.length; i += CONCURRENCY) {
     // one failing monitor must not take the rest of the batch down with it
     const batch = monitors.slice(i, i + CONCURRENCY);
     const results = await Promise.allSettled(batch.map((m) => checkOne(repo, m, entitlements, true)));
-    results.forEach((r, j) => r.status === "rejected" && console.error(`check failed for ${batch[j].id}`, r.reason));
+    results.forEach((r, j) => {
+      if (r.status !== "rejected") return;
+      inc("openuptime_check_errors_total", 1, { type: batch[j].type });
+      log.error("check failed", { err: r.reason, monitorId: batch[j].id, type: batch[j].type });
+    });
   }
 }
 
@@ -186,7 +208,8 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
       : await measure(m, repo);
   // the prober itself had no connectivity: the check says nothing about the monitor, so nothing is recorded or counted
   if (out.inconclusive) {
-    console.warn(`check for ${m.id} discarded: ${out.error ?? "this location is offline"}`);
+    inc("openuptime_check_outcomes_total", 1, { type: m.type, outcome: "inconclusive" });
+    log.warn("check discarded", { monitorId: m.id, type: m.type, error: out.error ?? "this location is offline" });
     return;
   }
   if (m.type === "mcp") {
@@ -209,8 +232,9 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
 async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitlements: Entitlements, scheduled: boolean, notify: typeof dispatchAlert = dispatchAlert) {
   const { out, results, note: regionNote } = measured;
   // a region that failed without the monitor going down leaves a trace, so a skipped change can be explained
-  if (regionNote && out.ok) console.info(`monitor ${m.id}: no change, ${regionNote}`);
+  if (regionNote && out.ok) log.info("monitor unchanged", { monitorId: m.id, note: regionNote });
   if (!(await repo.recordObservation(m, out, { generation: scheduled ? m.runGeneration : undefined }))) return;
+  inc("openuptime_check_outcomes_total", 1, { type: m.type, outcome: out.ok ? "ok" : "failed" });
   if (out.domainExpiry) {
     if (!(await repo.acceptDomainExpiry(m, out.domainExpiry))) return;
     m = { ...m, domainExpiry: out.domainExpiry };
@@ -235,7 +259,7 @@ async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitle
   const next = m.type === "heartbeat" ? { nextCheckAt: nextAfter(m) } : {};
   // during maintenance keep recording results but leave status, failure count and incidents alone
   if (inMaintenance && !out.ok) {
-    console.info(`monitor ${m.id}: ${SUPPRESSED_MAINTENANCE}`);
+    log.info("monitor suppressed by maintenance", { monitorId: m.id, reason: SUPPRESSED_MAINTENANCE });
     await repo.setMonitorState(m.id, { lastCheckedAt: new Date(), ...next });
     return;
   }
@@ -249,8 +273,8 @@ async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitle
   // a slow streak inside a maintenance window or under a down dependency opens nothing, however long it gets
   const wantsSlowIncident = status !== "down" && !out.degraded && slow && m.slowAlertAfter > 0 && slowCount === m.slowAlertAfter;
   const parentDown = (goingDown || wantsSlowIncident || out.degraded || (!out.ok && status === "down")) && (await dependencyDown(repo, m));
-  if (wantsSlowIncident && inMaintenance) console.info(`monitor ${m.id}: ${SUPPRESSED_MAINTENANCE} (latency incident)`);
-  if ((goingDown || wantsSlowIncident) && parentDown) console.info(`monitor ${m.id}: ${SUPPRESSED_DEPENDENCY}`);
+  if (wantsSlowIncident && inMaintenance) log.info("latency incident suppressed by maintenance", { monitorId: m.id, reason: SUPPRESSED_MAINTENANCE });
+  if ((goingDown || wantsSlowIncident) && parentDown) log.info("alert suppressed by down dependency", { monitorId: m.id, reason: SUPPRESSED_DEPENDENCY });
   const slowTrips = wantsSlowIncident && !inMaintenance && !parentDown;
   const slowClears = out.ok && !slow && m.consecutiveSlow > 0;
   // An outage ends any latency incident, so the count starts over.
@@ -407,7 +431,7 @@ async function alertHistory(repo: Repo, inc: { id: string; organizationId: strin
     const openedAt = latest("incident.opened", true);
     return { openedAt, resolvedAt: latest("incident.resolved", true), muted: latest("incident.muted", false) > openedAt };
   } catch (e) {
-    console.error("alert history unavailable, alerting anyway", e);
+    log.error("alert history unavailable, alerting anyway", { err: e });
     return NO_HISTORY;
   }
 }

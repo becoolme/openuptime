@@ -63,7 +63,7 @@ describe("status access boundary", () => {
       expect(res.status).toBe(503);
       expect(res.headers.get("cache-control")).toContain("no-store");
       expect(board).not.toHaveBeenCalled();
-      expect(log).toHaveBeenCalledWith("status page access policy unavailable");
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('"msg":"status page access policy unavailable"'));
       expect(JSON.stringify(log.mock.calls)).not.toContain("secret token");
     } finally { log.mockRestore(); }
   });
@@ -91,7 +91,7 @@ describe("status access boundary", () => {
     try {
       await expect(notifyIncidentUpdate(repo, inc, update, { ...unmetered, spendEmails: spend, canNotifySubscriber: async () => { throw new Error("Policy unavailable: secret"); } })).resolves.toBeUndefined();
       expect(fetch).not.toHaveBeenCalled();
-      expect(log).toHaveBeenCalledWith("incident update subscriber policy unavailable");
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('"msg":"incident update subscriber policy unavailable"'));
     } finally {
       fetch.mockRestore(); log.mockRestore();
     }

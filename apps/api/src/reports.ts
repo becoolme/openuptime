@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { Repo } from "@openuptime/repo";
 import { actionEmail, appUrl, sendEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
@@ -46,7 +47,7 @@ export async function sendMonthlyReports(repo: Repo, now = new Date(), entitleme
       });
       await sendEmail({ to: o.email, subject: `${title} · OpenUptime`, fromName: "OpenUptime", ...mail })
         .then(() => sent++)
-        .catch((e) => console.error("monthly report failed", e));
+        .catch((e) => log.error("monthly report failed", e));
     }
   }
   return sent;
