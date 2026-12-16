@@ -7,7 +7,7 @@ Details that do not fit the README. For deployment guides see the [docs](https:/
 Email (invitations, password reset, alerts, status page subscriptions) is optional. Set `EMAIL_FROM` plus one of:
 `RESEND_API_KEY` (Resend, sender on a verified domain), `SMTP_URL` (`smtps://user:pass@host:465`; URL-encode special
 characters) or `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` (`SMTP_SECURE=true` for implicit TLS on 465,
-otherwise STARTTLS). The connection is verified at startup and logged. Without it, emails are written to the log.
+otherwise STARTTLS). The connection is verified at startup and logged. Without it, only a masked recipient and the subject of each email are written to the log; message bodies and the links they carry are not.
 On Cloudflare Workers, email goes through Cloudflare Email Sending: onboard the sending domain, then set `EMAIL_FROM`
 in `apps/api/wrangler.jsonc`.
 
@@ -93,6 +93,13 @@ Sign-in, sign-up, two-step and password-reset endpoints are rate limited per cli
 Cloudflare the client address is the edge's; in Docker it is known only with `TRUST_PROXY=true` (exactly one reverse
 proxy in front, appending `X-Forwarded-For`); without it only the per-email limits apply.
 
+Ordinary API request bodies are capped at 256 KB before JSON or form parsing; the monitor import endpoints keep their
+own 4 MB limit. Larger bodies are refused with HTTP 413. Authenticated API access is also limited per credential: one
+session, API key or authorized agent may make 300 read requests and 120 write requests in five minutes. These fixed-window
+counters cover list, report and rollup endpoints as well as mutations, so a runaway or leaked credential cannot repeat
+expensive reads without bound. Sessions are checked against the database on every request rather than served from a
+signed cookie cache, so password resets and other session revocation take effect immediately.
+
 ## Accounts & teams
 
 - Workspaces with projects, members and roles; invitations expire after `INVITE_TTL_DAYS` (default 7). Set `DISABLE_SIGNUP=true` to close registration (invited people can still join).
@@ -103,6 +110,25 @@ proxy in front, appending `X-Forwarded-For`); without it only the per-email limi
 ## API keys
 
 Create one under **API keys** in the app, then send `x-api-key: <key>` or `Authorization: Bearer <key>` to `/api/*`.
+Keys share the per-credential read and write limits described above; the key value itself is never used in those counters.
+
+## Stored credentials
+
+OpenUptime treats Postgres as the trust boundary for reversible integration credentials. Alert channel destinations and
+signing secrets, bot tokens, monitor request headers, bodies and check credentials such as MCP OAuth secrets, push device
+tokens and status-page subscriber tokens are stored in a form the service can use. They are masked in API responses where
+appropriate, but they are not encrypted by the application at rest. This is an explicit Community-edition decision:
+envelope encryption protects a database dump only when its key is managed outside the database. A master key in the
+service environment can do that, but every self-hosted install would then have to preserve and rotate another secret;
+losing it irreversibly destroys the credentials alerting depends on, and there is no key-management service every install
+can assume.
+
+Treat database read access, replicas, backups and dumps as credential access. Keep Postgres on a private network,
+require TLS for remote connections, use a least-privilege database role, encrypt disks and backup storage, and do not hand
+out read access to operators who may not use the connected integrations. Managed Postgres transparent encryption or a
+volume/database KMS adds storage-layer protection, but neither replaces the access boundary above. Lookup-only tokens
+should be hashed in new schema designs; changing the existing heartbeat and subscriber token columns needs a dedicated
+migration.
 
 ## MCP (agents)
 
@@ -140,7 +166,7 @@ Clients authorize with OAuth 2.1 (dynamic client registration + PKCE; discovery 
 
 ## Status page subscriptions
 
-Each public status page offers email subscriptions (double opt-in, one-click unsubscribe link in every mail) and an RSS feed at `/api/public/status/<slug>/rss`. Subscribers are emailed when an incident opens or resolves on a monitor shown on that page. Email goes through the Cloudflare Email Service `send_email` binding (`EMAIL`) and needs `EMAIL_FROM`; without them mails are printed to the log. Past incidents are paginated on the page (`?before=<cursor>`, also `GET /api/public/status/<slug>/incidents`).
+Each public status page offers email subscriptions (double opt-in, one-click unsubscribe link in every mail) and an RSS feed at `/api/public/status/<slug>/rss`. Subscribers are emailed when an incident opens or resolves on a monitor shown on that page. Email goes through the Cloudflare Email Service `send_email` binding (`EMAIL`) and needs `EMAIL_FROM`; without them only a masked recipient and the subject are logged, never the body. Past incidents are paginated on the page (`?before=<cursor>`, also `GET /api/public/status/<slug>/incidents`).
 
 ## Alert channels
 
@@ -156,7 +182,7 @@ Each public status page offers email subscriptions (double opt-in, one-click uns
 | Webhook | URL (receives a JSON POST) and a `whsec_` signing secret, generated when the channel is created. Requests carry `webhook-id` (the same on every retry of a delivery), `webhook-timestamp` and `webhook-signature` (`v1,` + base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`) in the Standard Webhooks format. Owners and admins rotate the secret with `POST /api/channels/:id/rotate-secret`; channels created before signing stay unsigned until they get one. Optional: `method` (`POST`, `PUT` or `PATCH`), up to 10 custom `headers` (values masked for members; `Host`, `Content-Type`, `Content-Length` and `webhook-*` are reserved), an `events` subset of `incident.opened` / `incident.resolved` / `incident.escalated`, and a `template` body (up to 8000 characters, `contentType` default `application/json`) with `{{placeholders}}`, validated on save. |
 | Telegram | bot token + chat ID |
 | PagerDuty | Events API v2 routing key (trigger on open, resolve on recovery) |
-| Email | recipient address (sent via Cloudflare Email Service; logged to the console without the `EMAIL` binding / `EMAIL_FROM`) |
+| Email | recipient address (sent via Cloudflare Email Service; without the `EMAIL` binding / `EMAIL_FROM`, only a masked recipient and the subject are logged) |
 
 ## Analytics (Plausible)
 
@@ -179,6 +205,9 @@ Light/dark is toggled from the same place. To add strings, wrap them with `t()` 
 Behaviour that changed and can surprise an existing install. Run `pnpm db:migrate` (Docker applies migrations on start) before deploying.
 
 - **Private targets are refused.** Monitors and alert webhooks that resolve to private, loopback or link-local addresses fail unless `ALLOW_PRIVATE_TARGETS=true`. Docker users who monitor services on their own network need that setting.
+- **API abuse limits apply.** Ordinary request bodies over 256 KB are refused with HTTP 413 (monitor imports keep a 4 MB limit), and each authenticated session, API key or agent is limited to 300 reads and 120 writes in five minutes.
+- **Session revocation is immediate.** Sessions are checked in the database on every request rather than through a short-lived signed cookie cache.
+- **Unsent email bodies stay out of logs.** Without an email binding or SMTP transport, logs contain only a masked recipient and the subject, not reset links or message bodies.
 - **Credentials are masked for members.** Channel configs and monitor headers show `••••••••` to non-admins; owners and admins see the real values.
 - **Stored request headers and bodies are protected.** Changing a monitor's target, method, headers or body while retaining a stored header value or body requires an owner or admin; members can replace all headers with their own values or remove them.
 - **Authentication endpoints are rate limited** per client address and per email (HTTP 429). Behind a reverse proxy set `TRUST_PROXY=true`, otherwise every visitor shares one address.

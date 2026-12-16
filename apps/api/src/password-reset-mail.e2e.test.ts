@@ -25,9 +25,15 @@ describe.skipIf(!url)("password reset mail", () => {
     await app.fetch(new Request(`${ORIGIN}/internal/migrate`, { method: "POST", headers: { "x-cron-secret": "cron" } }), env as never);
     const email = `reset-${Date.now()}@example.com`;
     const su = await post("/api/auth/sign-up/email", { email, password: "correct horse battery", name: "Ada" });
+    const db = openDatabase(url!, { max: 1 });
+    try {
+      await db.query(`update "user" set email_verified = true where email = $1`, [email]);
+    } finally {
+      await db.close(1);
+    }
     const cookie = su.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
     const session = async () => {
-      const response = await app.fetch(new Request(`${ORIGIN}/api/auth/get-session?disableCookieCache=true`, { headers: { cookie } }), env as never);
+      const response = await app.fetch(new Request(`${ORIGIN}/api/auth/get-session`, { headers: { cookie } }), env as never);
       return response.json();
     };
     expect(await session()).toBeTruthy();
@@ -44,7 +50,7 @@ describe.skipIf(!url)("password reset mail", () => {
     expect(res.status).toBe(200);
     const notice = sent.find((m) => m.to === email && m.subject === "Your OpenUptime password was changed");
     expect(notice).toBeTruthy();
-    // a session opened before the reset is gone (the signed cookie cache can still answer for up to 5 minutes)
+    // a session opened before the reset is gone at once
     expect(await session()).toBeNull();
     // the notice carries no secret: no token, no password
     expect(notice!.html + notice!.text).not.toContain(token!);

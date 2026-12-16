@@ -48,7 +48,7 @@ Await `next()` to run downstream middleware and the handler. Afterwards `c.res.s
 
 Routes that do not run `requireOrg` (including OAuth workspace picking and authorization setup) intentionally have no `requestPrincipal`; a session alone does not establish an authorized workspace.
 
-After `requireOrg` succeeds, `c.get("requestPrincipal")` is a frozen snapshot of verified attribution: `kind` (`session`, `api-key`, or `oauth`), `userId`, the effective `orgId`, `projectId`, `allProjects`, and `projectScope`. API keys include only their non-secret database `credentialId`; OAuth includes the verified `clientId`. No token, key value or session secret is included. Identity, workspace membership and project access must all succeed before this snapshot is set. A later business validation failure can still have a verified principal; an authentication/scope refusal cannot. This records the effective workspace selection, not an untrusted caller-supplied workspace header. In the all-projects view the project ID is a fallback; use `allProjects` and `projectScope` to interpret it.
+After `requireOrg` succeeds, `c.get("requestPrincipal")` is a frozen snapshot of verified attribution: `kind` (`session`, `api-key`, or `oauth`), `userId`, the effective `orgId`, `projectId`, `allProjects`, and `projectScope`. Sessions include only their non-secret database `sessionId`, API keys only their non-secret database `credentialId`, and OAuth the verified `clientId`. No token, key value or session secret is included. Identity, workspace membership and project access must all succeed before this snapshot is set. A later business validation failure can still have a verified principal; an authentication/scope refusal cannot. This records the effective workspace selection, not an untrusted caller-supplied workspace header. In the all-projects view the project ID is a fallback; use `allProjects` and `projectScope` to interpret it.
 
 The outer request middleware closes the database only after this hook returns. Await database writes inside the hook; do not launch detached promises against the request database, including through `waitUntil`, because cleanup may close that connection first. Worker cleanup retains its existing `waitUntil` behavior; Node awaits close normally. Middleware may return early or throw, and request cleanup still runs.
 
@@ -66,7 +66,7 @@ Use route/field allowlists for any logging. Raw URLs can contain heartbeat or su
 
 通过 `await next()` 执行后续处理，再读取 Hono 错误处理后的最终 `c.res.status`。只有后续路由完成认证上下文设置时，`userId` / `orgId` 才存在；公开请求及 Better Auth 自身的处理器可能不设置这些字段。此接口不替代认证，不能根据任意请求头或路径参数认定身份与权限。
 
-`requireOrg` 验证成功后，`requestPrincipal` 是冻结的已验证归因快照，包含认证方式（session/API key/OAuth）、用户、实际工作区、项目、全部项目标记和有效项目范围。API key 只包含非密钥的数据库 ID，OAuth 只包含已验证的 clientId，不包含 token、key 值或 session 密钥。身份、成员资格及项目范围必须全部验证成功才会设置；业务校验失败可以保留已验证主体，认证或范围校验失败不会伪造主体。工作区取实际生效的选择，而非未经验证的请求头。全部项目视图的 projectId 只是回退项目，需结合 allProjects 和 projectScope 理解。
+`requireOrg` 验证成功后，`requestPrincipal` 是冻结的已验证归因快照，包含认证方式（session/API key/OAuth）、用户、实际工作区、项目、全部项目标记和有效项目范围。会话只包含非密钥的数据库 sessionId，API key 只包含非密钥的数据库 credentialId，OAuth 只包含已验证的 clientId，不包含 token、key 值或 session 密钥。身份、成员资格及项目范围必须全部验证成功才会设置；业务校验失败可以保留已验证主体，认证或范围校验失败不会伪造主体。工作区取实际生效的选择，而非未经验证的请求头。全部项目视图的 projectId 只是回退项目，需结合 allProjects 和 projectScope 理解。
 
 外层中间件在此接口返回后才关闭数据库。数据库写入必须在接口内等待完成，不能对请求数据库启动未等待的 Promise，也不能把这类操作交给 `waitUntil` 后提前返回，否则连接可能已经被关闭。接口提前返回或抛错时仍执行连接清理。
 

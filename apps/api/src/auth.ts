@@ -103,13 +103,10 @@ export async function purgeUnverifiedSecrets(database: Database, userId: string)
 }
 
 /**
- * The session for a request. The signed cookie cache serves a session for minutes without asking the database, which
- * would let a session that was just revoked (see purgeUnverifiedSecrets) live on; so for a user whose email is not
- * verified the cache is skipped and the database decides.
+ * The session for a request, always read from the database. A signed cookie cache can keep a revoked session alive for
+ * minutes, which is not acceptable for workspace access or the cleanup in purgeUnverifiedSecrets.
  */
 export async function currentSession(auth: { api: { getSession: (o: { headers: Headers; query?: { disableCookieCache?: boolean } }) => Promise<any> } }, headers: Headers) {
-  const cached = await auth.api.getSession({ headers });
-  if (!cached || cached.user?.emailVerified) return cached;
   return auth.api.getSession({ headers, query: { disableCookieCache: true } });
 }
 
@@ -140,8 +137,8 @@ export function createAuth(database: Database, env: Bindings) {
     // requireLocalEmailVerified is off so the real owner of an email someone else registered without verifying it is
     // not locked out of GitHub sign-in; the account.create hook below then strips whatever that someone set up.
     account: { accountLinking: { enabled: true, allowDifferentEmails: true, trustedProviders: [], requireLocalEmailVerified: false } },
-    // signed session cookie cache: most requests skip the session/user DB lookups entirely
-    session: { cookieCache: { enabled: true, maxAge: 5 * 60 } },
+    // no signed session cookie cache: revocation (password reset, sign-out everywhere, account cleanup) must apply now
+    session: { cookieCache: { enabled: false } },
     database: database.authDatabase as never,
     // verification is requested at sign-up but never blocks sign-in, so accounts created before it existed keep working
     emailVerification: {
@@ -332,7 +329,7 @@ export function createAuth(database: Database, env: Bindings) {
         },
       }),
       ...(turnstile(env) ? [captcha({ provider: "cloudflare-turnstile", secretKey: turnstile(env)!.secretKey, endpoints: ["/sign-up/email"] })] : []),
-      // the plugin's default allows 10 requests per key per day; the REST API has no per-key quota
+      // the plugin's default allows only 10 requests per key per day; the authed API applies its own per-credential limits
       apiKey({ enableMetadata: true, defaultPrefix: "ou_", rateLimit: { enabled: false } }),
       twoFactor({ issuer: "OpenUptime" }),
       // Passkeys: sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. The browser

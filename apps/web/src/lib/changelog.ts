@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "api-security-hardening", date: "2026-12-15", edition: "community",
+    title: { en: "Tighter API safeguards", zh: "更严格的 API 防护" },
+    summary: { en: "Request size limits, per-credential rate limits and immediate session revocation now protect the API.", zh: "API 现在具备请求大小限制、按凭证限流和即时会话失效保护。" },
+    points: [
+      { en: "Ordinary API bodies over 256 KB are refused before parsing; monitor imports keep their separate 4 MB limit.", zh: "普通 API 请求正文超过 256 KB 会在解析前被拒绝；监控导入仍使用单独的 4 MB 上限。" },
+      { en: "Each session, API key or authorized agent is limited to 300 reads or 120 writes in five minutes, including list and report endpoints.", zh: "每个登录会话、API 密钥或已授权代理在五分钟内的读取最多 300 次、写入最多 120 次，列表和报表端点也包含在内。" },
+      { en: "Password resets and other session revocation take effect immediately instead of after a short cache window.", zh: "重置密码及其他会话失效操作会立即生效，不再经过短暂的缓存窗口。" },
+      { en: "When email is not configured, logs contain only a masked recipient and the subject, never reset links or message bodies.", zh: "未配置邮件发送时，日志只包含脱敏收件人和主题，不会包含重置链接或邮件正文。" },
+      { en: "The operator reference now documents the database and its backups as the trust boundary for stored integration credentials.", zh: "运维参考文档现在明确说明，数据库及其备份是已保存集成凭证的信任边界。" },
+    ],
+  },
+  {
     id: "readiness-logs-metrics", date: "2026-12-15", edition: "community",
     title: { en: "Honest health checks, logs and metrics", zh: "更可靠的健康检查、日志与指标" },
     summary: { en: "The API separates liveness from readiness, logs as structured JSON with a request id, and exposes scheduler and delivery counters for Prometheus.", zh: "API 区分了存活与就绪检查，日志改为带请求 ID 的结构化 JSON，并提供供 Prometheus 抓取的调度与投递计数器。" },

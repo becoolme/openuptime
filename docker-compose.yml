@@ -14,7 +14,7 @@ services:
       # public origin users open in the browser (used for cookies and links in emails)
       BETTER_AUTH_URL: ${PUBLIC_URL:-http://localhost:8080}
       WEB_ORIGIN: ${PUBLIC_URL:-http://localhost:8080}
-      # optional: outgoing email (invitations, password reset, alerts). Without it emails are written to the log.
+      # optional: outgoing email (invitations, password reset, alerts). Without it only masked recipients and subjects are written to the log.
       EMAIL_FROM: ${EMAIL_FROM:-}
       RESEND_API_KEY: ${RESEND_API_KEY:-}
       SMTP_URL: ${SMTP_URL:-}

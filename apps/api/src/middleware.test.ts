@@ -1,8 +1,12 @@
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { getRequestListener } from "@hono/node-server";
 import { Hono } from "hono";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
+import { createApp } from "./app";
 import type { AppEnv } from "./env";
-import { rejectInAllProjects, requireManager, requireOrg, uuidParams } from "./middleware";
+import { API_BODY_LIMIT_BYTES, API_READ_LIMIT, API_SESSION_READ_LIMIT, API_WRITE_LIMIT, apiBodyLimit, credentialRateLimit, rejectInAllProjects, requireManager, requireOrg, uuidParams } from "./middleware";
 
 const call = async (role: string | null) => {
   const app = new Hono<AppEnv>();
@@ -130,5 +134,191 @@ describe("requireOrg with OAuth workspace grants", () => {
     const res = await request({ "x-workspace-id": "workspace-1" });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({ orgId: "workspace-1", grant: "all" });
+  });
+});
+
+describe("apiBodyLimit", () => {
+  const build = () => {
+    const hits: string[] = [];
+    const app = new Hono<AppEnv>();
+    app.use("*", apiBodyLimit);
+    app.post("/api/ordinary", async (c) => {
+      hits.push("ordinary");
+      await c.req.json();
+      return c.json({ ok: true });
+    });
+    app.post("/api/monitors/import", async (c) => {
+      hits.push("import");
+      await c.req.json();
+      return c.json({ ok: true });
+    });
+    const send = (path: string, size: number, method = "POST") =>
+      app.request(path, { method, headers: { "content-type": "application/json" }, body: JSON.stringify({ pad: "x".repeat(size) }) });
+    return { hits, post: send, send, app };
+  };
+
+  it("rejects an oversized ordinary JSON body with 413 before the handler parses it", async () => {
+    const { hits, post } = build();
+    const res = await post("/api/ordinary", API_BODY_LIMIT_BYTES);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "Request body too large" });
+    expect(hits).toEqual([]);
+  });
+
+  it("accepts ordinary bodies within the cap and leaves monitor imports to their larger route limit", async () => {
+    const { hits, post } = build();
+    expect((await post("/api/ordinary", 100)).status).toBe(200);
+    expect((await post("/api/monitors/import", API_BODY_LIMIT_BYTES)).status).toBe(200);
+    expect(hits).toEqual(["ordinary", "import"]);
+  });
+
+  it("exempts only exact POST import paths", async () => {
+    const { hits, send } = build();
+    expect((await send("/api/monitors/import/", API_BODY_LIMIT_BYTES)).status).toBe(413);
+    expect((await send("/api/monitors/import", API_BODY_LIMIT_BYTES, "PUT")).status).toBe(413);
+    expect(hits).toEqual([]);
+  });
+
+  it("caps a streamed body when no content-length header is present", async () => {
+    const { hits, app } = build();
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode(JSON.stringify({ pad: "x".repeat(API_BODY_LIMIT_BYTES) })));
+        controller.close();
+      },
+    });
+    const req = new Request("http://localhost/api/ordinary", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: stream,
+      duplex: "half",
+    } as RequestInit);
+    expect(req.headers.has("content-length")).toBe(false);
+    const res = await app.request(req);
+    expect(res.status).toBe(413);
+    expect(hits).toEqual([]);
+  });
+
+  it("is wired in front of the real auth handler", async () => {
+    const close = vi.fn(async () => {});
+    const database = {
+      repo: {},
+      authDatabase: {},
+      migrate: async () => [],
+      query: async () => [],
+      close,
+    };
+    const app = createApp((() => database) as never);
+    const res = await app.fetch(new Request("http://localhost/api/auth/sign-in/email", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ pad: "x".repeat(API_BODY_LIMIT_BYTES) }),
+    }), { DATABASE_URL: "postgres://unused", BETTER_AUTH_SECRET: "x".repeat(32), BETTER_AUTH_URL: "http://localhost", WEB_ORIGIN: "http://localhost" } as never);
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({ error: "Request body too large" });
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("applies through the Node request listener too", async () => {
+    const app = new Hono<AppEnv>();
+    let hit = false;
+    app.use("*", apiBodyLimit);
+    app.post("/api/ordinary", async (c) => {
+      hit = true;
+      await c.req.json();
+      return c.json({ ok: true });
+    });
+    const listener = getRequestListener((req) => app.fetch(req, {} as never));
+    const server = createServer(listener);
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const res = await fetch(`http://127.0.0.1:${port}/api/ordinary`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ pad: "x".repeat(API_BODY_LIMIT_BYTES) }),
+      });
+      expect(res.status).toBe(413);
+      expect(hit).toBe(false);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  });
+});
+
+describe("credentialRateLimit", () => {
+  const build = () => {
+    const counts = new Map<string, number>();
+    const repo = {
+      withinLimit: async (key: string, limit: number) => {
+        const count = (counts.get(key) ?? 0) + 1;
+        counts.set(key, count);
+        return count <= limit;
+      },
+    };
+    const app = new Hono<AppEnv>();
+    app.use("*", async (c, next) => {
+      c.set("repo", repo as never);
+      c.set("userId", "user-1");
+      const askedKind = c.req.header("x-test-kind");
+      const kind = askedKind === "session" || askedKind === "oauth" ? askedKind : "api-key";
+      const credential = c.req.header("x-test-key") ?? "key-a";
+      const userId = c.req.header("x-test-user") ?? "user-1";
+      c.set("requestPrincipal", {
+        ...(kind === "session" ? { kind, sessionId: credential } : kind === "oauth" ? { kind, clientId: credential } : { kind, credentialId: credential }),
+        userId,
+        orgId: "org",
+        projectId: "project",
+        allProjects: false,
+        projectScope: null,
+      } as never);
+      await next();
+    });
+    app.use("/api/*", credentialRateLimit);
+    app.get("/api/monitors", (c) => c.json([]));
+    app.post("/api/monitors", (c) => c.json({ ok: true }, 201));
+    return { app, counts };
+  };
+
+  it("limits expensive authenticated GETs per API key credential", async () => {
+    const { app, counts } = build();
+    for (let i = 0; i < API_READ_LIMIT; i++) expect((await app.request("/api/monitors")).status).toBe(200);
+    expect((await app.request("/api/monitors")).status).toBe(429);
+    expect([...counts.keys()]).toEqual(["api:read:key:key-a"]);
+    expect((await app.request("/api/monitors", { headers: { "x-test-key": "key-b" } })).status).toBe(200);
+  });
+
+  it("keys browser sessions by their session credential, not only by the shared user", async () => {
+    const { app, counts } = build();
+    const session = (id: string) => app.request("/api/monitors", { headers: { "x-test-kind": "session", "x-test-key": id } });
+    expect((await session("session-a")).status).toBe(200);
+    expect((await session("session-b")).status).toBe(200);
+    expect([...counts.keys()]).toEqual(["api:read:session:session-a", "api:read:session:session-b"]);
+  });
+
+  it("gives a browser session the larger dashboard read window", async () => {
+    const { app } = build();
+    const session = () => app.request("/api/monitors", { headers: { "x-test-kind": "session", "x-test-key": "session-a" } });
+    for (let i = 1; i < API_SESSION_READ_LIMIT; i++) await session();
+    expect((await session()).status).toBe(200);
+    expect((await session()).status).toBe(429);
+  });
+
+  it("keys authorized agents by OAuth client and user", async () => {
+    const { app, counts } = build();
+    const agent = (client: string, user = "user-1") => app.request("/api/monitors", { headers: { "x-test-kind": "oauth", "x-test-key": client, "x-test-user": user } });
+    expect((await agent("client-a")).status).toBe(200);
+    expect((await agent("client-b")).status).toBe(200);
+    expect((await agent("client-a", "user-2")).status).toBe(200);
+    expect([...counts.keys()]).toEqual(["api:read:oauth:client-a:user-1", "api:read:oauth:client-b:user-1", "api:read:oauth:client-a:user-2"]);
+  });
+
+  it("uses a separate write window for the same credential", async () => {
+    const { app } = build();
+    for (let i = 0; i < API_READ_LIMIT; i++) expect((await app.request("/api/monitors")).status).toBe(200);
+    expect((await app.request("/api/monitors")).status).toBe(429);
+    expect((await app.request("/api/monitors", { method: "POST" })).status).toBe(201);
+    for (let i = 1; i < API_WRITE_LIMIT; i++) expect((await app.request("/api/monitors", { method: "POST" })).status).toBe(201);
+    expect((await app.request("/api/monitors", { method: "POST" })).status).toBe(429);
   });
 });
