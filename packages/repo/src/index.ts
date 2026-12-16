@@ -982,11 +982,11 @@ export interface Repo {
    * sees the winner's record (a completed response to replay, or `in_progress`). A completed claim older than a day
    * and an `in_progress` claim abandoned for over five minutes can be claimed again.
    */
-  claimIdempotencyKey(input: IdempotencyInput): Promise<{ claimed: true } | { claimed: false; record: IdempotencyRecord }>;
-  /** Store the finished response on a claim this caller owns; a claim that is no longer `in_progress` is left alone. */
-  completeIdempotencyKey(input: IdempotencyInput, result: { status: number; body: string; contentType: string | null }): Promise<void>;
-  /** Drop an `in_progress` claim (the request failed or its response could not be stored), so a retry runs again. */
-  releaseIdempotencyKey(input: IdempotencyInput): Promise<void>;
+  claimIdempotencyKey(input: IdempotencyInput): Promise<{ claimed: true; claimId: string } | { claimed: false; record: IdempotencyRecord }>;
+  /** Store the finished response on the claim this caller owns (by `claimId`); anything else is left alone. */
+  completeIdempotencyKey(input: IdempotencyInput, claimId: string, result: { status: number; body: string; contentType: string | null }): Promise<void>;
+  /** Drop the caller's own `in_progress` claim (the request failed or its response could not be stored), so a retry runs again. */
+  releaseIdempotencyKey(input: IdempotencyInput, claimId: string): Promise<void>;
 }
 
 /** An open database: the repo plus the pieces that are tied to a specific backend. */

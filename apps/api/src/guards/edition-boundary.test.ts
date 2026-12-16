@@ -41,7 +41,7 @@ const SOURCE = /\.(tsx?|mjs|astro)$/;
 /** Import specifiers in single, double or backtick quotes (a template-literal dynamic import is still an import). */
 export const specifiers = (src: string) =>
   [...src.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
-const hostedSpecifier = /(^|\/)(cloud|edge)(\/|$)|worker\.cloud|wrangler\.(cloud|edge)|changelog-cloud/;
+export const hostedSpecifier = /(^|\/)(cloud|edge)(\/|$|\.)|worker\.cloud|wrangler\.(cloud|edge)|changelog-cloud/;
 
 /**
  * The hosted branch merges `main` and legitimately holds the hosted files, so these checks only apply on `main` and its
@@ -146,6 +146,9 @@ describe("hosted path and import detection", () => {
     expect(specifiers('const m = await import(`./cloud/billing.js`);')).toEqual(["./cloud/billing.js"]);
     expect(specifiers("const m = await import(`../edge/${name}.js`);")).toEqual(["../edge/${name}.js"]);
     expect(specifiers('import(`./worker.cloud.ts`)')).toEqual(["./worker.cloud.ts"]);
+    expect(hostedSpecifier.test("./cloud/billing.js")).toBe(true);
+    expect(hostedSpecifier.test("./edge.js")).toBe(true);
+    expect(hostedSpecifier.test("./cloudflare-tools.js")).toBe(false);
   });
 
   it("keeps the hosted-only path list sorted, unique, and governed", () => {

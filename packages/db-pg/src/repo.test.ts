@@ -1455,25 +1455,38 @@ describe.skipIf(!url)("monitor caps and idempotency claims", () => {
 
   it("claims, completes, replays, and releases idempotency keys", async () => {
     const claim = { scope: "session:user-1", organizationId: orgId, method: "POST", path: "/api/monitors", key: `k-${crypto.randomUUID()}`, requestHash: "hash-a" };
-    expect(await repo.claimIdempotencyKey(claim)).toEqual({ claimed: true });
+    const first = await repo.claimIdempotencyKey(claim);
+    expect(first).toMatchObject({ claimed: true });
+    if (!first.claimed) throw new Error("unreachable");
+    const claimId = first.claimId;
+    expect(claimId).toBeTruthy();
 
     const concurrent = await repo.claimIdempotencyKey(claim);
     expect(concurrent).toMatchObject({ claimed: false, record: { state: "in_progress", requestHash: "hash-a" } });
 
-    await repo.completeIdempotencyKey(claim, { status: 201, body: '{"id":"m1"}', contentType: "application/json" });
+    await repo.completeIdempotencyKey(claim, claimId, { status: 201, body: '{"id":"m1"}', contentType: "application/json" });
     expect(await repo.claimIdempotencyKey(claim)).toMatchObject({
       claimed: false,
       record: { state: "completed", requestHash: "hash-a", responseStatus: 201, responseBody: '{"id":"m1"}' },
     });
 
     // releasing a completed claim changes nothing; a released in-progress claim can be claimed again
-    await repo.releaseIdempotencyKey(claim);
+    await repo.releaseIdempotencyKey(claim, claimId);
     expect(await repo.claimIdempotencyKey(claim)).toMatchObject({ claimed: false, record: { state: "completed" } });
 
     const other = { ...claim, key: `${claim.key}-released` };
-    expect(await repo.claimIdempotencyKey(other)).toEqual({ claimed: true });
-    await repo.releaseIdempotencyKey(other);
-    expect(await repo.claimIdempotencyKey(other)).toEqual({ claimed: true });
+    const released = await repo.claimIdempotencyKey(other);
+    expect(released).toMatchObject({ claimed: true });
+    if (!released.claimed) throw new Error("unreachable");
+    await repo.releaseIdempotencyKey(other, released.claimId);
+    expect(await repo.claimIdempotencyKey(other)).toMatchObject({ claimed: true });
+
+    // completing with a claim id that is not the owner's touches nothing
+    const stray = { ...claim, key: `${claim.key}-stray` };
+    const strayClaim = await repo.claimIdempotencyKey(stray);
+    if (!strayClaim.claimed) throw new Error("unreachable");
+    await repo.completeIdempotencyKey(stray, crypto.randomUUID(), { status: 500, body: "nope", contentType: null });
+    expect(await repo.claimIdempotencyKey(stray)).toMatchObject({ claimed: false, record: { state: "in_progress", requestHash: "hash-a" } });
 
     // the same key and scope with a different request is distinguishable by its hash
     const clash = await repo.claimIdempotencyKey({ ...claim, requestHash: "hash-b" });

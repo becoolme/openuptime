@@ -2182,7 +2182,7 @@ export function createRepo(db: DbExecutor): Repo {
         const inserted = await db.insert(schema.idempotencyKey).values(input)
           .onConflictDoNothing({ target: [schema.idempotencyKey.scope, schema.idempotencyKey.organizationId, schema.idempotencyKey.method, schema.idempotencyKey.path, schema.idempotencyKey.key] })
           .returning({ id: schema.idempotencyKey.id });
-        if (inserted.length) return { claimed: true as const };
+        if (inserted.length) return { claimed: true as const, claimId: inserted[0].id };
         const [existing] = await db.select().from(schema.idempotencyKey).where(and(...keys));
         if (!existing) continue; // the winner released it between the two calls: claim again
         const ageMs = Date.now() - existing.createdAt.getTime();
@@ -2200,13 +2200,14 @@ export function createRepo(db: DbExecutor): Repo {
       // Lost three races in a row: answer as in-progress on this very request; the caller can simply retry.
       return { claimed: false as const, record: { state: "in_progress" as const, requestHash: input.requestHash, responseStatus: null, responseBody: null, responseContentType: null, createdAt: new Date() } };
     },
-    async completeIdempotencyKey(input, result) {
+    async completeIdempotencyKey(input, claimId, result) {
+      // scoped to this caller's claim row: a claim an abandoned predecessor left behind must not complete its replacement
       await db.update(schema.idempotencyKey)
         .set({ state: "completed", responseStatus: result.status, responseBody: result.body, responseContentType: result.contentType, completedAt: new Date() })
-        .where(and(eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
+        .where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
     },
-    async releaseIdempotencyKey(input) {
-      await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
+    async releaseIdempotencyKey(input, claimId) {
+      await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
     },
   };
   return repo;

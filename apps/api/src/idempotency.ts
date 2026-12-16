@@ -31,6 +31,32 @@ async function sha256(bytes: ArrayBuffer): Promise<string> {
   return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+/** Read a clone of the request body up to `max` bytes; null when it is larger (chunked bodies carry no length to check first). */
+async function readBounded(request: Request, max: number): Promise<ArrayBuffer | null> {
+  const body = request.clone().body;
+  if (!body) return new ArrayBuffer(0);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return bytes.buffer;
+}
+
 export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
   if (c.req.method !== "POST" || !IDEMPOTENT_PATHS.has(c.req.path)) return next();
   const key = c.req.header("idempotency-key");
@@ -38,11 +64,12 @@ export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
   if (!KEY.test(key)) return c.json({ error: "Invalid Idempotency-Key", code: "invalid_idempotency_key" }, 400);
   const principal = c.get("requestPrincipal");
   if (!principal) return next(); // behind requireOrg this is unreachable; never scope a claim to an unverified caller
-  const length = Number(c.req.header("content-length") ?? 0);
-  if (length > MAX_BODY_BYTES) return next();
+  if (Number(c.req.header("content-length") ?? 0) > MAX_BODY_BYTES) return next();
   const scope = principal.kind === "session" ? `session:${principal.userId}` : principal.kind === "api-key" ? `api-key:${principal.credentialId}` : `oauth:${principal.clientId}:${principal.userId}`;
   const input = { scope, organizationId: principal.orgId, method: c.req.method, path: c.req.path, key, requestHash: "" };
-  input.requestHash = await sha256(await c.req.raw.clone().arrayBuffer());
+  const rawBody = await readBounded(c.req.raw, MAX_BODY_BYTES);
+  if (rawBody === null) return next(); // too large to hash and store: run the request without a claim, as if no key was sent
+  input.requestHash = await sha256(rawBody);
   const repo = c.get("repo");
   const claim = await repo.claimIdempotencyKey(input);
   if (!claim.claimed) {
@@ -61,22 +88,28 @@ export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
     }
     return c.json({ error: "A request with this Idempotency-Key is still in progress; retry it", code: "idempotency_in_progress" }, 409);
   }
+  const { claimId } = claim;
   try {
     await next();
   } catch (e) {
-    await repo.releaseIdempotencyKey(input).catch(() => {});
+    await repo.releaseIdempotencyKey(input, claimId).catch(() => {});
     throw e;
   }
   const status = c.res.status;
   // a server error may be transient: release the key so the retry runs again instead of replaying a failure
   if (status >= 500) {
-    await repo.releaseIdempotencyKey(input).catch(() => {});
+    await repo.releaseIdempotencyKey(input, claimId).catch(() => {});
+    return;
+  }
+  if (Number(c.res.headers.get("content-length") ?? 0) > MAX_STORED_RESPONSE) {
+    await repo.releaseIdempotencyKey(input, claimId).catch(() => {});
     return;
   }
   const body = await c.res.clone().text().catch(() => null);
   if (body === null || body.length > MAX_STORED_RESPONSE) {
-    await repo.releaseIdempotencyKey(input).catch(() => {});
+    await repo.releaseIdempotencyKey(input, claimId).catch(() => {});
     return;
   }
-  await repo.completeIdempotencyKey(input, { status, body, contentType: c.res.headers.get("content-type") }).catch((e) => console.error("could not store idempotency response", e));
+  // the stored response lives in this same database for a day, like the record it describes; it is never served to anyone but the claiming credential
+  await repo.completeIdempotencyKey(input, claimId, { status, body, contentType: c.res.headers.get("content-type") }).catch((e) => console.error("could not store idempotency response", e));
 });

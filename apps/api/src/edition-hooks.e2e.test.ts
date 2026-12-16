@@ -82,6 +82,7 @@ describe.skipIf(!url)("edition periodic and audit hooks", () => {
     }
   });
 
+  // run-checks also runs every due monitor in the shared test database inline, which takes as long as it takes
   it("runs periodic after run-checks, and a failure does not fail the tick", async () => {
     const h = harness();
     await h.signup();
@@ -99,5 +100,5 @@ describe.skipIf(!url)("edition periodic and audit hooks", () => {
     } finally {
       error.mockRestore();
     }
-  });
+  }, 120_000);
 });
