@@ -17,6 +17,7 @@ You need Node 22+, pnpm and a Postgres database. See the README for the full pic
 ## Before you open a pull request
 
 ```bash
+pnpm lint
 pnpm typecheck
 pnpm --filter @openuptime/web test
 DATABASE_URL=postgres://… pnpm --filter @openuptime/db-pg test            # a migrated, disposable database
