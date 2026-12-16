@@ -170,11 +170,23 @@ export function createRepo(db: DbExecutor): Repo {
     return n;
   }
 
-  /** The body of `updateMonitor`, on a caller's transaction so the cap check can share it. */
-  async function applyMonitorPatch(tx: Tx, orgId: string, id: string, scope: Scope, patch: Parameters<Repo["updateMonitor"]>[3]) {
+  /**
+   * The body of `updateMonitor`, on a caller's transaction so the cap check can share it. With `maxActive` set, a
+   * patch that would start counting a monitor that does not count yet is refused under the row lock, before any write.
+   */
+  async function applyMonitorPatch(tx: Tx, orgId: string, id: string, scope: Scope, patch: Parameters<Repo["updateMonitor"]>[3], maxActive?: number | null) {
     const [current] = await tx.select().from(schema.monitor)
       .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId))).for("update");
     if (!current) return null;
+    if (maxActive !== undefined && maxActive !== null) {
+      const [server] = await tx.select({ id: schema.server.id }).from(schema.server).where(and(eq(schema.server.monitorId, id), eq(schema.server.organizationId, orgId)));
+      const before = current.status !== "paused" && !server;
+      const afterStatus = patch.status ?? (patch.paused === true ? "paused" : patch.paused === false && current.status === "paused" ? "pending" : current.status);
+      if (!before && afterStatus !== "paused" && !server) {
+        const active = await countedMonitors(tx, orgId);
+        if (active + 1 > maxActive) return { limit: { active, max: maxActive } };
+      }
+    }
     // Only actual changes to measurement or freshness invalidate observation coverage.
     const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
     const effective = { ...patch };
@@ -641,25 +653,14 @@ export function createRepo(db: DbExecutor): Repo {
       });
     },
     async updateMonitor(orgId, id, scope, patch) {
-      return db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
+      const row = await db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
+      return row && "limit" in row ? null : row; // no cap was passed, so a limit cannot occur
     },
     async updateMonitorWithinCap(orgId, id, scope, patch, maxActive) {
       if (maxActive === null) return db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
       return db.transaction(async (tx) => {
         await monitorCapLock(tx, orgId);
-        const [current] = await tx.select({ status: schema.monitor.status }).from(schema.monitor)
-          .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId)));
-        if (!current) return null;
-        const [server] = await tx.select({ id: schema.server.id }).from(schema.server).where(and(eq(schema.server.monitorId, id), eq(schema.server.organizationId, orgId)));
-        const serverBacked = !!server;
-        const before = current.status !== "paused" && !serverBacked;
-        const afterStatus = patch.status ?? (patch.paused === true ? "paused" : patch.paused === false && current.status === "paused" ? "pending" : current.status);
-        const after = afterStatus !== "paused" && !serverBacked;
-        if (!before && after) {
-          const active = await countedMonitors(tx, orgId);
-          if (active + 1 > maxActive) return { limit: { active, max: maxActive } };
-        }
-        return applyMonitorPatch(tx, orgId, id, scope, patch);
+        return applyMonitorPatch(tx, orgId, id, scope, patch, maxActive);
       });
     },
     async deleteMonitor(orgId, id, scope) {

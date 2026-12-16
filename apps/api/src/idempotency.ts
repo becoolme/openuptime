@@ -4,8 +4,9 @@ import type { AppEnv } from "./env";
 /**
  * `Idempotency-Key` support for create endpoints, so a retried POST (a dropped connection, a timeout) answers with
  * the first response instead of creating a second record. The first request claims the key, runs, and stores its
- * response for a day; a retry with the same key and body replays it, the same key with a different body is refused,
- * and a concurrent duplicate is told to retry. Without the header nothing changes.
+ * successful response for a day; a retry with the same key and body replays it, the same key with a different body is
+ * refused, and a concurrent duplicate is told to retry. A request the handler refuses claims nothing once it is done,
+ * so its key can be retried. Without the header nothing changes.
  *
  * Registered behind `requireOrg`, so the claim is scoped to the verified credential and workspace. Import is not
  * listed: it is already retry-safe through its unique source identity.
@@ -96,8 +97,9 @@ export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
     throw e;
   }
   const status = c.res.status;
-  // a server error may be transient: release the key so the retry runs again instead of replaying a failure
-  if (status >= 500) {
+  // only a successful creation is stored: a refusal (a validation error, a plan cap) releases the key, so the same
+  // key can be retried once its reason is gone instead of replaying that refusal for a day
+  if (status < 200 || status >= 300) {
     await repo.releaseIdempotencyKey(input, claimId).catch(() => {});
     return;
   }

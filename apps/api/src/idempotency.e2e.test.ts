@@ -102,6 +102,16 @@ describe.skipIf(!url)("Idempotency-Key on create endpoints", () => {
     expect((await two.json() as { id: string }).id).not.toBe((await one.json() as { id: string }).id);
   });
 
+  it("does not pin a key to a refused request: the corrected retry runs", async () => {
+    const cookie = await signup();
+    const key = `mon-${crypto.randomUUID()}`;
+    const bad = await raw("/api/monitors", { method: "POST", headers: { cookie, "content-type": "application/json", "idempotency-key": key }, body: JSON.stringify({ type: "heartbeat" }) });
+    expect(bad.status).toBe(400);
+    const fixed = await createMonitor(cookie, key, "Fixed after refusal");
+    expect(fixed.status).toBe(201);
+    expect(fixed.headers.get("idempotency-replayed")).toBeNull();
+  });
+
   it("replays a created workspace too", async () => {
     const cookie = await signup();
     const key = `ws-${crypto.randomUUID()}`;
