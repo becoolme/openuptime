@@ -134,7 +134,7 @@ export const monitor = pgTable(
   (t) => [
     index("monitor_org_idx").on(t.organizationId),
     index("monitor_due_idx").on(t.nextCheckAt).where(sql`${t.paused} = false`),
-    index("monitor_heartbeat_token_idx").on(t.heartbeatToken),
+    uniqueIndex("monitor_heartbeat_token_idx").on(t.heartbeatToken),
     uniqueIndex("monitor_import_source_unique").on(t.organizationId, t.projectId, t.importSource, t.importSourceId),
     foreignKey({ name: "monitor_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
   ],

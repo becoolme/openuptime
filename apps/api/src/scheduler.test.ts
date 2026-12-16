@@ -4,6 +4,7 @@ import { configureProbes } from "./probes";
 import { resetSelfCheck } from "@openuptime/kit/selfcheck";
 import { unmetered, type Entitlements } from "./entitlements";
 import { MESSAGE_SIZE, checkOne, diagnosticsOf, resolveIncident, nextAfter, processCheckMessage, runDueChecks, slotOf, type CheckMessage } from "./scheduler";
+import { setPingRunner } from "./ping";
 
 describe("runDueChecks", () => {
   it("packs due monitors into queue messages, each monitor exactly once", async () => {
@@ -313,6 +314,22 @@ const hb = (over: Partial<Monitor> = {}) =>
   ({ id: "m1", organizationId: "o", projectId: "p", name: "API", type: "heartbeat", target: "", intervalSec: 60, graceSec: 30, status: "up", consecutiveFailures: 0, consecutiveSlow: 0, failureThreshold: 1, slowThresholdMs: 1000, slowAlertAfter: 3, channelIds: [], paused: false, ...over }) as Monitor;
 
 describe("checkOne", () => {
+  it("reports whether a check was attempted, so a prober that cannot run it is not charged for", async () => {
+    const { repo } = fakeRepo();
+    const record = vi.fn(); repo.recordCheck = record;
+    expect(await checkOne(repo, hb())).toBe(true);
+    expect(record).toHaveBeenCalled();
+    // the ping binary is missing here: the check is inconclusive, records nothing, and counts as not attempted
+    setPingRunner(async () => ({ code: null, stdout: "", stderr: "", killed: false, missing: true }));
+    try {
+      const ping = hb({ type: "ping", target: "93.184.216.34", timeoutMs: 2000, regions: ["auto"] });
+      expect(await checkOne(repo, ping)).toBe(false);
+      expect(record).toHaveBeenCalledTimes(1);
+    } finally {
+      setPingRunner(null);
+    }
+  });
+
   it("drops a fenced observation before recording history or changing incidents", async () => {
     const { repo, states, incidents } = fakeRepo();
     repo.recordObservation = async () => false;

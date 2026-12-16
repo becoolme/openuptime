@@ -290,6 +290,23 @@ async function dependencyProblem(c: Context<AppEnv>, projectId: string | null, s
   return refuse("Dependencies are nested too deeply", "dependency_cycle");
 }
 
+/**
+ * HTTP 400 when `channelIds` name a channel that does not exist in this workspace or belongs to another project
+ * (workspace-wide channels are fine in every project), or null. Mirrors the escalation check in routes/projects.ts.
+ */
+async function channelIdsProblem(c: Context<AppEnv>, projectId: string | null, channelIds: string[]) {
+  const ids = [...new Set(channelIds)];
+  if (!ids.length) return null;
+  const found = await c.get("repo").channelsByIds(c.get("orgId"), ids);
+  const known = new Set(found.map((ch) => ch.id));
+  const unknown = ids.filter((id) => !known.has(id));
+  if (unknown.length) return c.json({ error: `Unknown alert channel: ${unknown.join(", ")}`, code: "unknown_channel" }, 400);
+  if (projectId && found.some((ch) => ch.projectId && ch.projectId !== projectId)) {
+    return c.json({ error: "An alert channel belongs to another project", code: "channel_wrong_project" }, 400);
+  }
+  return null;
+}
+
 /** HTTP 400 for a target that points at a private address (unless the deployment allows those), or null. */
 async function refuseTarget(c: Context<AppEnv>, type: string, target: string, regions: string[] = ["auto"]) {
   if (usesOnlyPrivateProbes(type, regions)) return null;
@@ -306,9 +323,9 @@ function withoutOAuthSecrets(config: McpConfig | null | undefined, o: { clientSe
   const { refreshToken: _refresh, clientSecret, ...oauth } = config.oauth;
   return { ...config, oauth: { ...oauth, ...(o.clientSecret || clientSecret === undefined ? {} : { clientSecret }) } };
 }
-/** Request headers and bodies (often tokens) are shown to owners and admins only. */
-const shown = async <T extends { headers?: Record<string, string> | null; requestBody?: string | null; type?: string; mcpConfig?: McpConfig | null; apiFlow?: import("@openuptime/repo").ApiFlow | null }>(c: Context<AppEnv>, rows: T[]): Promise<T[]> =>
-  (await isManager(c)) ? rows.map((m) => m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) : rows.map((m) => ({ ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}), ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}), ...(m.apiFlow ? { apiFlow: maskFlow(m.apiFlow) } : {}) }));
+/** Request headers and bodies (often tokens), heartbeat ping tokens and OAuth secrets are shown to owners and admins only. */
+const shown = async <T extends { headers?: Record<string, string> | null; requestBody?: string | null; type?: string; mcpConfig?: McpConfig | null; apiFlow?: import("@openuptime/repo").ApiFlow | null; heartbeatToken?: string | null }>(c: Context<AppEnv>, rows: T[]): Promise<T[]> =>
+  (await isManager(c)) ? rows.map((m) => m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) : rows.map((m) => ({ ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}), ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}), ...(m.apiFlow ? { apiFlow: maskFlow(m.apiFlow) } : {}), ...(m.heartbeatToken ? { heartbeatToken: null } : {}) }));
 
 /** Source fields that look like credentials: a record carrying one is refused rather than imported without its authentication. */
 const CREDENTIAL_KEY = /auth|user|pass|secret|token|cred|bearer|oauth/i;
@@ -368,6 +385,12 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
     // Never turn a secret placeholder or unsupported authentication into an unauthenticated monitor.
     if (r.headers && typeof r.headers === "object" && Object.values(r.headers).some((v) => v === MASK)) { row.error = "Masked headers cannot be restored; supply original credentials"; continue; }
     if (Object.keys(r).some((k) => !FIELD_KEYS.includes(k) && !aliases.has(k) && (k === "body" || CREDENTIAL_KEY.test(k)) && r[k] != null && r[k] !== "")) { row.error = "Unsupported authentication or request body; map it explicitly before importing"; continue; }
+    // source channel references are not carried over (see the warning below), so an id from another workspace is simply
+    // dropped; an id naming this workspace's channel of another project is refused outright
+    if (Array.isArray(r.channelIds) && r.channelIds.length && r.channelIds.every((id): id is string => typeof id === "string")) {
+      const found = await c.get("repo").channelsByIds(c.get("orgId"), [...new Set(r.channelIds)]);
+      if (found.some((ch) => ch.projectId && ch.projectId !== c.get("projectId"))) { row.error = "channelIds: an alert channel belongs to another project"; continue; }
+    }
     if (Array.isArray(r.channelIds) && r.channelIds.length) row.warnings.push("Source channel references are not imported; destination auto-enabled channels apply");
     if (r.dependsOnMonitorId) row.warnings.push("Source monitor dependencies are not imported");
     if (v.type !== "heartbeat" && !v.target.trim()) { row.error = "target: required"; continue; }
@@ -442,6 +465,8 @@ export const monitors = new Hono<AppEnv>()
     if (badRegion) return badRegion;
     const badParent = await dependencyProblem(c, c.get("projectId"), null, v.dependsOnMonitorId);
     if (badParent) return badParent;
+    const badChannels = await channelIdsProblem(c, c.get("projectId"), v.channelIds);
+    if (badChannels) return badChannels;
     const refused = await overPlan(c, { add: 1, intervalSec: v.type === "heartbeat" ? undefined : v.intervalSec });
     if (refused) return refused;
     const channelIds = await withAutoChannels(repo, c.get("orgId"), c.get("projectId"), v.channelIds);
@@ -499,9 +524,8 @@ export const monitors = new Hono<AppEnv>()
     const manager = await isManager(c);
     if (action === "delete" && !manager) return c.json({ error: "Only workspace owners and admins can delete monitors" }, 403);
     if (action === "add_channels") {
-      const known = new Set((await repo.channelsToAlert(orgId, { channelIds, projectId: c.get("projectId"), withDisabled: true })).map((ch) => ch.id));
-      const unknown = channelIds.filter((id) => !known.has(id));
-      if (unknown.length) return c.json({ error: `Unknown alert channel: ${unknown.join(", ")}`, code: "unknown_channel" }, 400);
+      const badChannels = await channelIdsProblem(c, c.get("projectId"), channelIds);
+      if (badChannels) return badChannels;
     }
     const owned = new Set(await repo.ownedMonitorIds(orgId, ids, c.get("projectScope")));
     const rows = new Map((await repo.monitorsByIds([...owned])).map((m) => [m.id, m]));
@@ -642,6 +666,10 @@ export const monitors = new Hono<AppEnv>()
       const badParent = await dependencyProblem(c, current.projectId, current.id, v.dependsOnMonitorId);
       if (badParent) return badParent;
     }
+    if (v.channelIds !== undefined) {
+      const badChannels = await channelIdsProblem(c, stored.projectId ?? c.get("projectId"), v.channelIds);
+      if (badChannels) return badChannels;
+    }
     if (v.intervalSec !== undefined || v.paused === false) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (current) {
@@ -704,16 +732,32 @@ export const monitors = new Hono<AppEnv>()
       }
       if (!isRegionConfigured(region)) return c.json({ error: `Unknown region: ${region}`, code: "unknown_region", regions: [region] }, 400);
     }
+    // a manual check makes outbound requests at the caller's choosing, so one user can only ask so often
+    if (!(await repo.withinLimit(`manualcheck:${c.get("userId")}`, 20, 600))) {
+      return c.json({ error: "Too many manual checks, try again in a few minutes" }, 429);
+    }
     const cost = region !== undefined ? 1 : creditCost(m);
-    // a manual check is a request like any other: it takes a credit
-    if ((await c.get("entitlements").spendCredits(m.organizationId, cost)) < cost) {
+    const entitlements = c.get("entitlements");
+    // a metered workspace that cannot cover this check is refused before any probe runs; an unmetered balance is null
+    const balance = await entitlements.creditBalance(m.organizationId).catch(() => null);
+    if (balance && balance.limit - balance.used < cost) {
       return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
     }
     if (region === undefined) {
-      await checkOne(repo, m, c.get("entitlements"));
+      // a manual check is a request like any other: it takes a credit, but only when a check was actually attempted
+      if (!(await checkOne(repo, m, entitlements))) {
+        return c.json({ error: "The check could not run here", code: "probe_unreachable" }, 502);
+      }
+      if ((await entitlements.spendCredits(m.organizationId, cost)) < cost) {
+        return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
+      }
       return c.json({ ok: true });
     }
     const run = await runInRegion(region, m, repo);
+    // an unreachable probe attempted no check, so it is not charged
     if ("unreachable" in run) return c.json({ error: run.unreachable, code: "probe_unreachable", region }, 502);
+    if ((await entitlements.spendCredits(m.organizationId, cost)) < cost) {
+      return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
+    }
     return c.json({ ok: true, region, result: run.outcome });
   });
