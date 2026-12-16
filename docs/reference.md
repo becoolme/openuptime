@@ -18,6 +18,51 @@ in `apps/api/wrangler.jsonc`.
   To use one, set `OPENUPTIME_IMAGE` in `.env` (for example `ghcr.io/becoolme/openuptime:0.1.0`, or `:latest`), then
   run `docker compose pull && docker compose up -d`. Without it the compose file builds from source.
 
+## Observability
+
+Health, logs and metrics, for operators (and for the hosted edition's own monitoring):
+
+- **Liveness** `GET /live` (also `/api/live`, and `/health` / `/api/health`, kept as before): answers `{ok:true}` when the process is up. It never touches the database.
+- **Readiness** `GET /ready` (also `/api/ready`): runs `select 1` against
+  Postgres with a 2-second timeout and, where the process itself runs the scheduler loop (Docker/Node), also
+  requires a scheduler tick to have completed within the last 5 minutes. When either fails it answers HTTP 503
+  with `{ok:false, database:…, scheduler:{lastTickAt, ageMs, stale}}` instead of the old unconditional ok. The
+  Docker image's `HEALTHCHECK` points at `/ready`. On Workers the tick check does not apply (each isolate may
+  serve HTTP without running the cron tick), so the database answer is the readiness signal there. A probe
+  answers the same pair: `GET /live` for liveness and `GET /ready` only when it has a `PROBE_SECRET` and can
+  therefore accept signed checks; its plain `GET /` capability answer is unchanged.
+- **Logs** are one JSON object per line (`ts`, `level`, `msg`, plus fields; errors under `err` as name, message
+  and stack). Every HTTP request gets an id — a validated incoming `x-request-id`, else a generated one — echoed
+  in the `x-request-id` response header and carried by every log line the request causes, so an API error in the
+  log (`msg:"request failed"`, with method and path) can be matched to the response. Scheduler, delivery and
+  probe failures log the same way. When no mail transport is configured, an outgoing email is logged whole
+  (`to`, `subject`, `body`).
+- **Metrics** `GET /internal/metrics` returns Prometheus text exposition, gated by the `x-cron-secret` header
+  with `CRON_SECRET` like the other `/internal/*` routes. The counters and gauges describe the
+  claim → queue → check → deliver funnel, among others:
+
+  | Series | Meaning |
+  | --- | --- |
+  | `openuptime_checks_claimed_total` | monitors leased by scheduler ticks |
+  | `openuptime_checks_queued_total` | monitors handed to the check queue (queue mode) |
+  | `openuptime_check_outcomes_total{type,outcome}` | accepted checks by monitor type; outcome `ok`, `failed` or `inconclusive` |
+  | `openuptime_check_errors_total{type}` | checks that threw instead of producing an outcome |
+  | `openuptime_check_queue_depth` | checks waiting or running in this process (Node server) |
+  | `openuptime_delivery_retries_total{kind}` | failed deliveries claimed for retry by the retry sweep |
+  | `openuptime_delivery_exhausted_total{kind}` | deliveries given up on after their attempt budget |
+  | `openuptime_delivery_skipped_total{kind}` | deliveries deliberately not sent (allowance or policy said no) |
+  | `openuptime_credit_denials_total` | checks skipped because a workspace's credit allowance was used up |
+  | `openuptime_email_denials_total{reason}` | emails not sent; reason `quota` or `policy` |
+  | `openuptime_probe_unreachable_total{region}` | region runs a probe could not answer |
+  | `openuptime_probe_last_seen_timestamp_seconds{region}` | when a probe last answered a check |
+  | `openuptime_scheduler_ticks_total{outcome}` | scheduler ticks by `ok`/`error` |
+  | `openuptime_scheduler_last_tick_timestamp_seconds`, `openuptime_scheduler_tick_age_seconds`, `openuptime_scheduler_expected` | last completed tick and its age; `expected` is 1 where this process runs the scheduler loop |
+
+  A probe serves its own counters (`openuptime_probe_checks_total{type,outcome}`,
+  `openuptime_probe_refused_total{reason}`) at `GET /metrics`, with the probe secret as a bearer token. All counters are in memory: they reset when the
+  process restarts (per isolate on Workers), so scrape them into your metrics store rather than treating the
+  endpoint itself as the record.
+
 ## Cloudflare Free plan
 
 The Queue needs the Workers Paid plan. To run on the Free plan, delete the `queues` block from `apps/api/wrangler.jsonc`

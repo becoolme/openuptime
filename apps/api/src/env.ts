@@ -1,4 +1,5 @@
 import type { Database, Repo, Scope } from "@openuptime/repo";
+import type { Logger } from "@openuptime/kit/logger";
 import type { createAuth } from "./auth";
 import type { Entitlements } from "./entitlements";
 import type { CheckQueue } from "./scheduler";
@@ -95,6 +96,10 @@ export type RequestPrincipal = Readonly<RequestIdentity & {
 }>;
 
 export type Variables = {
+  /** Validated incoming `x-request-id`, or a generated one; echoed on the response and carried by every log line. */
+  requestId: string;
+  /** The structured logger bound to this request (its lines carry `requestId`). */
+  log: Logger;
   /** Present only after requireOrg has successfully verified identity, membership and selected project access. */
   requestPrincipal?: RequestPrincipal;
   statusResponsePrivate?: boolean;

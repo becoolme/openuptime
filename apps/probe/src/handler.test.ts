@@ -26,6 +26,31 @@ describe("probe handler", () => {
     expect(await res.json()).toMatchObject({ ok: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1"]) });
   });
 
+  it("separates liveness from readiness: a probe without a secret is live but not ready", async () => {
+    const live = await handleProbe(new Request("http://probe/live"), { secret: undefined, region: "fra1" });
+    expect(live.status).toBe(200);
+    expect(await live.json()).toMatchObject({ ok: true, region: "fra1" });
+    const ready = await handleProbe(new Request("http://probe/ready"), { secret: undefined, region: "fra1" });
+    expect(ready.status).toBe(503);
+    expect(await ready.json()).toMatchObject({ ok: false, ready: false });
+    const readyUp = await handleProbe(new Request("http://probe/api/probe/fra1/ready"), { secret, region: "fra1" });
+    expect(readyUp.status).toBe(200);
+    expect(await readyUp.json()).toMatchObject({ ok: true, ready: true, region: "fra1" });
+    // only the root and a region function's own paths: anything else ending in /live is the capability answer
+    expect(await (await handleProbe(new Request("http://probe/some/where/live"), { secret })).json()).toHaveProperty("capabilities");
+  });
+
+  it("serves probe counters as Prometheus text at /metrics", async () => {
+    await handleProbe(new Request("http://probe/", { method: "POST", body: "{}" }), { secret });
+    expect((await handleProbe(new Request("http://probe/metrics"), { secret })).status).toBe(401);
+    expect((await handleProbe(new Request("http://probe/metrics", { headers: { authorization: "Bearer wrong" } }), { secret })).status).toBe(401);
+    expect((await handleProbe(new Request("http://probe/metrics", { headers: { authorization: `Bearer ${secret}` } }), { secret: undefined })).status).toBe(401);
+    const res = await handleProbe(new Request("http://probe/api/probe/fra1/metrics", { headers: { authorization: `Bearer ${secret}` } }), { secret });
+    expect(res.status).toBe(200);
+    expect(res.headers.get("content-type")).toContain("text/plain");
+    expect(await res.text()).toContain('openuptime_probe_refused_total{reason="signature"}');
+  });
+
   it("is not an open proxy: unsigned, wrongly signed and stale requests are refused", async () => {
     const unsigned = await handleProbe(new Request("http://probe/", { method: "POST", body: JSON.stringify(check) }), { secret });
     expect(unsigned.status).toBe(401);

@@ -216,6 +216,9 @@ importers:
 
   packages/db-pg:
     dependencies:
+      '@openuptime/kit':
+        specifier: workspace:*
+        version: link:../kit
       '@openuptime/repo':
         specifier: workspace:*
         version: link:../repo

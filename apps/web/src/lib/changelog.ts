@@ -29,6 +29,20 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "readiness-logs-metrics", date: "2026-12-15", edition: "community",
+    title: { en: "Honest health checks, logs and metrics", zh: "更可靠的健康检查、日志与指标" },
+    summary: { en: "The API separates liveness from readiness, logs as structured JSON with a request id, and exposes scheduler and delivery counters for Prometheus.", zh: "API 区分了存活与就绪检查，日志改为带请求 ID 的结构化 JSON，并提供供 Prometheus 抓取的调度与投递计数器。" },
+    points: [
+      { en: "GET /live answers when the process is up, while GET /ready checks the database and, on Docker and Node, whether the scheduler ticked recently: with Postgres stopped, readiness fails while liveness still passes. /health keeps its old answer, up whenever the process is.", zh: "GET /live 只表示进程存活；GET /ready 会检查数据库，在 Docker 和 Node 上还会检查调度器最近是否运行过：Postgres 停机时就绪检查失败，存活检查仍然通过。/health 保持原样，进程存活即返回正常。" },
+      { en: "Docker healthchecks now use readiness, so a container whose database or scheduler is stuck is reported unhealthy instead of passing.", zh: "Docker 健康检查现在使用就绪检查，数据库或调度器卡住的容器会被报告为不健康，而不是继续假装正常。" },
+      { en: "Logs are one JSON object per line, and API errors carry the request id that the response returns in its x-request-id header.", zh: "日志每行一个 JSON 对象；接口报错会带上响应头 x-request-id 返回的同一个请求 ID。" },
+      { en: "GET /internal/metrics (with the cron secret) serves Prometheus counters for claimed and queued checks, check outcomes by type, delivery retries and exhaustion, credit and email denials, unreachable probes and queue depth.", zh: "GET /internal/metrics（需带定时任务密钥）以 Prometheus 格式提供计数器：已租约和已入队的检测、各类型检测结果、投递重试与放弃、额度与邮件拦截、不可达的探针和队列深度。" },
+      { en: "Probes answer /live and /ready too — ready only when they can accept signed checks — and serve their own counters at /metrics to callers holding the probe secret.", zh: "探针也提供 /live 和 /ready，只有能接受签名检测时才报告就绪，并在 /metrics 向持有探针密钥的调用方提供自己的计数器。" },
+    ],
+    cloud: { en: "The hosted service gets the same readiness endpoints and structured logs; there, readiness is the database answer (the platform runs the scheduler), and the in-memory counters restart with the worker, complementing platform analytics.", zh: "托管服务同样获得就绪接口和结构化日志；其中就绪以数据库响应为准（调度由平台触发），内存计数器会随 Worker 重启而重置，与平台分析互补。" },
+    link: { href: "/docs/self-host", label: { en: "Read the self-hosting docs", zh: "阅读自托管文档" } },
+  },
+  {
     id: "probe-resource-limits", date: "2026-12-15", edition: "community",
     title: { en: "Safer probe resource limits", zh: "更安全的探针资源限制" },
     summary: { en: "External probes now refuse oversized replies, repeated signed requests and excess concurrent checks.", zh: "外部探针现在会拒绝过大的回复、重复使用的签名请求以及过多的并发检测。" },

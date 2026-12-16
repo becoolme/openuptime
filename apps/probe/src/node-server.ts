@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import { createServer, type Server } from "node:http";
 import { handleProbe } from "./handler";
 import { send, toRequest } from "./node-adapter";
@@ -10,7 +11,7 @@ export function createProbeServer(o: { secret: string | undefined; region?: stri
     try {
       await send(res, await handleProbe(toRequest(req), o));
     } catch (e) {
-      console.error(e);
+      log.error("probe request failed", { err: e, method: req.method, url: req.url });
       if (!res.headersSent) res.statusCode = 500;
       res.end('{"error":"Probe failed"}');
     }

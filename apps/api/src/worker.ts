@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { OpenDatabase } from "@openuptime/repo";
 import { openDatabase } from "@openuptime/db-pg";
 import { createApp } from "./app";
@@ -32,6 +33,8 @@ export function createWorker(edition: Edition = community) {
         try {
           await runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env }));
           await runPeriodic(edition, { database, env });
+        } catch (e) {
+          log.error("scheduler tick failed", { err: e });
         } finally {
           await database.close(5);
         }
@@ -52,7 +55,7 @@ export function createWorker(edition: Edition = community) {
             await processCheckMessage(database.repo, msg.body, entitlements);
             msg.ack();
           } catch (e) {
-            console.error("check batch failed", e);
+            log.error("check batch failed", { err: e });
             msg.retry({ delaySeconds: 10 });
           }
         }

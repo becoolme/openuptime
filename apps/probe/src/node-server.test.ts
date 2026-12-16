@@ -70,6 +70,15 @@ describe("probe as a Node server", () => {
     expect(probe.requestTimeout).toBe(PROBE_REQUEST_TIMEOUT_MS);
   });
 
+  it("answers liveness and readiness over HTTP", async () => {
+    expect((await fetch(`${base}live`)).status).toBe(200);
+    const ready = await fetch(`${base}ready`);
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({ ok: true, ready: true, region: "test-region" });
+    expect((await fetch(`${base}metrics`)).status).toBe(401);
+    expect((await fetch(`${base}metrics`, { headers: { authorization: `Bearer ${secret}` } })).status).toBe(200);
+  });
+
   it("runs a signed check and returns the outcome", async () => {
     const res = await post({ type: "http", target: targetUrl, expectedStatus: 200, timeoutMs: 3000 });
     expect(res.status).toBe(200);

@@ -1,3 +1,4 @@
+import { log } from "./logger";
 /**
  * Web Bot Auth: HTTP checks sign their requests (RFC 9421, Ed25519) so a site behind a bot filter can verify they come
  * from this deployment instead of trusting a User-Agent or an IP range. Runs on Node and on Workers (WebCrypto only).
@@ -74,7 +75,7 @@ function signer(): Promise<Loaded | null> {
   if (!loaded || loaded.source !== source) {
     const value = load(current).catch((e) => {
       // a broken setting must not break checks: they go out unsigned, and the operator is told once
-      if (!warned) { warned = true; console.warn(`Web Bot Auth is off: ${(e as Error).message}`); }
+      if (!warned) { warned = true; log.warn(`Web Bot Auth is off: ${(e as Error).message}`); }
       return null;
     });
     loaded = { source, value };

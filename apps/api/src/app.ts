@@ -1,7 +1,7 @@
 import type { OpenDatabase } from "@openuptime/repo";
 import { isLang } from "./mail-i18n";
 import { pingAvailable } from "./ping";
-import { Hono } from "hono";
+import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, turnstile } from "./auth";
@@ -31,10 +31,28 @@ import { PROBE_TYPES } from "./regions";
 import { runDueChecks } from "./scheduler";
 import { acceptHeartbeat } from "./heartbeat";
 import { agent, servers } from "./routes/servers";
+import { currentRequestId, log, newRequestId, validRequestId, withRequestId } from "@openuptime/kit/logger";
+import { renderMetrics, schedulerStatus } from "./metrics";
+
+/** How long readiness waits for the database answer before it calls the database unreachable. */
+const READY_TIMEOUT_MS = 2000;
 
 export function createApp(openDatabase: OpenDatabase, options: { edition?: Edition } = {}) {
   const edition = options.edition ?? community;
   const app = new Hono<AppEnv>();
+
+  // Outermost: every request gets an id (a validated incoming one, else a fresh one), echoed back as
+  // `x-request-id` and carried by every structured log line this request causes, so an error can be followed
+  // from the response to the log. The header is set before downstream handlers run, so error and preflight
+  // responses carry it too.
+  app.use("*", async (c, next) => {
+    // Nested internal calls (MCP tools call the REST routes in-process) inherit the ambient id when they bring none.
+    const requestId = validRequestId(c.req.header("x-request-id")) ?? currentRequestId() ?? newRequestId();
+    c.set("requestId", requestId);
+    c.set("log", log.child({ requestId }));
+    c.header("x-request-id", requestId);
+    await withRequestId(requestId, next);
+  });
 
   // Web Bot Auth key directory: needs no database, so it is answered before one is opened
   app.get(DIRECTORY_PATH, async (c) => {
@@ -83,9 +101,40 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
 
   // Register after CORS and before the routes (auth and MCP included), so a response or exception from the hook still
   // carries CORS headers. CORS answers preflights itself, so they never reach the hook. Request cleanup remains the
-  // outermost middleware. The hook also sees /health and /internal/* requests.
+  // outermost middleware. The hook also sees /live, /ready, /health and /internal/* requests.
   if (edition.requestMiddleware) app.use("*", edition.requestMiddleware);
 
+  // Liveness is process-only: it answers even with the database down, so an orchestrator does not restart a
+  // process whose dependency is gone.
+  app.get("/live", (c) => c.json({ ok: true }));
+  app.get("/api/live", (c) => c.json({ ok: true }));
+  // Readiness needs the database (a `select 1` bounded by READY_TIMEOUT_MS) and, where this process runs the
+  // scheduler loop itself, a fresh scheduler tick. `/health` keeps its old process-only answer: public uptime
+  // monitors poll it, and each of their requests must not cost a database round trip.
+  const readiness = async (c: Context<AppEnv>) => {
+    const scheduler = schedulerStatus();
+    let databaseOk = true;
+    let dbError: unknown;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const query = c.get("database").query("select 1 as ok");
+      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("database query timed out")), READY_TIMEOUT_MS); });
+      await Promise.race([query, timeout]);
+    } catch (e) {
+      databaseOk = false;
+      dbError = e;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    const body = { ok: databaseOk && !scheduler.stale, database: databaseOk, scheduler: { lastTickAt: scheduler.lastTickAt, ageMs: scheduler.ageMs, stale: scheduler.stale } };
+    if (!body.ok) {
+      log.warn("readiness check failed", { databaseOk, schedulerStale: scheduler.stale, ...(dbError ? { err: dbError } : {}) });
+      return c.json(body, 503);
+    }
+    return c.json(body);
+  };
+  app.get("/ready", readiness);
+  app.get("/api/ready", readiness);
   app.get("/health", (c) => c.json({ ok: true }));
   app.get("/api/health", (c) => c.json({ ok: true }));
   const authInfo = (env: AppEnv["Bindings"]) => ({
@@ -174,6 +223,13 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
 
   // server agents report here with their project's install key; it can do nothing else
   app.route("/api/agent", agent);
+
+  // Prometheus text exposition of the in-process funnel counters (docs/reference.md): gated like the other
+  // internal routes, because counts and probe regions are operational detail, not public information.
+  app.get("/internal/metrics", (c) => {
+    if (!c.env.CRON_SECRET || !safeEqual(c.req.header("x-cron-secret"), c.env.CRON_SECRET)) return c.json({ error: "Forbidden" }, 403);
+    return c.text(renderMetrics(), 200, { "content-type": "text/plain; version=0.0.4; charset=utf-8" });
+  });
 
   // trigger checks from an external scheduler when Workers Cron is not available
   app.post("/internal/run-checks", async (c) => {
@@ -318,8 +374,15 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   app.route("/api", authed);
 
   app.onError((err, c) => {
-    if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
-    console.error(err);
+    // The log line carries the request id (ambient context and the response header agree), the method and path;
+    // the response itself never carries internals beyond the client's own HTTPException message.
+    const fields = { err, method: c.req.method, path: c.req.path };
+    const requestLog = c.get("log") ?? log;
+    if (err instanceof HTTPException) {
+      if (err.status >= 500) requestLog.error("request failed", fields);
+      return c.json({ error: err.message }, err.status);
+    }
+    requestLog.error("request failed", fields);
     return c.json({ error: "Internal error" }, 500);
   });
   return app;

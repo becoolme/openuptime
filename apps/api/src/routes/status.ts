@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import { zValidator } from "@hono/zod-validator";
 import type { IncidentUpdate, IncidentWithUpdates } from "@openuptime/repo";
 import { Hono, type Context } from "hono";
@@ -231,7 +232,7 @@ async function statusAccess(c: Context<AppEnv>, next: () => Promise<void>) {
   let access: Awaited<ReturnType<typeof policy>>;
   try { access = await policy(page, c.req.raw); }
   catch {
-    console.error("status page access policy unavailable");
+    log.error("status page access policy unavailable");
     return c.json({ error: "Unavailable" }, 503);
   }
   if (access?.allowed !== true) return c.json({ error: "Not found" }, 404);
@@ -409,7 +410,7 @@ export const publicStatus = new Hono<AppEnv>()
       brand: white ? page.title : undefined,
     });
     const subject = tr(lang, "Confirm your subscription to {title}", { title: page.title });
-    await sendEmail({ to: email, subject, fromName: white ? page.title : "OpenUptime", ...mail }).catch((e) => console.error("subscription email failed", e));
+    await sendEmail({ to: email, subject, fromName: white ? page.title : "OpenUptime", ...mail }).catch((e) => log.error("subscription email failed", e));
     return c.json({ ok: true });
   })
   // Confirming stays a GET so the link in the mail works in one click; it only ever sets a flag, so repeating it (or a mail

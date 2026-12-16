@@ -60,7 +60,7 @@ docker compose up -d --build</code></pre>
       <li><strong>Upgrade</strong>: with the published image, change the tag in <code>OPENUPTIME_IMAGE</code> if you pinned one, then <code>docker compose pull &amp;&amp; docker compose up -d</code>. Built from source: pull the new code, then <code>docker compose up -d --build</code>. Migrations run on start.</li>
       <li><strong>Backup</strong>: <code>docker compose exec -T postgres pg_dump -U openuptime -Fc openuptime &gt; openuptime.dump</code>. Restore steps are in <a href="/docs/backup">Backup and restore</a>.</li>
       <li><strong>Several containers</strong>: checks are leased with <code>FOR UPDATE SKIP LOCKED</code>, so more containers can share one database without duplicating checks.</li>
-      <li><strong>Logs</strong>: <code>docker compose logs -f openuptime</code>. A health endpoint is at <code>/health</code>.</li>
+      <li><strong>Logs</strong>: <code>docker compose logs -f openuptime</code> — one JSON object per line, with the request id from the <code>x-request-id</code> response header on API errors. Health endpoints: <code>/live</code> (process up; <code>/health</code> answers the same) and <code>/ready</code> (database and scheduler). Funnel metrics for Prometheus are at <code>/internal/metrics</code> with the <code>x-cron-secret</code> header.</li>
     </ul>
 
     <h2 id="cloudflare">Cloudflare Workers</h2>
@@ -296,7 +296,7 @@ docker compose up -d --build</code></pre>
       <li><strong>升级</strong>：使用发布镜像时，若固定了版本就修改 <code>OPENUPTIME_IMAGE</code> 的标签，再执行 <code>docker compose pull &amp;&amp; docker compose up -d</code>；从源码构建时拉取新代码后执行 <code>docker compose up -d --build</code>。迁移在启动时自动运行。</li>
       <li><strong>备份</strong>：<code>docker compose exec -T postgres pg_dump -U openuptime -Fc openuptime &gt; openuptime.dump</code>。恢复步骤见<a href="/docs/backup">备份与恢复</a>。</li>
       <li><strong>多个容器</strong>：检测通过 <code>FOR UPDATE SKIP LOCKED</code> 加租约，多个容器共用一个数据库也不会重复检测。</li>
-      <li><strong>日志</strong>：<code>docker compose logs -f openuptime</code>。健康检查接口为 <code>/health</code>。</li>
+      <li><strong>日志</strong>：<code>docker compose logs -f openuptime</code>，每行一个 JSON 对象，接口报错时带响应头 <code>x-request-id</code> 中的请求 ID。健康检查接口：<code>/live</code>（进程存活，<code>/health</code> 与之相同）和 <code>/ready</code>（数据库与调度器）。供 Prometheus 抓取的漏斗指标在 <code>/internal/metrics</code>，需带 <code>x-cron-secret</code> 请求头。</li>
     </ul>
 
     <h2 id="cloudflare-zh">Cloudflare Workers</h2>

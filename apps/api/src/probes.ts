@@ -1,3 +1,5 @@
+import { log } from "@openuptime/kit/logger";
+import { inc, setGauge } from "./metrics";
 import { prepareMcpOAuth, addOAuthTiming } from "./mcp-oauth";
 import { mcpToolsEqual } from "./mcp-monitor-schema";
 import { mcpObservationSchema } from "./mcp-config";
@@ -62,9 +64,9 @@ export function configureProbes(env: { PROBE_REGIONS?: string; PROBE_SECRET?: st
   if (key === configured) return;
   configured = key;
   const parsed = parseProbeRegions(env.PROBE_REGIONS);
-  for (const p of parsed.problems) console.warn(`probes: ${p}`);
+  for (const p of parsed.problems) log.warn(`probes: ${p}`);
   secret = env.PROBE_SECRET?.trim() ?? "";
-  if (parsed.regions.length && !secret) console.warn("probes: PROBE_REGIONS is set but PROBE_SECRET is not; regions stay disabled");
+  if (parsed.regions.length && !secret) log.warn("probes: PROBE_REGIONS is set but PROBE_SECRET is not; regions stay disabled");
   regions = new Map(secret ? parsed.regions.map((r) => [r.id, r] as const) : []);
 }
 
@@ -121,7 +123,12 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     return outcome.inconclusive ? { region, unreachable: input.type === "ping" && outcome.error ? outcome.error : "This location is offline" } : { region, outcome };
   }
   const probe = regions.get(region);
-  if (!probe) return { region, unreachable: "Region is not configured on this deployment" };
+  // Every path below that does not produce an outcome from the probe itself counts as unreachable for it.
+  // The label is clamped to configured-looking ids, so a stray region string can never grow the registry.
+  const probeLabel = REGION_ID.test(region) ? region : "unconfigured";
+  const lost = (unreachable: string): RegionRun => { inc("openuptime_probe_unreachable_total", 1, { region: probeLabel }); return { region, unreachable }; };
+  const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region: probeLabel }); return { region, outcome }; };
+  if (!probe) return lost("Region is not configured on this deployment");
   const body = JSON.stringify({
     nonce: crypto.randomUUID(),
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,
@@ -137,7 +144,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       const health = await fetch(probe.url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
       const advertised: unknown = health.ok ? JSON.parse(await readCapped(health, 4096)) : null;
       if (!health.ok) void health.body?.cancel();
-      if (!Array.isArray((advertised as {capabilities?: unknown} | null)?.capabilities) || !(advertised as {capabilities: unknown[]}).capabilities.includes(MCP_MONITOR_CAPABILITY)) return { region, unreachable: "Probe upgrade required for MCP monitoring" };
+      if (!Array.isArray((advertised as {capabilities?: unknown} | null)?.capabilities) || !(advertised as {capabilities: unknown[]}).capabilities.includes(MCP_MONITOR_CAPABILITY)) return lost("Probe upgrade required for MCP monitoring");
     }
     // Old probes ignore unknown fields: verify support BEFORE sending a payload. A positive answer is remembered
     // briefly so every check does not pay for a second request; a rolled-back probe is noticed within CAPABILITY_TTL_MS.
@@ -159,7 +166,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       for (const [cap, missing] of unknown) {
         if (!Array.isArray(advertised) || !advertised.includes(cap)) {
           capable.delete(`${probe.url} ${cap}`);
-          return { region, unreachable: missing };
+          return lost(missing);
         }
         capable.set(`${probe.url} ${cap}`, Date.now() + CAPABILITY_TTL_MS);
       }
@@ -175,16 +182,16 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     });
     if (!res.ok) {
       await res.body?.cancel();
-      return { region, unreachable: `Probe answered ${res.status}` };
+      return lost(`Probe answered ${res.status}`);
     }
     const answer = await (async () => { try { return JSON.parse(await readCapped(res, input.type === "mcp" ? 5 * 1024 * 1024 : 64 * 1024)); } catch { return null; } })();
     // the probe could not even reach the internet: that says nothing about the target, same as a probe we cannot reach
-    if ((answer as { inconclusive?: unknown } | null)?.inconclusive === true) return { region, unreachable: "Probe is offline" };
+    if ((answer as { inconclusive?: unknown } | null)?.inconclusive === true) return lost("Probe is offline");
     const outcome = outcomeOf(answer);
-    return outcome && (input.type !== "mcp" || outcome.mcp) ? { region, outcome } : { region, unreachable: "Probe answered with something that is not a result" };
+    return outcome && (input.type !== "mcp" || outcome.mcp) ? answered(outcome) : lost("Probe answered with something that is not a result");
   } catch (e) {
     const err = e as Error;
-    return { region, unreachable: err.name === "TimeoutError" ? "Probe did not answer in time" : `Probe unreachable: ${err.message}` };
+    return lost(err.name === "TimeoutError" ? "Probe did not answer in time" : `Probe unreachable: ${err.message}`);
   }
 }
 
@@ -251,8 +258,8 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
     return { out, results: [regionResult({ region: AUTO, ...out })] };
   }
   const runs = await Promise.all(regions.map((r) => runInRegion(r, m, repo)));
-  const lost = runs.flatMap((r) => ("unreachable" in r ? [`${r.region}: ${r.unreachable}`] : []));
-  if (lost.length) console.warn(`probes unavailable for ${m.id}: ${lost.join("; ")}`);
+  const unavailable = runs.flatMap((r) => ("unreachable" in r ? [{ region: r.region, reason: r.unreachable }] : []));
+  if (unavailable.length) log.warn("probes unavailable", { monitorId: m.id, unavailable });
   const combined = combine(runs, m.minRegionsFailing);
   if (combined) {
     if (m.type === "mcp") return combineMcp(runs, combined, m);

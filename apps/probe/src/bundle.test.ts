@@ -33,7 +33,7 @@ beforeAll(async () => {
     child.on("error", reject);
     child.on("exit", (code) => reject(new Error(`probe exited with ${code}`)));
     child.stdout!.on("data", (d: Buffer) => {
-      const m = /listening on [\d.]+:(\d+)/.exec(String(d));
+      const m = /"msg":"probe listening".*?"port":(\d+)/.exec(String(d));
       if (m) resolve(`http://127.0.0.1:${m[1]}/`);
     });
   });

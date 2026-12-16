@@ -121,7 +121,7 @@ describe("housekeeping", () => {
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
       await runDueChecks(repo);
       expect(stuck).toBe(1);
-      expect(error).toHaveBeenCalledWith("hourly housekeeping failed", expect.any(Error));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('"msg":"hourly housekeeping failed"'));
     } finally {
       error.mockRestore();
       vi.useRealTimers();
@@ -141,8 +141,8 @@ describe("housekeeping", () => {
       vi.setSystemTime(new Date("2026-01-01T00:05:00Z"));
       await runDueChecks(repo);
       expect(asked).toEqual([{ transactionSec: 300, overdueSec: 600 }]);
-      expect(error).toHaveBeenCalledWith("ended 2 database sessions stuck in a transaction");
-      expect(error).toHaveBeenCalledWith("3 monitors are more than 10 minutes overdue");
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('"ended":2'));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('"overdue":3'));
     } finally {
       error.mockRestore();
       vi.useRealTimers();
@@ -470,7 +470,7 @@ describe("checkOne noise rules", () => {
   afterEach(() => vi.restoreAllMocks());
 
   it("opens nothing during maintenance, keeps the status, and still resolves an open incident when the check passes", async () => {
-    const quiet = vi.spyOn(console, "info").mockImplementation(() => {});
+    const quiet = vi.spyOn(console, "log").mockImplementation(() => {});
     const { repo, incidents, states } = fakeRepo({ maintenance: true });
     await checkOne(repo, hb());
     expect(incidents).toHaveLength(0);
@@ -481,7 +481,7 @@ describe("checkOne noise rules", () => {
   const parent = (status: Monitor["status"]) => ({ id: "parent", status, organizationId: "o", projectId: "p" }) as Monitor;
 
   it("records the child as down but opens no incident while its dependency is down", async () => {
-    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const { repo, incidents, states } = fakeRepo({ monitors: [parent("down")] });
     await checkOne(repo, hb({ dependsOnMonitorId: "parent" }));
     expect(incidents).toHaveLength(0);
@@ -507,7 +507,7 @@ describe("checkOne noise rules", () => {
   });
 
   it("does not open it late while the dependency is still down", async () => {
-    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     const { repo, incidents } = fakeRepo({ monitors: [parent("down")] });
     await checkOne(repo, hb({ dependsOnMonitorId: "parent", status: "down", consecutiveFailures: 5 }));
     expect(incidents).toHaveLength(0);
@@ -779,7 +779,7 @@ describe("checkOne across regions", () => {
   });
 
   it("does not open a latency incident during maintenance, and resolves the outage once checks pass", async () => {
-    vi.spyOn(console, "info").mockImplementation(() => {});
+    vi.spyOn(console, "log").mockImplementation(() => {});
     probes({ "us-east": { ok: true }, "eu-central": { ok: true }, "ap-southeast": { ok: true } });
     const slow = fakeRepo({ maintenance: true });
     await checkOne(slow.repo, web({ slowAlertAfter: 1, slowThresholdMs: 1 }));
@@ -804,7 +804,7 @@ describe("checkOne across regions", () => {
   });
 
   it("waits for the agreed number of regions and says so", async () => {
-    const info = vi.spyOn(console, "info").mockImplementation(() => {});
+    const info = vi.spyOn(console, "log").mockImplementation(() => {});
     probes({ "us-east": { ok: true }, "eu-central": { ok: false }, "ap-southeast": { ok: false } });
     const { repo, incidents } = repoWithRecords();
     await checkOne(repo, web({ minRegionsFailing: 3 }));

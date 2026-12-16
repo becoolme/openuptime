@@ -1,3 +1,4 @@
+import { log } from "./logger";
 /**
  * Is it the target that is down, or is it us? A check that fails at the network level (DNS, connect, timeout) says
  * nothing about the target when the machine running it has lost its own connection. Before such a failure is recorded
@@ -28,7 +29,7 @@ export function configureSelfCheck(value: string | undefined) {
     return;
   }
   const urls = value.split(",").map((u) => u.trim()).filter((u) => /^https?:\/\//i.test(u));
-  if (!urls.length) console.warn("SELFCHECK_URLS has no valid http(s) URL; using the default reference URLs. Set it to an empty value to switch the self-check off.");
+  if (!urls.length) log.warn("SELFCHECK_URLS has no valid http(s) URL; using the default reference URLs. Set it to an empty value to switch the self-check off.");
   configured = urls.length ? urls : undefined;
 }
 

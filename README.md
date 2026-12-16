@@ -160,7 +160,7 @@ Deploy the API first: the web Worker binds to it by name.
 ### 7. Check it
 
 ```bash
-curl https://status.example.com/api/health    # {"ok":true}
+curl https://status.example.com/api/ready     # {"ok":true,"database":true,"scheduler":{...}}
 ```
 
 Open the domain and sign up. Once your own account exists you can set `"DISABLE_SIGNUP": "true"` in the API `vars` and

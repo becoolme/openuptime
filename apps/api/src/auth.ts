@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import { apiKey } from "@better-auth/api-key";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { passkey } from "@better-auth/passkey";
@@ -148,7 +149,7 @@ export function createAuth(database: Database, env: Bindings) {
       autoSignInAfterVerification: true,
       // a proven address is one alerts may be sent to: the workspaces still without a channel get it as their first
       afterEmailVerification: async (user) => {
-        await repo.addDefaultEmailChannels({ ownerId: user.id }).catch((e) => console.error("default email channel failed", e));
+        await repo.addDefaultEmailChannels({ ownerId: user.id }).catch((e) => log.error("default email channel failed", e));
       },
       sendVerificationEmail: async ({ user, url }) => {
         const lang = await userLang(repo, user.email);
@@ -207,7 +208,7 @@ export function createAuth(database: Database, env: Bindings) {
           await sendEmail({ to: user.email, subject: tr(lang, "Your OpenUptime password was changed"), fromName: "OpenUptime", ...mail });
         } catch (err) {
           // the password is already changed; a failed notice must not turn that into an error for the user
-          console.error("password-changed email failed", err);
+          log.error("password-changed email failed", { err });
         }
       },
     },

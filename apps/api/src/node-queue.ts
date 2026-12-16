@@ -20,6 +20,8 @@ export function createInProcessQueue(o: {
   processMessage: (msg: CheckMessage) => Promise<void>;
   releaseClaims: (claims: Claim[]) => Promise<void>;
   onError?: (error: unknown) => void;
+  /** Told the number of batches waiting or running whenever it changes. */
+  onDepth?: (depth: number) => void;
 }): CheckQueue & { close: (drainMs?: number) => Promise<void> } {
   let running = 0;
   let closing = false;
@@ -36,6 +38,7 @@ export function createInProcessQueue(o: {
   const idleNow = () => {
     while (!running && idle.length) idle.shift()!();
   };
+  const depth = () => o.onDepth?.(waiting.length + running);
   const pump = () => {
     while (!closing && running < o.concurrency && waiting.length) {
       const msg = waiting.shift()!;
@@ -45,6 +48,7 @@ export function createInProcessQueue(o: {
         .finally(() => {
           running--;
           pump();
+          depth();
           idleNow();
         });
     }
@@ -78,6 +82,7 @@ export function createInProcessQueue(o: {
           if (closing) return void release([m.body]).catch(error);
           waiting.push(m.body);
           pump();
+          depth();
         }, (m.delaySeconds ?? 0) * 1000);
         timer.unref();
         timers.set(timer, m.body);

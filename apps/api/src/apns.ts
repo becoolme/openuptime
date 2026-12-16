@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { PushDevice, Repo } from "@openuptime/repo";
 import { tr, isLang, type Lang } from "./mail-i18n";
 
@@ -228,12 +229,12 @@ export async function sendPush(repo: Pick<Repo, "deletePushDeviceByToken">, devi
     devices.map(async (d) => {
       const lang: Lang = isLang(d.locale) ? d.locale : "en";
       const r = await sendOne(cfg, jwt, d, buildPayload(ev, orgId, lang, d.critical), collapseId, expiresAt);
-      if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => console.error("could not remove a dead push device", (e as Error).message));
+      if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => log.error("could not remove a dead push device", { err: e }));
       return r;
     }),
   );
   const failed = results.filter((r) => r.outcome === "failed");
   const okOrDead = results.length - failed.length;
   if (failed.length && !okOrDead) throw new Error(`${failed[0].detail}${failed.length > 1 ? ` (${failed.length} devices)` : ""}`);
-  if (failed.length) console.error(`push: ${failed.length}/${results.length} devices failed (${failed[0].detail})`);
+  if (failed.length) log.error("push delivery failures", { failed: failed.length, total: results.length, firstDetail: failed[0].detail });
 }
