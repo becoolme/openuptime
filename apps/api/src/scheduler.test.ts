@@ -93,7 +93,7 @@ describe("housekeeping", () => {
       const entitlements: Entitlements = { ...unmetered, hourly: async () => { order.push("hourly"); throw new Error("retention fit failed"); } };
       await runDueChecks(repo, undefined, entitlements);
       expect(order).toEqual(["hourly", "purge"]);
-      expect(error).toHaveBeenCalledWith("edition hourly work failed", expect.any(Error));
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('"msg":"edition hourly work failed"'));
 
       // another tick inside the hour finds the lease taken and does neither
       order.length = 0;

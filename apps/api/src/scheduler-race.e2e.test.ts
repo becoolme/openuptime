@@ -55,7 +55,8 @@ describe.skipIf(!url)("scheduler check state races", () => {
     await db.migrate();
     const orgId = `race-${crypto.randomUUID()}`;
     await db.query("insert into organization (id, name, slug, created_at) values ($1, $2, $3, now())", [orgId, "Race", orgId]);
-    return { db, orgId };
+    const [{ id: projectId }] = await db.query<{ id: string }>("insert into project (organization_id, name) values ($1, 'Default') returning id", [orgId]);
+    return { db, orgId, projectId };
   }
 
   async function finish(db: ReturnType<typeof openDatabase>, orgId: string, release: () => void) {
@@ -65,12 +66,12 @@ describe.skipIf(!url)("scheduler check state races", () => {
   }
 
   it("counts interleaved failing checks once each", async () => {
-    const { db, orgId } = await database();
+    const { db, orgId, projectId } = await database();
     let release = () => {};
     try {
       const [{ id }] = await db.query<{ id: string }>(
-        "insert into monitor (organization_id, name, type, target, interval_sec, grace_sec, failure_threshold) values ($1, $2, 'heartbeat', '', 60, 0, 3) returning id",
-        [orgId, "Job"],
+        "insert into monitor (organization_id, project_id, name, type, target, interval_sec, grace_sec, failure_threshold) values ($1, $3, $2, 'heartbeat', '', 60, 0, 3) returning id",
+        [orgId, "Job", projectId],
       );
       const snapshot = (await db.repo.getMonitor(orgId, id, null))!;
       const interleaved = interleavingRepo(db.repo);
@@ -86,12 +87,12 @@ describe.skipIf(!url)("scheduler check state races", () => {
     const server = createServer((_req, res) => setTimeout(() => res.end("ok"), 15));
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const target = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-    const { db, orgId } = await database();
+    const { db, orgId, projectId } = await database();
     let release = () => {};
     try {
       const [{ id }] = await db.query<{ id: string }>(
-        "insert into monitor (organization_id, name, type, target, interval_sec, timeout_ms, failure_threshold, slow_threshold_ms, slow_alert_after) values ($1, $2, 'http', $3, 60, 3000, 3, 1, 5) returning id",
-        [orgId, "Slow", target],
+        "insert into monitor (organization_id, project_id, name, type, target, interval_sec, timeout_ms, failure_threshold, slow_threshold_ms, slow_alert_after) values ($1, $4, $2, 'http', $3, 60, 3000, 3, 1, 5) returning id",
+        [orgId, "Slow", target, projectId],
       );
       const snapshot = (await db.repo.getMonitor(orgId, id, null))!;
       const interleaved = interleavingRepo(db.repo);
