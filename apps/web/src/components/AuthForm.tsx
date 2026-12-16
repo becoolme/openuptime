@@ -1,11 +1,11 @@
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { authClient } from "../lib/auth-client";
 import { AuthShell } from "./AuthShell";
+import { SkeletonLines } from "./Skeleton";
 import { nextPath as safeNext } from "../lib/next-path";
 import { lp } from "../lib/locale-path";
 import { errorMessage } from "../lib/errors";
-import { SkeletonLines } from "./Skeleton";
 
 // an agent sent the user here to sign in (signed OAuth query): resume its authorization request afterwards
 const oauthResume = () => {
@@ -45,7 +45,11 @@ const authErrorField = (error: unknown): ErrorField => {
   return null;
 };
 
-export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
+export default function AuthForm({ mode, lang }: { mode: "login" | "signup"; lang?: Locale }) {
+  const t = useT(lang);
+  // the query string is browser-only: appended to the sign-in/sign-up cross-links after mount
+  const [search, setSearch] = useState("");
+  useEffect(() => setSearch(location.search), []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -210,18 +214,20 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     setBusy(false);
   }
 
-  if (providersState === "loading") {
+  // sign-up depends on the options (open sign-ups, the CAPTCHA): show its shell until they answer rather than a form
+  // that may vanish. Sign-in renders its form at once, server-side included; only extra buttons wait for the options.
+  if (providersState === "loading" && !login) {
     return (
-      <AuthShell side={mode}>
-        <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
-        <p className="muted auth-sub">{t(login ? "Sign in to see what’s up — and what isn’t." : "Free and open source. Your first monitor in two minutes.")}</p>
+      <AuthShell side={mode} lang={lang}>
+        <h1 className="serif">{t("Start watching.")}</h1>
+        <p className="muted auth-sub">{t("Free and open source. Your first monitor in two minutes.")}</p>
         <SkeletonLines widths={["92%", "78%", "86%"]} height={42} />
       </AuthShell>
     );
   }
   if (providersState === "error" && !login) {
     return (
-      <AuthShell side={mode}>
+      <AuthShell side={mode} lang={lang}>
         <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
         <p className="err" role="alert">{t("Could not load the sign-in options. Check your connection and try again.")}</p>
         <button type="button" className="btn primary full auth-go" onClick={() => void loadProviders()}>{t("Try again")}</button>
@@ -245,7 +251,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
 
   if (twoStep) {
     return (
-      <AuthShell side={mode}>
+      <AuthShell side={mode} lang={lang}>
         <h1 className="serif">{t("Two-step verification")}</h1>
         <p className="muted auth-sub">{t(backup ? "Enter one of your backup codes." : "Enter the 6-digit code from your authenticator app.")}</p>
         <form className="auth-fields" onSubmit={verify}>
@@ -259,7 +265,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   }
 
   return (
-    <AuthShell side={mode}>
+    <AuthShell side={mode} lang={lang}>
       <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
       <p className="muted auth-sub">{t(login ? "Sign in to see what’s up — and what isn’t." : "Free and open source. Your first monitor in two minutes.")}</p>
       {providersState === "error" && (
@@ -307,7 +313,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
           </div>
         )}
         {error && <p id="auth-error" className="err" role="alert">{error}</p>}
-        <button className="btn primary full auth-go" disabled={busy || (captchaRequired && !captchaSatisfied(siteKey, token))}>{busy ? t(login ? "Signing in…" : "Creating account…") : t(login ? "Sign in" : "Create account")}</button>
+        <button className="btn primary full auth-go" disabled={busy || providersState === "loading" || (captchaRequired && !captchaSatisfied(siteKey, token))}>{busy ? t(login ? "Signing in…" : "Creating account…") : t(login ? "Sign in" : "Create account")}</button>
       </form>
       {!login && !open && (
         <p className="muted" style={{ fontSize: 13.5, textAlign: "center", marginTop: 14 }}>
@@ -320,7 +326,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         </p>
       )}
       <p className="muted auth-foot">
-        {login ? (open || location.search ? <>{t("New here?")} <a href={`/signup${location.search}`} className="auth-link">{t("Create an account")}</a></> : null) : <>{t("Have an account?")} <a href={`/login${location.search}`} className="auth-link">{t("Sign in")}</a></>}
+        {login ? (open || search ? <>{t("New here?")} <a href={`/signup${search}`} className="auth-link">{t("Create an account")}</a></> : null) : <>{t("Have an account?")} <a href={`/login${search}`} className="auth-link">{t("Sign in")}</a></>}
       </p>
     </AuthShell>
   );

@@ -1,4 +1,4 @@
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
 import { errorMessage } from "../lib/errors";
@@ -47,9 +47,11 @@ const SCOPE_TEXT: Record<string, string> = {
 };
 
 /** Consent screen an agent (MCP client) sends the user to, and the workspace picker that can come before it. */
-export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }) {
+export default function OAuthConsent({ mode, lang, query: queryProp }: { mode: "consent" | "workspace"; lang?: Locale; query?: string }) {
+  const t = useT(lang);
   const [client, setClient] = useState<Client | null>(null);
-  const [scopes, setScopes] = useState<string[]>([]);
+  // the server passes the page's query string, so the scope list renders server-side; the browser copy is the fallback
+  const [scopes, setScopes] = useState<string[]>(() => (new URLSearchParams(queryProp ?? "").get("scope") ?? "").split(/\s+/).filter(Boolean));
   const [spaces, setSpaces] = useState<Workspace[]>([]);
   const [picked, setPicked] = useState("");
   // how much the agent gets: everything, whole workspaces, or single projects
@@ -60,7 +62,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
-  const query = typeof location === "undefined" ? "" : location.search.slice(1);
+  const query = queryProp ?? (typeof location === "undefined" ? "" : location.search.slice(1));
 
   useEffect(() => {
     (async () => {
@@ -137,7 +139,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
   const name = client?.name ?? client?.client_name ?? t("An application");
 
   return (
-    <AuthShell side="login">
+    <AuthShell side="login" lang={lang}>
       {mode === "workspace" ? (
         <>
           <h1 className="serif consent-h">{t("Choose what {app} can access").replace("{app}", name)}</h1>

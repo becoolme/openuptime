@@ -1,7 +1,8 @@
-import { t } from "../lib/i18n";
+import { useT } from "../lib/i18n";
 
 /** A few grey text lines, for a note or paragraph that is still loading. */
 export function SkeletonLines({ widths = ["70%", "45%"], height = 13 }: { widths?: (number | string)[]; height?: number }) {
+  const t = useT();
   return (
     <div role="status" aria-busy="true" aria-label={t("Loading…")}>
       {widths.map((w, i) => <i className="sk" key={i} aria-hidden="true" style={{ width: w, height, marginTop: i ? 9 : 0 }} />)}
@@ -11,6 +12,7 @@ export function SkeletonLines({ widths = ["70%", "45%"], height = 13 }: { widths
 
 /** The shape of a detail page in grey: back link, title, an optional row of figures, then cards. */
 export function SkeletonPage({ back, kpis = 0, cards = 2 }: { back: { href: string; label: string }; kpis?: number; cards?: number }) {
+  const t = useT();
   return (
     <div role="status" aria-busy="true" aria-label={t("Loading…")}>
       <p className="crumb-back"><a href={back.href} className="muted">{back.label}</a></p>

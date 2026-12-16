@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "web-platform-hardening", date: "2026-12-16", edition: "community",
+    title: { en: "Server-rendered sign-in and a report-only CSP", zh: "服务端渲染登录页与仅报告 CSP" },
+    summary: { en: "Sign-in pages render on the server in your language, and pages carry a report-only content security policy.", zh: "登录类页面改由服务器按你的语言直接渲染，全站页面带上了仅报告模式的内容安全策略。" },
+    points: [
+      { en: "Sign in, password reset, invitations and OAuth consent open with real server-rendered content instead of a blank page, and their titles come in the page's language; sign-up shows its heading while its options load.", zh: "登录、找回密码、邀请和 OAuth 授权页面现在直接渲染出真实内容，不再先白屏等待脚本，页面标题也会随语言显示；注册页在加载选项时先显示标题。" },
+      { en: "The theme switch no longer reloads the page, so a half-filled form keeps what you typed.", zh: "切换深浅色不再刷新页面，填了一半的表单内容不会丢失。" },
+      { en: "Pages carry a report-only content security policy that allows fonts from this site only, and reports go to /api/csp-report, preparing an enforcing policy without breaking anything.", zh: "全站页面带上了仅报告模式的内容安全策略，字体只允许来自本站，报告发送到 /api/csp-report，为将来正式启用做准备，期间不影响任何功能。" },
+      { en: "The status embed badge only ever links to http(s) addresses.", zh: "状态嵌入徽章只会链接到 http(s) 地址。" },
+    ],
+  },
+  {
     id: "self-hosted-fonts", date: "2026-12-16", edition: "community",
     title: { en: "Self-hosted web fonts", zh: "自托管网页字体" },
     summary: { en: "Every page now serves its fonts from the app's own origin instead of Google Fonts.", zh: "所有页面的字体现在都由应用自己的域名提供，不再从 Google Fonts 加载。" },

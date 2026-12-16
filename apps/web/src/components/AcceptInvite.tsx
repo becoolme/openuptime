@@ -1,4 +1,4 @@
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { go } from "../lib/locale-path";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
@@ -10,7 +10,8 @@ type Invitation = { organizationName?: string; inviterEmail?: string; role?: str
 type Phase = "loading" | "signin" | "ready" | "joining" | "declined" | "error";
 
 /** Invitation landing page: nobody joins a workspace without seeing which one and pressing Accept. */
-export default function AcceptInvite({ id }: { id: string }) {
+export default function AcceptInvite({ id, lang }: { id: string; lang?: Locale }) {
+  const t = useT(lang);
   const [phase, setPhase] = useState<Phase>("loading");
   const [inv, setInv] = useState<Invitation | null>(null);
   const [msg, setMsg] = useState("");
@@ -65,7 +66,7 @@ export default function AcceptInvite({ id }: { id: string }) {
   }
 
   return (
-    <AuthShell side="signup">
+    <AuthShell side="signup" lang={lang}>
       <h1 className="serif">{t("Team invitation")}</h1>
       {phase === "loading" && <SkeletonLines widths={["80%", "55%"]} />}
       {phase === "signin" && (

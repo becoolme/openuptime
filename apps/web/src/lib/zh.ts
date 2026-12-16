@@ -136,7 +136,7 @@ export const zh: Record<string, string> = {
 
   // nav / chrome
   Monitors: "监控", Incidents: "事件", "Status pages": "状态页", Alerting: "告警", Team: "团队", "API keys": "API 密钥", Settings: "设置", "Account settings": "账户设置",
-  "Sign out": "退出登录", "Sign in": "登录", "Create account": "创建账号", "Create an account": "创建账号",
+  "Sign out": "退出登录", "Sign in": "登录", "Sign up": "注册", "Reset password": "重置密码", "Create account": "创建账号", "Create an account": "创建账号", "Authorize": "授权", "Choose workspace": "选择工作区",
   "Welcome back.": "欢迎回来。", "Start watching.": "开始监控。",
   "Sign in to see what’s up — and what isn’t.": "登录，看看哪些在线，哪些不在。",
   "Sign-ups are closed here. Only people who were invited to a workspace can create an account, using the invited email address.": "此处已关闭注册。只有被邀请加入工作区的人，才能用被邀请的邮箱创建账号。",

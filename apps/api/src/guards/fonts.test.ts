@@ -1,6 +1,7 @@
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { ROOT, read, walk } from "./helpers";
 
 /** Fonts are served from our own origin: no page may reach Google Fonts, and only its own script's slices. */
@@ -17,6 +18,12 @@ const CJK_BY_LANG: Record<string, string | undefined> = {
 };
 
 describe("self-hosted fonts", () => {
+  // the landing pages in public/ are generated (and gitignored): build them from the template so a clean checkout
+  // checks the real output, not whatever an earlier build left behind
+  beforeAll(() => {
+    execFileSync(process.execPath, [join(ROOT, "apps/web/scripts/gen-landing.mjs")], { env: { ...process.env, SITE_ORIGIN: "" } });
+  });
+
   it("has no Google Fonts references in the web app", () => {
     const files = walk("apps/web", (f) => TEXT.test(f));
     expect(files.length).toBeGreaterThan(20);
@@ -48,7 +55,7 @@ describe("self-hosted fonts", () => {
   });
 
   it("gives each static landing page only the CJK font of its own language", () => {
-    const pages = walk("apps/web/public", (f) => f.endsWith(".html"));
+    const pages = walk("apps/web/public", (f) => f.endsWith(".html") && !f.includes("/fonts/"));
     expect(pages.length).toBeGreaterThanOrEqual(4);
     for (const file of pages) {
       const html = read(file);
@@ -61,7 +68,7 @@ describe("self-hosted fonts", () => {
   });
 
   it("preloads only the Latin Geist files, never a CJK subset", () => {
-    const pages = walk("apps/web/public", (f) => f.endsWith(".html"));
+    const pages = walk("apps/web/public", (f) => f.endsWith(".html") && !f.includes("/fonts/"));
     for (const file of pages) {
       const html = read(file);
       expect(html, file).toContain('rel="preload" href="/fonts/files/geist-latin-wght-normal.woff2"');

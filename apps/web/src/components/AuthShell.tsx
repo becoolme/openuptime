@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { t } from "../lib/i18n";
+import { LocaleContext, useT, type Locale } from "../lib/i18n";
 import TopBar from "./TopBar";
 
 const dot = (
@@ -7,7 +7,16 @@ const dot = (
 );
 
 /** Split-screen frame shared by login / signup / forgot / reset (design boards Login, Signup, Forgot). */
-export function AuthShell({ side, children }: { side: "login" | "signup"; children: ReactNode }) {
+export function AuthShell({ side, lang, children }: { side: "login" | "signup"; lang?: Locale; children: ReactNode }) {
+  return (
+    <LocaleContext.Provider value={lang ?? null}>
+      <AuthShellFrame side={side}>{children}</AuthShellFrame>
+    </LocaleContext.Provider>
+  );
+}
+
+function AuthShellFrame({ side, children }: { side: "login" | "signup"; children: ReactNode }) {
+  const t = useT();
   return (
     <div className="auth2">
       <div className="auth-l">
@@ -26,6 +35,7 @@ export function AuthShell({ side, children }: { side: "login" | "signup"; childr
 }
 
 function LoginShowcase() {
+  const t = useT();
   const rows: [string, string, string][] = [["api.example.com", "99.98%", "up"], ["checkout.example.com", "100%", "up"], ["status.example.com", "99.91%", "up"]];
   return (
     <div className="show">
@@ -47,6 +57,7 @@ function LoginShowcase() {
 }
 
 function SignupShowcase() {
+  const t = useT();
   // the deployment's own origin, resolved after mount so server and client markup agree
   const [origin, setOrigin] = useState("https://your-domain");
   useEffect(() => setOrigin(location.origin), []);

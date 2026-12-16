@@ -37,6 +37,30 @@ import { renderMetrics, schedulerStatus } from "./metrics";
 /** How long readiness waits for the database answer before it calls the database unreachable. */
 const READY_TIMEOUT_MS = 2000;
 
+const CSP_REPORT_MAX_BYTES = 8192;
+
+/** The request body as text, or null once it passes `max` bytes (the rest is never read). */
+export async function readCapped(req: Request, max: number): Promise<string | null> {
+  if (!req.body) return "";
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel().catch(() => {});
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) { all.set(c, at); at += c.byteLength; }
+  return new TextDecoder().decode(all);
+}
+
 export function createApp(openDatabase: OpenDatabase, options: { edition?: Edition } = {}) {
   const edition = options.edition ?? community;
   const app = new Hono<AppEnv>();
@@ -58,6 +82,34 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   app.get(DIRECTORY_PATH, async (c) => {
     configureNetGuard(c.env);
     return (await directoryResponse(new URL(c.req.url).host)) ?? c.notFound();
+  });
+
+  // CSP violation reports from the report-only policy the web pages carry. Machine traffic that needs no database,
+  // so it is answered before one is opened. Never stores or logs query strings: page URLs can carry tokens
+  // (password reset, OAuth), and non-http(s) blocked URIs are logged as their scheme only.
+  app.post("/api/csp-report", async (c) => {
+    if (Number(c.req.header("content-length") ?? 0) > CSP_REPORT_MAX_BYTES) return c.json({ error: "Report too large" }, 413);
+    // a chunked body carries no length: read it under the same cap instead of buffering whatever arrives
+    const text = await readCapped(c.req.raw, CSP_REPORT_MAX_BYTES);
+    if (text === null) return c.json({ error: "Report too large" }, 413);
+    let body: { "csp-report"?: Record<string, unknown> } | null = null;
+    try { body = JSON.parse(text); } catch { /* malformed reports are dropped */ }
+    const report = body?.["csp-report"];
+    if (!report) return c.body(null, 204);
+    const safe = (u: unknown) => {
+      if (typeof u !== "string" || !u) return "";
+      try {
+        const x = new URL(u);
+        if (x.protocol !== "http:" && x.protocol !== "https:") return x.protocol;
+        return `${x.host}${x.pathname}`.slice(0, 120);
+      } catch {
+        return u.replace(/\?.*$/, "").slice(0, 120);
+      }
+    };
+    // reports are attacker-controlled text: keep control characters out of the log line
+    const clean = (s: string) => s.replace(/[\x00-\x1f\x7f]+/g, " ");
+    console.log(clean(`csp-report: ${String(report["violated-directive"] ?? "?").slice(0, 60)} on ${safe(report["document-uri"])} blocked ${safe(report["blocked-uri"]) || "(inline)"}`));
+    return c.body(null, 204);
   });
 
   // the database and auth are created per request: required on Workers (no cross-request I/O objects).

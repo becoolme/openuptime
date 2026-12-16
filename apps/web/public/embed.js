@@ -34,7 +34,11 @@
         host.style.display = mode === "banner" && j.overall === "operational" && d.always !== "true" ? "none" : shown;
         host.style.setProperty("--c", COLORS[j.overall]);
         a.style.setProperty("--c", COLORS[j.overall]);
-        a.href = j.url;
+        // the URL is server-built, but never let a non-http(s) scheme reach the host page
+        try {
+          var u = new URL(j.url, origin);
+          if (u.protocol === "https:" || u.protocol === "http:") a.href = u.href;
+        } catch (e) {}
         t.textContent = j.label;
       })
       .catch(function () {});

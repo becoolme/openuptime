@@ -1,10 +1,11 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { authClient } from "../lib/auth-client";
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { AuthShell } from "./AuthShell";
 
-export function ForgotPassword() {
+export function ForgotPassword({ lang }: { lang?: Locale }) {
+  const t = useT(lang);
   const [email, setEmail] = useState("");
   const [sent, setSent] = useState(false);
   const [busy, run] = useBusy();
@@ -14,7 +15,7 @@ export function ForgotPassword() {
     setSent(true); // same answer whether or not the address exists
   }
   return (
-    <AuthShell side="login">
+    <AuthShell side="login" lang={lang}>
       <h1 className="serif">{t("Reset your password")}</h1>
       <p className="muted auth-sub">{t("We’ll email you a link to choose a new one.")}</p>
       {sent ? <p className="auth-note">{t("If that address has an account, a reset link is on its way.")}</p> : (
@@ -28,10 +29,17 @@ export function ForgotPassword() {
   );
 }
 
-export function ResetPassword() {
-  const token = new URLSearchParams(location.search).get("token");
+export function ResetPassword({ lang }: { lang?: Locale }) {
+  const t = useT(lang);
+  // the token lives in the page URL, which only exists in the browser: read it after mount
+  const [token, setToken] = useState<string | null>(null);
   const [pw, setPw] = useState("");
-  const [state, setState] = useState<"idle" | "done" | "bad">(token ? "idle" : "bad");
+  const [state, setState] = useState<"idle" | "done" | "bad">("idle");
+  useEffect(() => {
+    const tok = new URLSearchParams(location.search).get("token");
+    setToken(tok);
+    if (!tok) setState("bad");
+  }, []);
   const [busy, run] = useBusy();
   async function submit(e: React.SyntheticEvent) {
     e.preventDefault();
@@ -39,7 +47,7 @@ export function ResetPassword() {
     setState(res?.error ? "bad" : "done");
   }
   return (
-    <AuthShell side="login">
+    <AuthShell side="login" lang={lang}>
       <h1 className="serif">{t("Choose a new password")}</h1>
       {state === "done" ? (
         <><p className="auth-note">{t("Your password was updated.")}</p><a className="btn primary full auth-go" href="/login">{t("Sign in")}</a></>

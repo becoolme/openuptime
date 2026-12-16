@@ -1,12 +1,22 @@
-import { LOCALES, type Locale } from "../lib/i18n";
+import { useContext, useEffect, useState } from "react";
+import { LOCALES, LocaleContext, type Locale } from "../lib/i18n";
 import Select from "@openuptime/ui/select";
 import { switchLocale } from "../lib/locale-path";
 
 /** Top-bar language select + theme toggle (locale in a cookie read by SSR, theme in localStorage). */
 export default function TopBar() {
-  const lang = (document.documentElement.lang as Locale) in LOCALES ? (document.documentElement.lang as Locale) : "en";
-  const dark = document.documentElement.dataset.theme === "dark" ||
-    (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches);
+  // the server-rendered locale comes from context; where there is no server rendering (the client-only app
+  // shell) the first client render reads the document straight away, so the label never flickers
+  const ctxLocale = useContext(LocaleContext);
+  const docLang = () => ((document.documentElement.lang as Locale) in LOCALES ? (document.documentElement.lang as Locale) : "en");
+  const [lang, setLang] = useState<Locale>(() => ctxLocale ?? (typeof document === "undefined" ? "en" : docLang()));
+  // the theme icon must match the server HTML on first render, so it only resolves after mount
+  const [dark, setDark] = useState(false);
+  useEffect(() => {
+    setLang(docLang());
+    setDark(document.documentElement.dataset.theme === "dark" ||
+      (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: dark)").matches));
+  }, []);
   const icon = { viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.7, strokeLinecap: "round" as const, strokeLinejoin: "round" as const };
   return (
     <>
@@ -22,10 +32,11 @@ export default function TopBar() {
         className="icon-btn"
         aria-label="Toggle theme"
         onClick={() => {
+          // no reload: the stylesheet is theme-variable driven, so flipping data-theme is enough
           const next = dark ? "light" : "dark";
           document.documentElement.dataset.theme = next;
           try { localStorage.setItem("ou_theme", next); } catch {}
-          location.reload();
+          setDark(next === "dark");
         }}
       >
         {dark

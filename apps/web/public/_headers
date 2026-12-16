@@ -1,0 +1,4 @@
+# Static assets on Cloudflare get the same report-only CSP the middleware sets on server-rendered pages.
+# Keep this copy identical to src/lib/csp.ts and apps/api/src/server.ts (the guard test checks).
+/*
+  Content-Security-Policy-Report-Only: default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://plausible.io; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; connect-src 'self' https://challenges.cloudflare.com https://plausible.io; frame-src 'self' https://challenges.cloudflare.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri /api/csp-report

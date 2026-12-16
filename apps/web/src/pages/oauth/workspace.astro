@@ -1,5 +1,8 @@
 ---
+export const prerender = false;
 import Base from "../../layouts/Base.astro";
 import OAuthConsent from "../../components/OAuthConsent";
+import { translate } from "../../lib/i18n";
+const lang = Astro.locals.lang ?? "en";
 ---
-<Base noindex title="Choose workspace · OpenUptime"><OAuthConsent client:only="react" mode="workspace" /></Base>
+<Base noindex title={`${translate(lang, "Choose workspace")} · OpenUptime`}><OAuthConsent client:load mode="workspace" lang={lang} query={Astro.url.search.slice(1)} /></Base>
