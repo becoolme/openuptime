@@ -37,7 +37,7 @@ const tools: Tool[] = [
   { name: "cancel_maintenance_series", en: "Cancel future occurrences and end active ones, retaining completed history. Owner/admin only.", zh: "取消未来窗口并结束当前窗口，保留已完成历史。仅限所有者或管理员。" },
 ];
 ---
-<Doc titleZh="MCP：让 Claude 管理你的监控" descriptionZh="把 Claude、Cursor 等 MCP 客户端连接到 OpenUptime，用来管理监控、故障和状态页。" description="Connect Claude, Cursor and other MCP clients to OpenUptime to manage monitors, incidents and status pages." title="MCP" updated="2026-11-18" toc>
+<Doc titleZh="MCP：让 Claude 管理你的监控" descriptionZh="把 Claude、Cursor 等 MCP 客户端连接到 OpenUptime，用来管理监控、故障和状态页。" description="Connect Claude, Cursor and other MCP clients to OpenUptime to manage monitors, incidents and status pages." title="MCP" updated="2026-12-15" toc>
   <div lang="en">
     <h1>MCP server</h1>
     <p>To monitor another MCP server, see <a href="/docs/mcp-monitors">MCP Uptime Monitor</a>.</p>
@@ -136,6 +136,7 @@ url = "https://openuptime.app/api/mcp"</code></pre>
   </div>
   <div lang="zh-CN">
     <h1>MCP 服务</h1>
+    <p>要监控另一个 MCP 服务，请看 <a href="/docs/mcp-monitors">MCP 可用性监控</a>。</p>
     <p class="lede">让 Claude、Cursor 等任意 MCP 客户端中的 AI Agent 管理你的监控、事件和状态页。</p>
     <pre><code>claude mcp add --transport http openuptime https://openuptime.app/api/mcp</code></pre>
     <p>Claude Code 只需这一行；其他客户端见下文。只想读取公开状态页？<a href="#public-zh">无需登录</a>。</p>

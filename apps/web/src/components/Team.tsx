@@ -101,7 +101,7 @@ export default function Team() {
               <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(sent.link).then(() => setCopied(true)).catch(() => {}); }}>{copied ? t("Copied") : t("Copy link")}</button>
             </div>
           </div>
-          <button className="x" aria-label="Dismiss" onClick={() => setSent(null)}>×</button>
+          <button className="x" aria-label={t("Dismiss")} onClick={() => setSent(null)}>×</button>
         </div>
       )}
       <div className="cols">

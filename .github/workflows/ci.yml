@@ -31,7 +31,9 @@ jobs:
     env:
       DATABASE_URL: postgres://ci:ci@localhost:5432/openuptime
     steps:
+      # full history: the web tests check docs freshness dates against when each page last changed
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with: { node-version: 22.23.4, cache: pnpm }

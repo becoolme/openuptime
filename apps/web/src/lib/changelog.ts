@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "chinese-docs-labels-complete", date: "2026-12-15", edition: "community",
+    title: { en: "Chinese docs and labels completed", zh: "补齐中文文档与标签" },
+    summary: { en: "Texts that stayed in English in the Chinese interface are translated now, and the Chinese API reference no longer loses whole sections.", zh: "中文界面里原来显示英文的文字现在都有译文，中文 API 参考也不再缺少整段内容。" },
+    points: [
+      { en: "The Resolve button, the Investigating status and example names such as the CI deploy hook placeholder now show in Chinese; icon-only buttons such as the theme toggle and the component move buttons are read out in the interface language too.", zh: "“解决”按钮、“排查中”状态和 CI 部署回调等示例名称现在都显示中文，主题切换和组件上移/下移等图标按钮的读屏标签也跟随界面语言。" },
+      { en: "The Chinese API reference now includes the import preview, MCP server monitors and domain registration expiry sections, and the English page no longer shows Chinese paragraphs mixed into it.", zh: "中文 API 参考补上了导入预览、MCP 服务监控和域名注册到期三个章节，英文页面也不再混入中文段落。" },
+      { en: "Docs, changelog and comparison pages carry canonical links, language alternates and a share image, so search results and link previews point at the right language version instead of a duplicate.", zh: "文档、更新日志和对比页面带上了 canonical 链接、语言 alternates 和分享图，搜索结果与链接预览会指向正确的语言版本，不再出现重复内容。" },
+      { en: "The 404 page no longer links to a page that does not exist.", zh: "404 页面不再链接到不存在的页面。" },
+    ],
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },
@@ -879,13 +891,13 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     title: { en: "Preview monitor imports", zh: "监控项导入预览" },
     summary: { en: "Review import warnings and duplicates before creating monitors.", zh: "创建监控项前，先查看导入警告和重复项。" },
     points: [
-      { en: "Preview validates records and plan capacity without creating monitors or sending alerts.", zh: "预览会验证记录和套餐容量，不创建监控项，也不发送告警。" },
+      { en: "Preview validates records without creating monitors or sending alerts.", zh: "预览会验证记录，不创建监控项，也不发送告警。" },
       { en: "Stable source IDs ignore surrounding whitespace and make repeated and concurrent imports safe; existing monitors are skipped rather than overwritten.", zh: "稳定的来源 ID 忽略首尾空白，可避免重复或并发导入产生重复记录，已有监控项会跳过，不会覆盖。" },
       { en: "Review per-record outcomes through the dashboard, REST API or MCP, including unsupported fields and region adjustments.", zh: "在控制台、REST API 或 MCP 中查看逐条结果，包括不支持的字段和区域调整。" },
       { en: "Records with masked headers, or with an unsupported body or authentication field (such as basic_auth_user or oauth_token), are now skipped instead of being imported without their credentials.", zh: "带有已遮蔽请求头、或不支持的请求体和认证字段（如 basic_auth_user、oauth_token）的记录现在会被跳过，不会在丢失凭据的情况下导入。" },
       { en: "A skipped duplicate shows the monitor that already holds its source ID, with a warning if its name or target differs; the preview names the destination project.", zh: "被跳过的重复记录会显示已占用该来源 ID 的监控项，名称或目标不同时给出提示；预览中会显示目标项目名称。" },
-      { en: "Importing past your plan's active monitor limit is refused with the same error fields as creating one monitor, and the batch detail under capacity.", zh: "导入超出套餐的活跃监控项上限时，返回的错误字段与创建单个监控项时相同，批量详情放在 capacity 中。" },
     ],
+    cloud: { en: "On the hosted service, preview also checks your plan's capacity, and importing past your plan's active monitor limit is refused with the same error fields as creating one monitor, with the batch detail under capacity.", zh: "托管服务上，预览还会校验套餐容量；导入超出套餐活跃监控项上限时，返回的错误字段与创建单个监控项时相同，批量详情放在 capacity 中。" },
     link: { href: "/docs/api#monitors", label: { en: "Read the import API docs", zh: "阅读导入 API 文档" } },
   },
   { id: "ntfy-alerts", date: "2026-10-29", edition: "community",
@@ -1745,11 +1757,10 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       zh: "可以把 GitHub 关联到现有账号，移动应用也能用它登录。",
     },
     points: [
-      { en: "Account has a Connected accounts block to connect or disconnect GitHub, even when its email differs from yours.", zh: "账号页新增“已关联的账号”，可关联或取消关联 GitHub，GitHub 邮箱可以与账号邮箱不同。" },
+      { en: "Account has a Connected accounts block to connect or disconnect GitHub, even when its email differs from yours; after connecting, a confirmation appears and the card shows which GitHub account is linked.", zh: "账号页新增“已关联的账号”，可关联或取消关联 GitHub，GitHub 邮箱可以与账号邮箱不同；关联完成后会提示成功，卡片上显示已关联的 GitHub 账号。" },
       { en: "The last way to sign in cannot be disconnected, and a GitHub address is only matched to an existing account when GitHub reports it as verified.", zh: "最后一种登录方式无法取消关联；只有 GitHub 报告邮箱已验证时，才会按邮箱匹配已有账号。" },
       { en: "Native apps can finish GitHub sign-in with a single-use token that is valid for 60 seconds; /api/config reports it as auth.nativeHandoff.", zh: "原生应用可用有效期 60 秒、只能使用一次的令牌完成 GitHub 登录；/api/config 以 auth.nativeHandoff 报告该能力。" },
       { en: "Accounts that signed up with GitHub have no password: Connected accounts explains how to set one through the forgot-password email, and deleting the account no longer asks for it, only a recent sign-in.", zh: "用 GitHub 注册的账号没有密码：已关联账号卡片说明可通过“忘记密码”邮件设置密码，删除账号也不再要求输入密码，只需最近登录过。" },
-      { en: "After connecting, a confirmation appears and the card shows which GitHub account is linked.", zh: "关联完成后会提示成功，卡片上显示已关联的 GitHub 账号。" },
       { en: "Self-hosting docs now explain how to create the GitHub OAuth App, the callback URL and troubleshooting.", zh: "自托管文档新增 GitHub OAuth App 的创建方法、回调地址和排错说明。" },
     ],
     link: { href: "/docs/self-host#github", label: { en: "Read the GitHub sign-in setup", zh: "阅读 GitHub 登录配置" } },

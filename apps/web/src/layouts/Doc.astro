@@ -11,9 +11,23 @@ const { title, titleZh, descriptionZh, updated, toc, description } = Astro.props
 // one (at build time the path ends in .html).
 const page = Astro.url.pathname.replace(/^\/zh-Hans(?=\/|$)/, "").replace(/(\/index)?\.html$|\/$/, "") || "/";
 const langHref: Record<string, string> = { en: page, "zh-CN": page === "/" ? "/zh-Hans" : "/zh-Hans" + page, ja: "/ja", es: "/es" };
+// Canonical and hreflang for every page in this layout, when the build knows its public origin (see astro.config.mjs):
+// the /zh-Hans copy is the same file, and its route rewrites the canonical to the Chinese address.
+const origin = Astro.site ? Astro.site.origin : "";
+const zhPath = page === "/" ? "/zh-Hans" : "/zh-Hans" + page;
 const zhMeta = titleZh || descriptionZh ? scriptJson({ title: (titleZh ?? title) + SITE_SUFFIX, description: descriptionZh ?? description ?? "" }) : null;
 ---
 <Base title={`${title} · OpenUptime`} description={description} router={false}>
+  {origin && (
+    <Fragment slot="head">
+      <link rel="canonical" href={`${origin}${page}`} />
+      <link rel="alternate" hreflang="en" href={`${origin}${page}`} />
+      <link rel="alternate" hreflang="zh-Hans" href={`${origin}${zhPath}`} />
+      <link rel="alternate" hreflang="x-default" href={`${origin}${page}`} />
+      <meta property="og:url" content={`${origin}${page}`} />
+      <meta property="og:image" content={`${origin}/og.png`} />
+    </Fragment>
+  )}
   <slot name="head" slot="head" />
   {zhMeta && <script type="application/json" id="seo-i18n" slot="head" set:html={zhMeta} />}
   <header class="doc-top">
@@ -31,7 +45,7 @@ const zhMeta = titleZh || descriptionZh ? scriptJson({ title: (titleZh ?? title)
     </div>
   </header>
   <div class={toc ? "doc-layout has-toc" : "doc-layout"}>
-  {toc && <aside class="doc-toc" id="doc-toc" aria-label="On this page"></aside>}
+  {toc && <aside class="doc-toc" id="doc-toc" aria-label="On this page" data-aria-zh="本页目录"></aside>}
   <main class="doc">
     <slot />
     {updated && (
@@ -57,7 +71,7 @@ const zhMeta = titleZh || descriptionZh ? scriptJson({ title: (titleZh ?? title)
         <span><span lang="en">© 2026 OpenUptime contributors · MIT License</span><span lang="zh-CN">© 2026 OpenUptime 贡献者 · MIT 许可证</span></span>
         <span><span lang="en">Built in the open.</span><span lang="zh-CN">公开开发。</span></span>
         <div class="lang" id="lang-wrap">
-          <button type="button" class="lang-btn" id="lang" aria-label="Language" aria-haspopup="menu" aria-expanded="false">
+          <button type="button" class="lang-btn" id="lang" aria-label="Language" data-aria-zh="语言" aria-haspopup="menu" aria-expanded="false">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>
             <span id="lang-cur">English</span>
             <svg class="chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
@@ -73,6 +87,12 @@ const zhMeta = titleZh || descriptionZh ? scriptJson({ title: (titleZh ?? title)
     </div>
   </footer>
   <script is:inline>
+    // aria-labels that exist in one attribute only carry their Chinese form beside them.
+    if (document.documentElement.lang === "zh-CN") {
+      document.querySelectorAll("[data-aria-zh]").forEach(function (el) {
+        el.setAttribute("aria-label", el.getAttribute("data-aria-zh"));
+      });
+    }
     // Signed in: the header's "Sign in" becomes a link to the app.
     (function () {
       fetch("/api/me", { credentials: "include" }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {

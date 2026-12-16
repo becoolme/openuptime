@@ -1,4 +1,4 @@
-import { LOCALES, type Locale } from "../lib/i18n";
+import { LOCALES, t, type Locale } from "../lib/i18n";
 import Select from "@openuptime/ui/select";
 import { switchLocale } from "../lib/locale-path";
 
@@ -12,7 +12,7 @@ export default function TopBar() {
     <>
       <Select
         compact
-        label="Language"
+        label={t("Language")}
         value={lang}
         options={(Object.keys(LOCALES) as Locale[]).map((k) => ({ value: k, label: LOCALES[k] }))}
         onChange={(l) => switchLocale(l)}
@@ -20,7 +20,7 @@ export default function TopBar() {
       />
       <button
         className="icon-btn"
-        aria-label="Toggle theme"
+        aria-label={t("Toggle theme")}
         onClick={() => {
           const next = dark ? "light" : "dark";
           document.documentElement.dataset.theme = next;

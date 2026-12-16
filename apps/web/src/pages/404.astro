@@ -16,7 +16,7 @@ const days = Array.from({ length: 90 }, (_, i) => i === 89);
       <span lang="en">This page is down.<br /><em>It never was up.</em></span>
       <span lang="zh-CN">这个页面宕机了。<br /><em>其实它从没上线过。</em></span>
     </h1>
-    <div class="nf-bar" role="img" aria-label="90 days with no data, then one day of outage today">
+    <div class="nf-bar" role="img" aria-label="90 days with no data, then one day of outage today" data-aria-zh="过去 90 天没有数据，今天有一天中断">
       {days.map((down) => <i class={down ? "down" : ""}></i>)}
     </div>
     <div class="nf-axis"><span lang="en">90 days ago</span><span lang="zh-CN">90 天前</span><span>0.00% uptime</span></div>
@@ -26,10 +26,12 @@ const days = Array.from({ length: 90 }, (_, i) => i === 89);
     </p>
     <div class="nf-cta">
       <a class="nf-btn" href="/"><span lang="en">Back to a working page</span><span lang="zh-CN">回到能打开的页面</span></a>
-      <a class="nf-btn ghost" href="/services"><span lang="en">Check if a service is down</span><span lang="zh-CN">查看服务是否宕机</span></a>
     </div>
   </main>
   <script is:inline>
+    if (document.documentElement.lang === "zh-CN") {
+      document.querySelectorAll("[data-aria-zh]").forEach(function (el) { el.setAttribute("aria-label", el.getAttribute("data-aria-zh")); });
+    }
     var p = location.pathname.replace(/^\/zh-Hans(?=\/|$)/, "") || "/";
     if (p.length > 60) p = p.slice(0, 57) + "...";
     ["nf-path", "nf-path-zh"].forEach(function (id) { var e = document.getElementById(id); if (e) e.textContent = p; });
@@ -52,9 +54,8 @@ const days = Array.from({ length: 90 }, (_, i) => i === 89);
   .nf-msg code { font-family: ui-monospace, "Geist Mono", monospace; font-size: 16px; background: var(--surface-2); padding: 2px 8px; border-radius: 6px; word-break: break-all; }
   .nf-cta { display: flex; flex-wrap: wrap; gap: 12px; }
   .nf-btn { display: inline-flex; align-items: center; min-height: 48px; padding: 0 24px; border-radius: 12px; background: var(--ink); color: var(--bg); text-decoration: none; font-size: 16px; font-weight: 600; }
-  .nf-btn.ghost { background: var(--surface); color: var(--ink); border: 1px solid var(--line-2); font-weight: 500; }
   .nf-btn { transition: opacity .12s, background-color .12s, border-color .12s; }
-  @media (hover: hover) { .nf-btn:hover { opacity: .85; } .nf-btn.ghost:hover { opacity: 1; background: var(--surface-2); border-color: var(--faint); } .nf-top .doc-brand:hover { opacity: .8; } }
+  @media (hover: hover) { .nf-btn:hover { opacity: .85; } .nf-top .doc-brand:hover { opacity: .8; } }
   @media (max-width: 600px) { .nf-top { padding: 18px 20px; } .nf-bar i { height: 32px; } }
 </style>
 <style is:global>
