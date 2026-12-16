@@ -10,7 +10,7 @@ const repo = {
   subscribersFor: async () => [target("hidden@example.com", true), target("shown@example.com", false)],
 } as unknown as Repo;
 const update = { status: "investigating", body: "Looking into it" };
-const inc = { organizationId: "org", monitorId: "m1", title: "API errors" };
+const inc = { organizationId: "org", monitorId: "m1", projectId: "p1", title: "API errors" };
 
 beforeEach(() => {
   configureEmail({ EMAIL_FROM: "alerts@example.com", WEB_ORIGIN: "https://app.example.com" } as never);

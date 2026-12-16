@@ -6,6 +6,7 @@ const url = process.env.DATABASE_URL;
 const db = url ? createDb(url, { max: 4 }) : undefined!;
 const repo = url ? createRepo(db) : undefined!;
 const orgId = `mcp-storage-${crypto.randomUUID()}`;
+let projectId: string;
 const config: McpConfig = { requiredTools: ["search"], schemaCheck: true, toolCall: null, oauth: null };
 const observation: McpObservation = { stage: "complete", timings: { initialize: 10, "tools/list": 20 },
   tools: [{ name: "search", inputSchema: { type: "object", properties: { q: { type: "string" } } } }], changes: [] };
@@ -13,13 +14,14 @@ const observation: McpObservation = { stage: "complete", timings: { initialize: 
 describe.skipIf(!url)("MCP observation persistence", () => {
   beforeAll(async () => {
     await db.insert(schema.organization).values({ id: orgId, name: "MCP storage", slug: orgId, createdAt: new Date() });
+    projectId = (await db.insert(schema.project).values({ organizationId: orgId, name: "MCP" }).returning({ id: schema.project.id }))[0].id;
   });
   afterAll(async () => {
     await db.delete(schema.organization).where(eq(schema.organization.id, orgId));
     await db.$client.end();
   });
   async function monitor(extra: Partial<typeof schema.monitor.$inferInsert> = {}) {
-    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, name: "MCP", type: "mcp",
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "MCP", type: "mcp",
       target: "https://mcp.example.com/mcp", nextCheckAt: new Date("2100-01-01T00:00:00Z"), mcpConfig: config, ...extra }).returning();
     return m;
   }
@@ -311,7 +313,7 @@ describe.skipIf(!url)("MCP observation persistence", () => {
   it("commits recipient tasks atomically, deduplicates, and recovers leases in recipient order", async () => {
     const m = await monitor();
     const event = { kind: "incident.opened" as const, incident: { id: crypto.randomUUID(), title: "MCP changed" },
-      monitor: { id: m.id, projectId: null, name: m.name, target: m.target, type: "mcp" as const } };
+      monitor: { id: m.id, projectId: m.projectId, name: m.name, target: m.target, type: "mcp" as const } };
     const task = { eventKey: "one-" + m.id, organizationId: orgId, monitorId: m.id, recipient: "channel:" + crypto.randomUUID(), channelId: null, event };
     await expect(repo.withMcpResult(m, async tx => { await tx.enqueueMcpAlerts([task]); throw new Error("rollback"); })).rejects.toThrow("rollback");
     expect(await repo.claimMcpAlerts(10, m.id)).toEqual([]);
@@ -338,7 +340,7 @@ describe.skipIf(!url)("MCP observation persistence", () => {
   it("does not let an obsolete delayed down retry block its recovery", async () => {
     const m = await monitor();
     const incident = await repo.openAutoIncident({ organizationId: orgId, monitorId: m.id, title: "MCP down", auto: true }, { status: "investigating", body: "failed" });
-    const event = { kind: "incident.opened" as const, incident: { id: incident!.id, title: "MCP down" }, monitor: { id: m.id, projectId: null, name: m.name, target: m.target, type: "mcp" as const } };
+    const event = { kind: "incident.opened" as const, incident: { id: incident!.id, title: "MCP down" }, monitor: { id: m.id, projectId: m.projectId, name: m.name, target: m.target, type: "mcp" as const } };
     const task = { eventKey: "down-" + m.id, organizationId: orgId, monitorId: m.id, recipient: "subscriber:fixture", channelId: null, event };
     await repo.enqueueMcpAlerts([task]);
     const [down] = await repo.claimMcpAlerts(1, m.id);

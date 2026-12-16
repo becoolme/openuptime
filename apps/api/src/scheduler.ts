@@ -345,7 +345,7 @@ async function openSlowIncident(repo: Repo, m: Monitor, latencyMs: number, entit
   );
   if (!inc) return; // a concurrent check opened it
   // the follow-up clocks are set before the alert goes out, so a slow channel cannot delay them
-  await step("reminder schedule", () => repo.scheduleFollowUps(inc, m.projectId ?? null));
+  await step("reminder schedule", () => repo.scheduleFollowUps(inc, m.projectId));
   await notify(repo, m.organizationId, { kind: "incident.opened", incident: inc, monitor: m, reason, slow: true }, m.channelIds, entitlements);
 }
 
@@ -389,7 +389,7 @@ async function openIncident(repo: Repo, m: Monitor, reason: string, evaluationNo
     // unless the first alert was muted as flapping
     const history = await alertHistory(repo, reopened);
     // the follow-up clocks restart either way: a muted incident that lasts is still escalated
-    await step("reminder schedule", () => repo.scheduleFollowUps({ ...reopened, startedAt: new Date() }, m.projectId ?? null));
+    await step("reminder schedule", () => repo.scheduleFollowUps({ ...reopened, startedAt: new Date() }, m.projectId));
     if (history.muted && !history.openedAt) return;
     // A monitor that keeps flipping gets at most one alert per window for the same incident, but only while no recovery
     // went out in between: people who were told it recovered must be told it is down again. When the recovery was muted
@@ -413,10 +413,10 @@ async function openIncident(repo: Repo, m: Monitor, reason: string, evaluationNo
     // remember the incident was muted so its recovery mail is skipped too
     await markMuted(repo, m, inc.id, "Another incident for this monitor started in the last 15 minutes");
     // it is still followed up: if it lasts, the project's reminders and escalations tell people it is down
-    await step("reminder schedule", () => repo.scheduleFollowUps(inc, m.projectId ?? null));
+    await step("reminder schedule", () => repo.scheduleFollowUps(inc, m.projectId));
     return;
   }
-  await step("reminder schedule", () => repo.scheduleFollowUps(inc, m.projectId ?? null));
+  await step("reminder schedule", () => repo.scheduleFollowUps(inc, m.projectId));
   await notify(repo, m.organizationId, { kind: "incident.opened", incident: inc, monitor: m, reason }, m.channelIds, entitlements);
 }
 
@@ -425,7 +425,7 @@ const FLAP_WINDOW_MS = 15 * 60_000;
 /** Records that an incident's alerts were held back as flapping; its recovery alert is skipped while this is the latest word. */
 async function markMuted(repo: Repo, m: Monitor, incidentId: string, why: string) {
   await repo.logDeliveries([{
-    organizationId: m.organizationId, projectId: m.projectId ?? null, channelId: null, channelName: "Muted (flapping)", channelType: "none",
+    organizationId: m.organizationId, projectId: m.projectId, channelId: null, channelName: "Muted (flapping)", channelType: "none",
     kind: "incident.muted", incidentId, monitorName: m.name, ok: true, status: "skipped", error: why, statusMessage: `suppressed: flapping, ${why[0].toLowerCase()}${why.slice(1)}`,
   }]);
 }
@@ -440,7 +440,7 @@ const NO_HISTORY: History = { openedAt: 0, resolvedAt: 0, muted: false };
  */
 async function alertHistory(repo: Repo, inc: { id: string; organizationId: string }): Promise<History> {
   try {
-    const rows = await repo.incidentDeliveries(inc.organizationId, inc.id);
+    const rows = await repo.incidentDeliveries(inc.organizationId, inc.id, null);
     const latest = (kind: string, delivered: boolean) => rows.reduce((t, r) => (r.kind === kind && (!delivered || wasDelivered(r)) ? Math.max(t, r.createdAt.getTime()) : t), 0);
     const openedAt = latest("incident.opened", true);
     return { openedAt, resolvedAt: latest("incident.resolved", true), muted: latest("incident.muted", false) > openedAt };

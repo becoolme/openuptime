@@ -82,7 +82,7 @@ describe("status access boundary", () => {
   it("filters notifications before quota and fails closed if policy fails", async () => {
     const spend = vi.fn(async (_org: string, count: number) => count);
     const repo = { subscribersFor: async () => [{ email: "a@example.com", slug: "acme" }] } as never;
-    const inc = { organizationId: "o", monitorId: "m", title: "Private incident" };
+    const inc = { organizationId: "o", monitorId: "m", projectId: "p", title: "Private incident" };
     const update = { status: "investigating", body: "Detail" };
     await notifyIncidentUpdate(repo, inc, update, { ...unmetered, spendEmails: spend, canNotifySubscriber: async () => false });
     expect(spend).not.toHaveBeenCalled();

@@ -33,7 +33,7 @@ describe.skipIf(!url)("MCP degraded drift and historical diagnostics", () => {
       current = (await db.repo.getMonitor(org, m.id, null))!;
       expect(current.status).toBe("degraded");
       expect(current.mcpBaseline).toEqual(discovery.tools);
-      const detail = await db.repo.monitorDetail(m.id);
+      const detail = (await db.repo.monitorDetail(org, m.id, null))!;
       expect(detail.incidents).toEqual(expect.arrayContaining([expect.objectContaining({ title: "MCP: tool schema changed", severity: "minor", evaluationNote: "mcp-schema-drift" })]));
       expect(deliverMcpAlertTask).toHaveBeenCalledTimes(1);
       const history = await db.repo.mcpHistory(org, m.id, null, { days: 7 });
@@ -45,7 +45,7 @@ describe.skipIf(!url)("MCP degraded drift and historical diagnostics", () => {
       vi.mocked(mcpCheck).mockResolvedValue({ ok: true, latencyMs: 10, mcp: discovery });
       await checkOne(db.repo, current);
       expect((await db.repo.getMonitor(org, m.id, null))?.status).toBe("up");
-      expect((await db.repo.monitorDetail(m.id)).incidents.every(incident => incident.status === "resolved")).toBe(true);
+      expect((await db.repo.monitorDetail(org, m.id, null))!.incidents.every(incident => incident.status === "resolved")).toBe(true);
       expect(deliverMcpAlertTask).toHaveBeenCalledTimes(2);
     } finally { vi.resetAllMocks(); await db.query("delete from organization where id=$1", [org]); await db.close(); }
   });

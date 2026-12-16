@@ -22,6 +22,17 @@ describe.skipIf(!url)("status page stylesheet, day incidents and uptime ranges",
   }
   const slugOf = () => `x${crypto.randomUUID().slice(0, 12)}`;
 
+  it("returns 409 for a duplicate status-page slug, even when the writers race", async () => {
+    const call = await account();
+    const slug = slugOf();
+    const pair = await Promise.all([
+      call("POST", "/status-pages", { slug, title: "First" }),
+      call("POST", "/status-pages", { slug, title: "Second" }),
+    ]);
+    expect(pair.map((x) => x.status).sort()).toEqual([201, 409]);
+    expect(pair.find((x) => x.status === 409)?.body.error).toContain("slug");
+  });
+
   it("stores a safe stylesheet without its comments, refuses a harmful one and shows it on the public page", async () => {
     const call = await account();
     const slug = slugOf();

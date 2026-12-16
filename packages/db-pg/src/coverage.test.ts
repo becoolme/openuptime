@@ -5,15 +5,19 @@ const url = process.env.DATABASE_URL;
 const db = url ? createDb(url, { max: 4 }) : undefined!;
 const repo = url ? createRepo(db) : undefined!;
 const orgId = `coverage-${crypto.randomUUID()}`;
+let projectId: string;
 const now = new Date("2026-10-28T12:00:00Z");
 const at = (seconds: number) => new Date(now.getTime() + seconds * 1000);
 afterEach(() => vi.useRealTimers());
 afterAll(async () => { if (url) { await db.delete(schema.organization).where(eq(schema.organization.id, orgId)); await db.$client.end(); } });
 
 describe.skipIf(!url)("bounded observation time coverage", () => {
-  beforeAll(async () => { await db.insert(schema.organization).values({ id: orgId, name: "Coverage", slug: orgId, createdAt: now }); });
+  beforeAll(async () => {
+    await db.insert(schema.organization).values({ id: orgId, name: "Coverage", slug: orgId, createdAt: now });
+    projectId = (await db.insert(schema.project).values({ organizationId: orgId, name: "Coverage" }).returning({ id: schema.project.id }))[0].id;
+  });
   async function monitor(extra: Partial<typeof schema.monitor.$inferInsert> = {}) {
-    return (await db.insert(schema.monitor).values({ organizationId: orgId, name: "Service", target: "https://example.com", intervalSec: 60, timeoutMs: 10000, ...extra }).returning())[0];
+    return (await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "Service", target: "https://example.com", intervalSec: 60, timeoutMs: 10000, ...extra }).returning())[0];
   }
   const clock = (seconds: number) => { vi.useFakeTimers({ toFake: ["Date"] }); vi.setSystemTime(at(seconds)); };
 
@@ -157,7 +161,7 @@ describe.skipIf(!url)("bounded observation time coverage", () => {
 
   it("captures maintenance labels without later edits rewriting history or excluding failures", async () => {
     const m = await monitor();
-    const [window] = await db.insert(schema.maintenanceWindow).values({ organizationId: orgId, name: "Upgrade", startsAt: at(-1), endsAt: at(50), monitorIds: [m.id] }).returning();
+    const [window] = await db.insert(schema.maintenanceWindow).values({ organizationId: orgId, projectId, name: "Upgrade", startsAt: at(-1), endsAt: at(50), monitorIds: [m.id] }).returning();
     clock(0); await repo.recordObservation(m, { ok: false });
     await db.delete(schema.maintenanceWindow).where(eq(schema.maintenanceWindow.id, window.id));
     const r = (await repo.timeCoverage(orgId, m.id, null, 7, at(100)))!;

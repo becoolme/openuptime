@@ -1,4 +1,4 @@
-import { relations, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import {
   type AnyPgColumn,
   bigint,
@@ -6,6 +6,7 @@ import {
   boolean,
   doublePrecision,
   index,
+  foreignKey,
   integer,
   jsonb,
   pgEnum,
@@ -45,17 +46,18 @@ export const project = pgTable(
     /** Last incident number handed out in this project; bumped atomically when an incident is created. */
     incidentSeq: integer("incident_seq").notNull().default(0),
   },
-  (t) => [index("project_org_idx").on(t.organizationId)],
+  (t) => [index("project_org_idx").on(t.organizationId), uniqueIndex("project_org_id_unique").on(t.organizationId, t.id)],
 );
 
-const projectRef = () => uuid("project_id").references(() => project.id, { onDelete: "cascade" });
+const projectRef = () => uuid("project_id");
+const requiredProjectRef = () => uuid("project_id").notNull();
 
 export const monitor = pgTable(
   "monitor",
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: projectRef(),
+    projectId: requiredProjectRef(),
     importSource: text("import_source"),
     importSourceId: text("import_source_id"),
     name: text("name").notNull(),
@@ -129,7 +131,13 @@ export const monitor = pgTable(
     minRegionsFailing: integer("min_regions_failing").notNull().default(0),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("monitor_org_idx").on(t.organizationId), index("monitor_due_idx").on(t.nextCheckAt), index("monitor_heartbeat_token_idx").on(t.heartbeatToken), uniqueIndex("monitor_import_source_unique").on(t.organizationId, t.projectId, t.importSource, t.importSourceId)],
+  (t) => [
+    index("monitor_org_idx").on(t.organizationId),
+    index("monitor_due_idx").on(t.nextCheckAt).where(sql`${t.paused} = false`),
+    index("monitor_heartbeat_token_idx").on(t.heartbeatToken),
+    uniqueIndex("monitor_import_source_unique").on(t.organizationId, t.projectId, t.importSource, t.importSourceId),
+    foreignKey({ name: "monitor_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
 );
 
 /**
@@ -201,7 +209,7 @@ export const incident = pgTable(
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
     monitorId: uuid("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
     /** The project the incident belongs to; it keeps it when its monitor is deleted. */
-    projectId: projectRef(),
+    projectId: requiredProjectRef(),
     /** Sequential number inside the project (INC-12). */
     number: integer("number"),
     title: text("title").notNull(),
@@ -242,6 +250,7 @@ export const incident = pgTable(
     uniqueIndex("incident_open_auto_idx")
       .on(t.monitorId, sql`(${t.severity} = 'minor')`)
       .where(sql`${t.auto} and ${t.resolvedAt} is null and ${t.monitorId} is not null`),
+    foreignKey({ name: "incident_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
   ],
 );
 
@@ -262,18 +271,25 @@ export const incidentUpdate = pgTable(
   (t) => [index("incident_update_incident_idx").on(t.incidentId, t.createdAt)],
 );
 
-export const alertChannel = pgTable("alert_channel", {
-  id: uuid("id").primaryKey().defaultRandom(),
-  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-  projectId: projectRef(),
-  type: channelType("type").notNull(),
-  name: text("name").notNull(),
-  config: jsonb("config").$type<Record<string, unknown>>().notNull().default({}),
-  enabled: boolean("enabled").notNull().default(true),
-  /** New monitors (of the channel's project, or of every project for a workspace-wide channel) start out alerting this channel. */
-  autoEnable: boolean("auto_enable").notNull().default(false),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-});
+export const alertChannel = pgTable(
+  "alert_channel",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: projectRef(),
+    type: channelType("type").notNull(),
+    name: text("name").notNull(),
+    config: jsonb("config").$type<Record<string, unknown>>().notNull().default({}),
+    enabled: boolean("enabled").notNull().default(true),
+    /** New monitors (of the channel's project, or of every project for a workspace-wide channel) start out alerting this channel. */
+    autoEnable: boolean("auto_enable").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    index("alert_channel_org_project_idx").on(t.organizationId, t.projectId),
+    foreignKey({ name: "alert_channel_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
 
 /** A phone registered for push alerts. Belongs to a user, not to a channel: a `push` channel reaches every member's devices. */
 export const pushDevice = pgTable(
@@ -330,7 +346,13 @@ export const alertDelivery = pgTable(
     nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("alert_delivery_org_time_idx").on(t.organizationId, t.createdAt), index("alert_delivery_retry_idx").on(t.nextAttemptAt), index("alert_delivery_status_idx").on(t.status, t.claimedAt), index("alert_delivery_incident_idx").on(t.incidentId)],
+  (t) => [
+    index("alert_delivery_org_time_idx").on(t.organizationId, t.createdAt),
+    index("alert_delivery_retry_idx").on(t.nextAttemptAt),
+    index("alert_delivery_status_idx").on(t.status, t.claimedAt),
+    index("alert_delivery_incident_idx").on(t.incidentId),
+    foreignKey({ name: "alert_delivery_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
 );
 
 /** Persistent recipient-specific MCP notifications, committed with the incident transition. */
@@ -378,17 +400,21 @@ export const maintenanceWindow = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: projectRef(),
+    projectId: requiredProjectRef(),
     name: text("name").notNull(),
     seriesId: uuid("series_id"),
     recurrence: jsonb("recurrence").$type<import("@openuptime/repo").MaintenanceRecurrence>(),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
     endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
-    /** empty = all monitors in the org */
+    /** empty = every monitor in the project */
     monitorIds: uuid("monitor_ids").array().notNull().default([]),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [index("maintenance_org_idx").on(t.organizationId, t.startsAt), index("maintenance_series_idx").on(t.organizationId, t.seriesId)],
+  (t) => [
+    index("maintenance_org_idx").on(t.organizationId, t.startsAt),
+    index("maintenance_series_idx").on(t.organizationId, t.seriesId),
+    foreignKey({ name: "maintenance_window_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
 );
 
 export const statusPage = pgTable(
@@ -396,7 +422,7 @@ export const statusPage = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: projectRef(),
+    projectId: requiredProjectRef(),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
     customDomain: text("custom_domain"),
@@ -415,7 +441,7 @@ export const statusPage = pgTable(
     customCss: text("custom_css"),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("status_page_slug_idx").on(t.slug)],
+  (t) => [uniqueIndex("status_page_slug_idx").on(t.slug), foreignKey({ name: "status_page_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade")],
 );
 
 /** Fixed-window counters for public endpoints and tiny named leases, shared across Worker isolates via Postgres. */
@@ -464,13 +490,17 @@ export const statusPageComponent = pgTable("status_page_component", {
 });
 
 /** The install key of a project's server agents: it can only report metrics, and is shown again in the dashboard. */
-export const serverAgentKey = pgTable("server_agent_key", {
-  projectId: uuid("project_id").primaryKey().references(() => project.id, { onDelete: "cascade" }),
-  organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-  key: text("key").notNull().unique(),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
-  rotatedAt: timestamp("rotated_at", { withTimezone: true }),
-});
+export const serverAgentKey = pgTable(
+  "server_agent_key",
+  {
+    projectId: uuid("project_id").primaryKey(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    key: text("key").notNull().unique(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+  },
+  (t) => [foreignKey({ name: "server_agent_key_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade")],
+);
 
 /** A machine running the agent; registered by its first report. */
 export const server = pgTable(
@@ -478,7 +508,7 @@ export const server = pgTable(
   {
     id: uuid("id").primaryKey().defaultRandom(),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: uuid("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").notNull(),
     /** heartbeat monitor that turns missed reports into incidents; null = no offline alerts */
     monitorId: uuid("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
     machineId: text("machine_id").notNull(),
@@ -501,7 +531,11 @@ export const server = pgTable(
     snapshot: jsonb("snapshot").$type<ServerSnapshot>(),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex("server_machine_unique").on(t.projectId, t.machineId), index("server_org_idx").on(t.organizationId)],
+  (t) => [
+    uniqueIndex("server_machine_unique").on(t.projectId, t.machineId),
+    index("server_org_idx").on(t.organizationId),
+    foreignKey({ name: "server_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
 );
 
 /** One report's numbers; raw rows are kept for a week. */
@@ -528,23 +562,3 @@ export const serverMetric = pgTable(
   // the second index serves the retention purge, which deletes by age across all servers
   (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_ts_idx").on(t.ts)],
 );
-
-export const monitorRelations = relations(monitor, ({ many }) => ({
-  results: many(checkResult),
-  incidents: many(incident),
-}));
-export const checkResultRelations = relations(checkResult, ({ one }) => ({
-  monitor: one(monitor, { fields: [checkResult.monitorId], references: [monitor.id] }),
-}));
-export const incidentRelations = relations(incident, ({ one, many }) => ({
-  monitor: one(monitor, { fields: [incident.monitorId], references: [monitor.id] }),
-  updates: many(incidentUpdate),
-}));
-export const incidentUpdateRelations = relations(incidentUpdate, ({ one }) => ({
-  incident: one(incident, { fields: [incidentUpdate.incidentId], references: [incident.id] }),
-}));
-export const statusPageRelations = relations(statusPage, ({ many }) => ({ components: many(statusPageComponent) }));
-export const statusPageComponentRelations = relations(statusPageComponent, ({ one }) => ({
-  page: one(statusPage, { fields: [statusPageComponent.statusPageId], references: [statusPage.id] }),
-  monitor: one(monitor, { fields: [statusPageComponent.monitorId], references: [monitor.id] }),
-}));

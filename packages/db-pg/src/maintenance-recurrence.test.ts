@@ -73,8 +73,8 @@ describe.skipIf(!url)("recurring maintenance", () => {
   it("claims each occurrence reminder once even with concurrent consumers", async () => {
     const now = Date.now();
     const windows = await series(new Date(now + 3600_000).toISOString(), new Date(now + 25 * 3600_000).toISOString(), "UTC");
-    const page = await repo.createStatusPage(orgId, projectId, { slug: `r${crypto.randomUUID()}`, title: "Status" });
-    await repo.updateStatusPage(page.id, { maintenanceReminderHours: 48 });
+    const page = (await repo.createStatusPage(orgId, projectId, { slug: `r${crypto.randomUUID()}`, title: "Status" }))!;
+    await repo.updateStatusPage(orgId, page.id, null, { maintenanceReminderHours: 48 });
     await db.insert(schema.statusSubscriber).values({ statusPageId: page.id, email: "fixture@example.com", token: crypto.randomUUID(), confirmedAt: new Date() });
     const claims = (await Promise.all([repo.claimMaintenanceReminders(100), repo.claimMaintenanceReminders(100)])).flat().filter((c) => windows.some((w) => w.id === c.window.id));
     expect(claims).toHaveLength(2);

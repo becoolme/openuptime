@@ -40,6 +40,13 @@ const alertingOf = (p: AlertingRow & { alertingCustom: boolean }, ws: AlertingRo
 
 const inScope = (scope: Scope, col: Parameters<typeof inArray>[0]): SQL | undefined => (scope ? inArray(col, scope) : undefined);
 
+/** The monitor named for an incident is not in that incident's workspace. */
+class IncidentMonitorMissingError extends Error {
+  constructor() {
+    super("incident monitor missing");
+  }
+}
+
 /** True when the last "resolved" update of the incident was written by a person (not by the checks); survives the account being deleted. */
 const resolvedByPerson = (incidentId: Parameters<typeof inArray>[0]): SQL =>
   sql`coalesce((select u.by_person from incident_update u where u.incident_id = ${incidentId} and u.status = 'resolved' order by u.created_at desc limit 1), false)`;
@@ -76,17 +83,10 @@ export function createRepo(db: DbExecutor): Repo {
     return r.map((x) => x.id);
   }
 
-  /** The project a page belongs to; a page without one falls back to the workspace's oldest project, as incident numbering does. */
-  async function pageProjectId(page: { organizationId: string; projectId: string | null }) {
-    if (page.projectId) return page.projectId;
-    const [p] = await db.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, page.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
-    return p?.id ?? null;
-  }
-
   /** Incidents shown on a page: those of its own monitors, plus manual ones (no monitor) of the page's own project. */
-  function pageScope(orgId: string, projectId: string | null, monitorIds: string[] | SQLWrapper) {
+  function pageScope(orgId: string, projectId: string, monitorIds: string[] | SQLWrapper) {
     // declared by hand for the whole project; an automatic incident whose monitor was deleted is not one
-    const manual = and(isNull(schema.incident.monitorId), eq(schema.incident.auto, false), projectId ? eq(schema.incident.projectId, projectId) : isNull(schema.incident.projectId));
+    const manual = and(isNull(schema.incident.monitorId), eq(schema.incident.auto, false), eq(schema.incident.projectId, projectId));
     const own = Array.isArray(monitorIds) ? (monitorIds.length ? inArray(schema.incident.monitorId, monitorIds) : undefined) : inArray(schema.incident.monitorId, monitorIds);
     return and(eq(schema.incident.organizationId, orgId), own ? or(manual, own) : manual);
   }
@@ -114,20 +114,42 @@ export function createRepo(db: DbExecutor): Repo {
   async function allocateNumber(tx: Tx, inc: { organizationId: string; monitorId?: string | null; projectId?: string | null }) {
     let projectId = inc.projectId ?? null;
     if (inc.monitorId) {
-      const [m] = await tx.select({ projectId: schema.monitor.projectId }).from(schema.monitor).where(eq(schema.monitor.id, inc.monitorId));
-      projectId = m?.projectId ?? projectId;
+      const [m] = await tx
+        .select({ projectId: schema.monitor.projectId })
+        .from(schema.monitor)
+        .where(and(eq(schema.monitor.id, inc.monitorId), eq(schema.monitor.organizationId, inc.organizationId)));
+      if (!m) throw new IncidentMonitorMissingError();
+      projectId = m.projectId;
+    }
+    if (projectId) {
+      const [owned] = await tx
+        .select({ id: schema.project.id })
+        .from(schema.project)
+        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, inc.organizationId)));
+      if (!owned) throw new Error("incident project missing");
+      projectId = owned.id;
     }
     if (!projectId) {
-      const [p] = await tx.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, inc.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
-      projectId = p?.id ?? null;
+      const oldest = () => tx.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, inc.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
+      [projectId] = await oldest().then((r) => r.map((x) => x.id));
+      if (!projectId) {
+        // Every workspace normally has its first project already; create it inside this transaction when an old or manually
+        // assembled workspace does not, rather than writing an incident no project can own.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"project:" + inc.organizationId}))`);
+        [projectId] = await oldest().then((r) => r.map((x) => x.id));
+        if (!projectId) {
+          const [created] = await tx.insert(schema.project).values({ organizationId: inc.organizationId, name: "Default" }).returning({ id: schema.project.id });
+          projectId = created.id;
+        }
+      }
     }
-    if (!projectId) return { projectId: null, number: null };
     const [p] = await tx
       .update(schema.project)
       .set({ incidentSeq: sql`${schema.project.incidentSeq} + 1` })
       .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, inc.organizationId)))
       .returning({ n: schema.project.incidentSeq });
-    return p ? { projectId, number: p.n } : { projectId: null, number: null };
+    if (!p) throw new Error("incident project missing");
+    return { projectId, number: p.n };
   }
 
   /** Count one run in the monitor's hourly rollup. */
@@ -197,7 +219,7 @@ export function createRepo(db: DbExecutor): Repo {
       await db
         .insert(schema.oauthResource)
         .values({ id: crypto.randomUUID(), identifier, name, allowedScopes: scopes, createdAt: now, updatedAt: now })
-        .onConflictDoUpdate({ target: schema.oauthResource.identifier, set: { allowedScopes: scopes, updatedAt: now }, setWhere: sql`${schema.oauthResource.allowedScopes} is distinct from ${sql.raw(`array[${scopes.map((x) => `'${x.replace(/'/g, "''")}'`).join(",")}]::text[]`)}` });
+        .onConflictDoUpdate({ target: schema.oauthResource.identifier, set: { allowedScopes: scopes, updatedAt: now }, setWhere: sql`${schema.oauthResource.allowedScopes} is distinct from ${sql.param(scopes, schema.oauthResource.allowedScopes)}::text[]` });
     },
     async workspacesOf(userId) {
       return db
@@ -268,8 +290,8 @@ export function createRepo(db: DbExecutor): Repo {
     async counts(o, p) {
       const r = await rows<Record<string, number>>(db.execute(sql`select
         (select count(*)::int from monitor where organization_id = ${o} and project_id = ${p}) as monitors,
-        (select count(*)::int from incident i left join monitor m on m.id = i.monitor_id
-           where i.organization_id = ${o} and i.status <> 'resolved' and (m.project_id = ${p} or i.monitor_id is null)) as incidents,
+        (select count(*)::int from incident i
+           where i.organization_id = ${o} and i.status <> 'resolved' and i.project_id = ${p}) as incidents,
         (select count(*)::int from status_page where organization_id = ${o} and project_id = ${p}) as "status-pages",
         (select count(*)::int from alert_channel where organization_id = ${o} and (project_id = ${p} or project_id is null)) as alerting`));
       return r[0] as never;
@@ -311,9 +333,12 @@ export function createRepo(db: DbExecutor): Repo {
       for (const id of ids) await db.delete(schema.organization).where(eq(schema.organization.id, id));
     },
     async createPersonalWorkspace(w) {
-      await db.insert(schema.organization).values({ id: w.id, name: w.name, slug: w.slug, createdAt: new Date() });
-      await db.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: new Date() });
-      await ensureDefaultProject(w.id);
+      await db.transaction(async (tx) => {
+        const at = new Date();
+        await tx.insert(schema.organization).values({ id: w.id, name: w.name, slug: w.slug, createdAt: at });
+        await tx.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: at });
+        await tx.insert(schema.project).values({ organizationId: w.id, name: "Default" });
+      });
       // alerts need somewhere to go from the first monitor on: the owner's own address, when it is verified
       await repo.addDefaultEmailChannels({ orgId: w.id }).catch((e) => console.error("default email channel failed", e));
     },
@@ -355,11 +380,10 @@ export function createRepo(db: DbExecutor): Repo {
           db.execute(sql`select project_id, count(*)::int as monitors, (count(*) filter (where status = 'down'))::int as down
             from monitor where organization_id = ${orgId} and project_id in (${ids}) group by project_id`),
         ),
-        // an incident belongs to the project that numbered it; one without falls back to its monitor's project
         rows<{ project_id: string; n: number }>(
-          db.execute(sql`select coalesce(i.project_id, m.project_id) as project_id, count(*)::int as n
-            from incident i left join monitor m on m.id = i.monitor_id
-            where i.organization_id = ${orgId} and i.status <> 'resolved' and coalesce(i.project_id, m.project_id) in (${ids}) group by 1`),
+          db.execute(sql`select i.project_id, count(*)::int as n
+            from incident i
+            where i.organization_id = ${orgId} and i.status <> 'resolved' and i.project_id in (${ids}) group by 1`),
         ),
       ]);
       return list.map((p) => {
@@ -393,7 +417,6 @@ export function createRepo(db: DbExecutor): Repo {
       const [first] = await db.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, orgId)).orderBy(asc(schema.project.createdAt)).limit(1);
       return first ? first.id : ensureDefaultProject(orgId);
     },
-    ensureDefaultProject,
 
     // ── monitors ───────────────────────────────────────────────────────────────
     async listMonitors(orgId, projectId) {
@@ -462,7 +485,12 @@ export function createRepo(db: DbExecutor): Repo {
         .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId)));
       return m ?? null;
     },
-    async monitorDetail(monitorId) {
+    async monitorDetail(orgId, monitorId, scope) {
+      const [owned] = await db
+        .select({ id: schema.monitor.id })
+        .from(schema.monitor)
+        .where(and(eq(schema.monitor.id, monitorId), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId)));
+      if (!owned) return null;
       const day = new Date(Date.now() - 864e5).toISOString();
       const week = new Date(Date.now() - 7 * 864e5).toISOString();
       const [results, statRows, p95Rows, incidents, regionRows] = await Promise.all([
@@ -510,9 +538,6 @@ export function createRepo(db: DbExecutor): Repo {
     async createMonitor(orgId, projectId, input) {
       const [row] = await db.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
       return row;
-    },
-    async createMonitors(orgId, projectId, inputs) {
-      if (inputs.length) await db.insert(schema.monitor).values(inputs.map((v) => ({ ...v, organizationId: orgId, projectId })));
     },
     async importMonitors(orgId, projectId, inputs, options) {
       return db.transaction(async (tx) => {
@@ -663,19 +688,6 @@ export function createRepo(db: DbExecutor): Repo {
         await tx.update(schema.monitor).set({ status, consecutiveSlow, statusChangedAt: at }).where(eq(schema.monitor.id, m.id));
         return resolved;
       });
-    },
-
-    async recordHeartbeatSuccess(id) {
-      const [row] = await db.update(schema.monitor).set({
-        // Decide from the locked current row. A later miss must not be overwritten by a delayed ping handler.
-        status: sql`case when ${schema.monitor.status} = 'down' then ${schema.monitor.status} else 'up'::monitor_status end`,
-        statusChangedAt: sql`case when ${schema.monitor.status} not in ('down', 'up') then now() else ${schema.monitor.statusChangedAt} end`,
-        consecutiveSuccesses: sql`least(${schema.monitor.consecutiveSuccesses} + 1, ${schema.monitor.recoveryThreshold})`,
-        consecutiveFailures: 0,
-        lastCheckedAt: new Date(),
-        nextCheckAt: sql`now() + make_interval(secs => ${schema.monitor.intervalSec} + ${schema.monitor.graceSec})`,
-      }).where(and(eq(schema.monitor.id, id), eq(schema.monitor.paused, false))).returning();
-      return row ?? null;
     },
 
     // ── checking ───────────────────────────────────────────────────────────────
@@ -1033,8 +1045,8 @@ export function createRepo(db: DbExecutor): Repo {
         .where(
           and(
             eq(schema.maintenanceWindow.organizationId, m.organizationId),
-            // a window belongs to one project (null = the whole workspace); it never reaches another project's monitors
-            m.projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, m.projectId)) : isNull(schema.maintenanceWindow.projectId),
+            // a window belongs to one project and never reaches another project's monitors
+            eq(schema.maintenanceWindow.projectId, m.projectId),
             lte(schema.maintenanceWindow.startsAt, now),
             gte(schema.maintenanceWindow.endsAt, now),
             or(sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`, sql`${m.id} = any(${schema.maintenanceWindow.monitorIds})`),
@@ -1107,8 +1119,7 @@ export function createRepo(db: DbExecutor): Repo {
     async listIncidents(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);
       if (!ids.length) return [];
-      // an incident belongs to the project that numbered it; one without (it predates numbering) falls back to its monitor
-      const inScope = and(eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, ids), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, ids), isNull(schema.incident.monitorId)))));
+      const inScope = and(eq(schema.incident.organizationId, orgId), inArray(schema.incident.projectId, ids));
       const query = (open: boolean, limit: number) =>
         db
           .select({ i: schema.incident, monitorName: schema.monitor.name })
@@ -1124,27 +1135,26 @@ export function createRepo(db: DbExecutor): Repo {
       return r.map((x) => ({ ...x.i, monitorName: x.monitorName }));
     },
     async incidentVisible(orgId, id, scope) {
-      if (!scope) return true;
       const [row] = await db
         .select({ id: schema.incident.id })
         .from(schema.incident)
-        .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
-        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, scope), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, scope), isNull(schema.incident.monitorId))))));
+        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId), scope ? inArray(schema.incident.projectId, scope) : undefined));
       return !!row;
     },
-    async incidentDetail(orgId, id) {
+    async incidentDetail(orgId, id, scope) {
+      if (!(await repo.incidentVisible(orgId, id, scope))) return null;
       const [inc] = await db.select().from(schema.incident).where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)));
       if (!inc) return null;
-      const [updates, monitor, assignee, checks] = await Promise.all([
+      const monitor = inc.monitorId
+        ? await db.select({ id: schema.monitor.id, name: schema.monitor.name, status: schema.monitor.status, target: schema.monitor.target, type: schema.monitor.type })
+            .from(schema.monitor).where(and(eq(schema.monitor.id, inc.monitorId), eq(schema.monitor.organizationId, orgId))).then((r) => r[0] ?? null)
+        : null;
+      const [updates, assignee, checks] = await Promise.all([
         db.select().from(schema.incidentUpdate).where(eq(schema.incidentUpdate.incidentId, inc.id)).orderBy(asc(schema.incidentUpdate.createdAt)),
-        inc.monitorId
-          ? db.select({ id: schema.monitor.id, name: schema.monitor.name, status: schema.monitor.status, target: schema.monitor.target, type: schema.monitor.type })
-              .from(schema.monitor).where(eq(schema.monitor.id, inc.monitorId)).then((r) => r[0] ?? null)
-          : null,
         inc.assigneeId
           ? db.select({ name: schema.user.name, email: schema.user.email }).from(schema.user).where(eq(schema.user.id, inc.assigneeId)).then((r) => r[0] ?? null)
           : null,
-        inc.monitorId
+        inc.monitorId && monitor
           ? db.select({ id: schema.checkResult.id, ok: schema.checkResult.ok, statusCode: schema.checkResult.statusCode, latencyMs: schema.checkResult.latencyMs, error: schema.checkResult.error, checkedAt: schema.checkResult.checkedAt, falseAlarm: sql<boolean>`${schema.checkResult.falseAlarmIncidentId} is not null` })
               .from(schema.checkResult)
               // the checks a person corrected stay listed, flagged, so the false alarm can be reviewed
@@ -1182,19 +1192,22 @@ export function createRepo(db: DbExecutor): Repo {
           return row;
         });
       } catch (e) {
-        if (e === lost) return null;
+        // The monitor may be deleted while its last check is still finishing; there is then nothing left to incident.
+        if (e === lost || e instanceof IncidentMonitorMissingError) return null;
         throw e;
       }
     },
     async postIncidentUpdate(orgId, id, u) {
-      const [incident] = await db
-        .update(schema.incident)
-        .set({ status: u.status, resolvedAt: u.status === "resolved" ? new Date() : null, ...(u.status === "resolved" ? { nextReminderAt: null, nextEscalationAt: null } : { postmortemPublishedAt: sql`case when ${schema.incident.resolvedAt} is not null then null else ${schema.incident.postmortemPublishedAt} end` }) })
-        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)))
-        .returning();
-      if (!incident) return null;
-      const [update] = await db.insert(schema.incidentUpdate).values({ incidentId: id, status: u.status, body: u.body, authorId: u.authorId, byPerson: !!u.authorId, visibility: u.visibility }).returning();
-      return { incident, update };
+      return db.transaction(async (tx) => {
+        const [incident] = await tx
+          .update(schema.incident)
+          .set({ status: u.status, resolvedAt: u.status === "resolved" ? new Date() : null, ...(u.status === "resolved" ? { nextReminderAt: null, nextEscalationAt: null } : { postmortemPublishedAt: sql`case when ${schema.incident.resolvedAt} is not null then null else ${schema.incident.postmortemPublishedAt} end` }) })
+          .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)))
+          .returning();
+        if (!incident) return null;
+        const [update] = await tx.insert(schema.incidentUpdate).values({ incidentId: id, status: u.status, body: u.body, authorId: u.authorId, byPerson: !!u.authorId, visibility: u.visibility }).returning();
+        return { incident, update };
+      });
     },
     async updateIncidentWriteUp(orgId, id, w) {
       const set: Partial<typeof schema.incident.$inferInsert> = {};
@@ -1359,22 +1372,16 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async resolveIncident(id, body) {
       // only the caller that flips it from open to resolved gets true (and so sends the recovery alert)
-      const [done] = await db
-        .update(schema.incident)
-        .set({ status: "resolved", resolvedAt: new Date(), nextReminderAt: null, nextEscalationAt: null })
-        .where(and(eq(schema.incident.id, id), isNull(schema.incident.resolvedAt)))
-        .returning({ id: schema.incident.id });
-      if (!done) return false;
-      await db.insert(schema.incidentUpdate).values({ incidentId: id, status: "resolved", body });
-      return true;
-    },
-    async incidentMuted(id) {
-      const [muted] = await db
-        .select({ id: schema.alertDelivery.id })
-        .from(schema.alertDelivery)
-        .where(and(eq(schema.alertDelivery.incidentId, id), eq(schema.alertDelivery.kind, "incident.muted")))
-        .limit(1);
-      return !!muted;
+      return db.transaction(async (tx) => {
+        const [done] = await tx
+          .update(schema.incident)
+          .set({ status: "resolved", resolvedAt: new Date(), nextReminderAt: null, nextEscalationAt: null })
+          .where(and(eq(schema.incident.id, id), isNull(schema.incident.resolvedAt)))
+          .returning({ id: schema.incident.id });
+        if (!done) return false;
+        await tx.insert(schema.incidentUpdate).values({ incidentId: id, status: "resolved", body });
+        return true;
+      });
     },
 
     // ── alerting ───────────────────────────────────────────────────────────────
@@ -1402,9 +1409,11 @@ export function createRepo(db: DbExecutor): Repo {
       return row ?? null;
     },
     async deleteChannel(orgId, id, scope) {
-      await db
+      const rows = await db
         .delete(schema.alertChannel)
-        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)));
+        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)))
+        .returning({ id: schema.alertChannel.id });
+      return rows.length > 0;
     },
     async autoEnabledChannelIds(orgId, projectId) {
       const rows = await db
@@ -1413,11 +1422,11 @@ export function createRepo(db: DbExecutor): Repo {
         .where(and(eq(schema.alertChannel.organizationId, orgId), or(eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)), eq(schema.alertChannel.autoEnable, true), eq(schema.alertChannel.enabled, true)));
       return rows.map((r) => r.id);
     },
-    monitorsUsingChannel: (orgId, channelId) =>
+    monitorsUsingChannel: (orgId, channelId, scope) =>
       db
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
-        .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`)),
+        .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.monitor.projectId))),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
@@ -1599,12 +1608,14 @@ export function createRepo(db: DbExecutor): Repo {
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
-    incidentDeliveries: (orgId, incidentId) =>
+    incidentDeliveries: (orgId, incidentId, scope) =>
       db
-        .select()
+        .select({ delivery: schema.alertDelivery })
         .from(schema.alertDelivery)
+        .innerJoin(schema.incident, and(eq(schema.incident.id, schema.alertDelivery.incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
         .where(and(eq(schema.alertDelivery.organizationId, orgId), eq(schema.alertDelivery.incidentId, incidentId)))
-        .orderBy(asc(schema.alertDelivery.createdAt)) as unknown as Promise<AlertDelivery[]>,
+        .orderBy(asc(schema.alertDelivery.createdAt))
+        .then((rows) => rows.map((r) => r.delivery) as AlertDelivery[]),
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
@@ -1629,7 +1640,7 @@ export function createRepo(db: DbExecutor): Repo {
       const underMaintenance = sql`exists (
         select 1 from maintenance_window w
         where w.organization_id = ${schema.monitor.organizationId}
-          and (w.project_id is null or w.project_id = ${schema.monitor.projectId})
+          and w.project_id = ${schema.monitor.projectId}
           and w.starts_at <= now() and w.ends_at >= now()
           and (cardinality(w.monitor_ids) = 0 or ${schema.monitor.id} = any(w.monitor_ids))
       )`;
@@ -1747,11 +1758,10 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ email: schema.statusSubscriber.email, locale: schema.statusSubscriber.locale, token: schema.statusSubscriber.token, slug: schema.statusPage.slug, title: schema.statusPage.title, hideBranding: schema.statusPage.hideBranding, monitorIds: schema.statusSubscriber.monitorIds })
         .from(schema.statusSubscriber)
         .innerJoin(schema.statusPage, eq(schema.statusPage.id, schema.statusSubscriber.statusPageId));
-      // a manual incident has no monitor: it reaches only the pages of its own project (a page without one counts as the oldest project's)
+      // a manual incident has no monitor: it reaches only the pages of its own project
       if (!monitorId) {
-        const pid = projectId ?? null;
-        const pageProject = sql`coalesce(${schema.statusPage.projectId}, (select p.id from project p where p.organization_id = ${schema.statusPage.organizationId} order by p.created_at, p.id limit 1))`;
-        return base.where(and(eq(schema.statusPage.organizationId, orgId), isNotNull(schema.statusSubscriber.confirmedAt), sql`${pageProject} is not distinct from ${pid}::uuid`));
+        if (!projectId) return [];
+        return base.where(and(eq(schema.statusPage.organizationId, orgId), isNotNull(schema.statusSubscriber.confirmedAt), eq(schema.statusPage.projectId, projectId)));
       }
       return base
         .innerJoin(
@@ -1852,14 +1862,27 @@ export function createRepo(db: DbExecutor): Repo {
       return !!t;
     },
     async createStatusPage(orgId, projectId, p) {
-      const [page] = await db.insert(schema.statusPage).values({ ...p, organizationId: orgId, projectId }).returning();
-      return page;
+      const [page] = await db.insert(schema.statusPage).values({ ...p, organizationId: orgId, projectId }).onConflictDoNothing({ target: schema.statusPage.slug }).returning();
+      return page ?? null;
     },
-    async updateStatusPage(id, patch) {
-      if (Object.keys(patch).length) await db.update(schema.statusPage).set(patch).where(eq(schema.statusPage.id, id));
+    async updateStatusPage(orgId, id, scope, patch) {
+      if (!Object.keys(patch).length) {
+        const [page] = await db.select({ id: schema.statusPage.id }).from(schema.statusPage).where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)));
+        return !!page;
+      }
+      const [page] = await db
+        .update(schema.statusPage)
+        .set(patch)
+        .where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+        .returning({ id: schema.statusPage.id });
+      return !!page;
     },
-    async deleteStatusPage(id) {
-      await db.delete(schema.statusPage).where(eq(schema.statusPage.id, id));
+    async deleteStatusPage(orgId, id, scope) {
+      const [page] = await db
+        .delete(schema.statusPage)
+        .where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+        .returning({ id: schema.statusPage.id });
+      return !!page;
     },
     pageComponents: (pageId) =>
       db
@@ -1868,23 +1891,40 @@ export function createRepo(db: DbExecutor): Repo {
         .where(eq(schema.statusPageComponent.statusPageId, pageId))
         .orderBy(asc(schema.statusPageComponent.position)),
     async setPageComponents(pageId, orgId, comps, scope) {
-      await db.delete(schema.statusPageComponent).where(eq(schema.statusPageComponent.statusPageId, pageId));
-      if (!comps.length) return;
-      const ok = new Set(await repo.ownedMonitorIds(orgId, comps.map((x) => x.monitorId), scope));
-      const list = comps
-        .filter((x) => ok.has(x.monitorId))
-        .map((x, position) => ({ statusPageId: pageId, monitorId: x.monitorId, position, ...(x.groupName ? { groupName: x.groupName } : {}) }));
-      if (list.length) await db.insert(schema.statusPageComponent).values(list);
+      return db.transaction(async (tx) => {
+        const [page] = await tx
+          .select({ id: schema.statusPage.id })
+          .from(schema.statusPage)
+          .where(and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+          .for("update");
+        if (!page) return false;
+        await tx.delete(schema.statusPageComponent).where(eq(schema.statusPageComponent.statusPageId, pageId));
+        if (!comps.length) return true;
+        const owned = comps.length
+          ? await tx
+              .select({ id: schema.monitor.id })
+              .from(schema.monitor)
+              .where(and(eq(schema.monitor.organizationId, orgId), inArray(schema.monitor.id, comps.map((x) => x.monitorId)), inScope(scope, schema.monitor.projectId)))
+          : [];
+        const ok = new Set(owned.map((x) => x.id));
+        const list = comps
+          .filter((x) => ok.has(x.monitorId))
+          .map((x, position) => ({ statusPageId: pageId, monitorId: x.monitorId, position, ...(x.groupName ? { groupName: x.groupName } : {}) }));
+        if (list.length) await tx.insert(schema.statusPageComponent).values(list);
+        return true;
+      });
     },
-    listSubscribers: (pageId) =>
+    listSubscribers: (orgId, pageId, scope) =>
       db
         .select({ id: schema.statusSubscriber.id, email: schema.statusSubscriber.email, confirmedAt: schema.statusSubscriber.confirmedAt, createdAt: schema.statusSubscriber.createdAt })
         .from(schema.statusSubscriber)
+        .innerJoin(schema.statusPage, and(eq(schema.statusPage.id, schema.statusSubscriber.statusPageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
         .where(eq(schema.statusSubscriber.statusPageId, pageId))
         .orderBy(desc(schema.statusSubscriber.createdAt))
         .limit(1000),
-    async deleteSubscriber(pageId, subscriberId) {
-      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId)));
+    async deleteSubscriber(orgId, pageId, subscriberId, scope) {
+      const visible = and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId));
+      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId), sql`exists (select 1 from ${schema.statusPage} where ${visible})`));
     },
 
     async statusPageBySlug(slug) {
@@ -1892,7 +1932,7 @@ export function createRepo(db: DbExecutor): Repo {
       return page ?? null;
     },
     async statusBoard(page) {
-      const projectId = await pageProjectId(page);
+      const projectId = page.projectId;
       // Everything below selects the page's monitors itself, so the reads run together instead of one after another.
       const shown = db
         .select({ id: schema.statusPageComponent.monitorId })
@@ -1970,7 +2010,7 @@ export function createRepo(db: DbExecutor): Repo {
         .from(schema.incident)
         .where(
           and(
-            pageScope(page.organizationId, await pageProjectId(page), await pageMonitorIds(page.id)),
+            pageScope(page.organizationId, page.projectId, await pageMonitorIds(page.id)),
             // a false alarm stays inside the team
             isNull(schema.incident.falseAlarmAt),
             o.before ? lt(schema.incident.startedAt, o.before) : undefined,
@@ -2012,14 +2052,14 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async pageMaintenance(page, o) {
       const ids = await pageMonitorIds(page.id);
-      const projectId = await pageProjectId(page);
+      const projectId = page.projectId;
       return db
         .select()
         .from(schema.maintenanceWindow)
         .where(
           and(
             eq(schema.maintenanceWindow.organizationId, page.organizationId),
-            projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, projectId)) : isNull(schema.maintenanceWindow.projectId),
+            eq(schema.maintenanceWindow.projectId, projectId),
             o.since ? gte(schema.maintenanceWindow.endsAt, o.since) : undefined,
             ids.length
               ? or(sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`, sql`${schema.maintenanceWindow.monitorIds} && ${sql.raw("array[")}${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)}${sql.raw("]")}`)
@@ -2038,11 +2078,7 @@ export function createRepo(db: DbExecutor): Repo {
           schema.statusPage,
           and(
             eq(schema.statusPage.organizationId, schema.maintenanceWindow.organizationId),
-            or(
-              isNull(schema.maintenanceWindow.projectId),
-              // a page without a project belongs to the workspace's oldest one, as everywhere else
-              eq(schema.maintenanceWindow.projectId, sql`coalesce(${schema.statusPage.projectId}, (select p.id from project p where p.organization_id = ${schema.statusPage.organizationId} order by p.created_at, p.id limit 1))`),
-            ),
+            eq(schema.maintenanceWindow.projectId, schema.statusPage.projectId),
           ),
         )
         .where(

@@ -9,7 +9,7 @@ const json = (v: unknown, status = 200) => new Response(JSON.stringify(v), { sta
 const calls: { url: string; options: RequestInit }[] = [];
 let metadata: Record<string, unknown>, resource: Record<string, unknown>, token: Record<string, unknown>;
 function savedMonitor(): Monitor {
-  return { id: crypto.randomUUID(), organizationId: "fixture", projectId: null, name: "OAuth",
+  return { id: crypto.randomUUID(), organizationId: "fixture", projectId: "project", name: "OAuth",
     intervalSec: 60, failureThreshold: 3, regions: ["auto"], status: "up", consecutiveFailures: 0, lastCheckedAt: null, nextCheckAt: new Date(), paused: false,
     heartbeatToken: null, keyword: null, keywordMode: "contains", expectedLocation: null, jsonAssertions: [], apiFlow: null, headers: {}, wsMessage: null, graceSec: 0, channelIds: [], tags: [],
     slowThresholdMs: 1500, slowAlertAfter: 0, consecutiveSlow: 0, dependsOnMonitorId: null, minRegionsFailing: 0, createdAt: new Date(), type: "mcp", target, method: "GET", expectedStatus: 200, acceptedStatuses: null, timeoutMs: 1000,
@@ -70,7 +70,7 @@ describe("MCP unattended OAuth", () => {
   });
   it("serializes refresh and uses the newest stored token, not a stale scheduler snapshot", async () => {
     token.refresh_token = "next-token";
-    const input: Monitor = { id: crypto.randomUUID(), organizationId: "fixture", projectId: null, name: "OAuth",
+    const input: Monitor = { id: crypto.randomUUID(), organizationId: "fixture", projectId: "project", name: "OAuth",
       intervalSec: 60, failureThreshold: 3, regions: ["auto"], status: "up", consecutiveFailures: 0, lastCheckedAt: null, nextCheckAt: new Date(), paused: false,
       heartbeatToken: null, keyword: null, keywordMode: "contains", expectedLocation: null, jsonAssertions: [], apiFlow: null, headers: {}, wsMessage: null, graceSec: 0, channelIds: [], tags: [],
       slowThresholdMs: 1500, slowAlertAfter: 0, consecutiveSlow: 0, dependsOnMonitorId: null, minRegionsFailing: 0, createdAt: new Date(), type: "mcp", target, method: "GET", expectedStatus: 200, acceptedStatuses: null, timeoutMs: 1000, mcpConfig: { requiredTools: [], schemaCheck: false, toolCall: null, oauth: { ...auth, mode: "refresh_token", refreshToken: "old-token" } } };

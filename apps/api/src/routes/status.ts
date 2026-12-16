@@ -96,6 +96,7 @@ export const statusPages = new Hono<AppEnv>()
       if (bad) return bad;
       if (await repo.slugTaken(v.slug)) return c.json({ error: "That slug is already taken" }, 409);
       const page = await repo.createStatusPage(c.get("orgId"), c.get("projectId"), v);
+      if (!page) return c.json({ error: "That slug is already taken" }, 409);
       await repo.setPageComponents(page.id, c.get("orgId"), toComponents({ monitorIds, components }), c.get("projectScope"));
       return c.json(page, 201);
     },
@@ -120,7 +121,7 @@ export const statusPages = new Hono<AppEnv>()
     if (denied) return denied;
     const bad = thresholdsProblem(c, v.uptimeOkPct ?? page.uptimeOkPct, v.uptimeWarnPct ?? page.uptimeWarnPct);
     if (bad) return bad;
-    await repo.updateStatusPage(page.id, v);
+    await repo.updateStatusPage(c.get("orgId"), page.id, c.get("projectScope"), v);
     if (monitorIds || components) await repo.setPageComponents(page.id, c.get("orgId"), toComponents({ monitorIds, components }), c.get("projectScope"));
     return c.json({ ok: true });
   })
@@ -128,19 +129,19 @@ export const statusPages = new Hono<AppEnv>()
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!page) return c.json({ error: "Not found" }, 404);
-    return c.json(await repo.listSubscribers(page.id));
+    return c.json(await repo.listSubscribers(c.get("orgId"), page.id, c.get("projectScope")));
   })
   .delete("/:id/subscribers/:sid", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!page) return c.json({ error: "Not found" }, 404);
-    await repo.deleteSubscriber(page.id, c.req.param("sid"));
+    await repo.deleteSubscriber(c.get("orgId"), page.id, c.req.param("sid"), c.get("projectScope"));
     return c.body(null, 204);
   })
   .delete("/:id", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
-    if (page) await repo.deleteStatusPage(page.id);
+    if (page) await repo.deleteStatusPage(c.get("orgId"), page.id, c.get("projectScope"));
     return c.body(null, 204);
   });
 

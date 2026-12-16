@@ -4,12 +4,12 @@ import { unmetered, type Entitlements } from "./entitlements";
 
 /** Runs inside the monitor-result transaction. All destinations exist durably before that transaction commits. */
 export async function enqueueMcpAlert(repo: Repo, orgId: string, event: Parameters<typeof dispatchAlert>[2], channelIds: string[], observationId: string) {
-  if (!event.monitor.id) throw new Error("MCP event needs a monitor");
+  if (!event.monitor.id || !event.monitor.projectId) throw new Error("MCP event needs a monitor");
   // Explicit projection is deliberate: the scheduler's Monitor also carries credentials and tool arguments.
   const safe: McpAlertEvent = {
     kind: event.kind,
     incident: { id: event.incident.id, title: event.incident.title, startedAt: event.incident.startedAt?.toISOString(), resolvedAt: event.incident.resolvedAt?.toISOString() ?? null },
-    monitor: { id: event.monitor.id, projectId: event.monitor.projectId ?? null, name: event.monitor.name, target: event.monitor.target, type: "mcp" },
+    monitor: { id: event.monitor.id, projectId: event.monitor.projectId, name: event.monitor.name, target: event.monitor.target, type: "mcp" },
     ...(event.reason ? { reason: event.reason.slice(0, 2000) } : {}), ...(event.slow ? { slow: true } : {}), ...(event.schemaDrift ? { schemaDrift: true } : {}), ...(event.reopened ? { reopened: true } : {}),
   };
   const base = { eventKey: `${event.monitor.id}:${observationId}:${event.kind}:${event.incident.id}`, organizationId: orgId, monitorId: event.monitor.id, event: safe };

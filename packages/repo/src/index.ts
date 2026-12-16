@@ -98,7 +98,7 @@ export type McpHistory = { results: McpCheckHistory[]; metrics: McpMetrics; chan
 export type McpAlertEvent = {
   kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated";
   incident: { id: string; title: string; startedAt?: string; resolvedAt?: string | null };
-  monitor: { id: string; projectId: string | null; name: string; target: string; type: "mcp" };
+  monitor: { id: string; projectId: string; name: string; target: string; type: "mcp" };
   reason?: string; slow?: true; schemaDrift?: true; reopened?: true; count?: number;
 };
 export type NewMcpAlertTask = { eventKey: string; organizationId: string; monitorId: string; recipient: string; channelId: string | null; event: McpAlertEvent };
@@ -117,7 +117,7 @@ export interface Monitor {
   mcpGeneration?: number;
   id: string;
   organizationId: string;
-  projectId: string | null;
+  projectId: string;
   name: string;
   type: MonitorType;
   target: string;
@@ -268,7 +268,7 @@ export interface Incident {
   id: string;
   organizationId: string;
   monitorId: string | null;
-  projectId: string | null;
+  projectId: string;
   /** sequential inside the project, shown as INC-<number> */
   number: number | null;
   title: string;
@@ -312,7 +312,7 @@ export type NewIncident = {
   organizationId: string;
   monitorId?: string | null;
   /** the project that numbers the incident; taken from the monitor when there is one */
-  projectId?: string | null;
+  projectId?: string;
   title: string;
   severity?: IncidentSeverity;
   auto?: boolean;
@@ -415,11 +415,11 @@ export interface MaintenanceWindow {
   recurrence?: MaintenanceRecurrence | null;
   id: string;
   organizationId: string;
-  projectId: string | null;
+  projectId: string;
   name: string;
   startsAt: Date;
   endsAt: Date;
-  /** empty = all monitors in the workspace */
+  /** empty = every monitor in the project */
   monitorIds: string[];
   createdAt: Date;
 }
@@ -428,7 +428,7 @@ export type NewMaintenance = Pick<MaintenanceWindow, "name" | "startsAt" | "ends
 export interface StatusPage {
   id: string;
   organizationId: string;
-  projectId: string | null;
+  projectId: string;
   slug: string;
   title: string;
   customDomain: string | null;
@@ -675,24 +675,20 @@ export interface Repo {
   deleteProject(orgId: string, id: string): Promise<void>;
   /** The requested project if it belongs to the workspace, else the oldest (created on first use). */
   resolveProject(orgId: string, wanted?: string): Promise<string>;
-  ensureDefaultProject(orgId: string): Promise<string>;
 
   // ── monitors ─────────────────────────────────────────────────────────────────
   /** One project, or several (the "All projects" view: the caller passes the ids it may see). */
   listMonitors(orgId: string, projectId: string | string[]): Promise<MonitorListItem[]>;
   exportMonitors(orgId: string, projectId: string): Promise<Monitor[]>;
   getMonitor(orgId: string, id: string, scope: Scope): Promise<Monitor | null>;
-  monitorDetail(monitorId: string): Promise<MonitorDetail>;
+  monitorDetail(orgId: string, monitorId: string, scope: Scope): Promise<MonitorDetail | null>;
   createMonitor(orgId: string, projectId: string, input: NewMonitor): Promise<Monitor>;
-  createMonitors(orgId: string, projectId: string, inputs: NewMonitor[]): Promise<void>;
   importMonitors(orgId: string, projectId: string, inputs: ImportMonitor[], options: { preview: boolean; maxActive: number | null }): Promise<ImportBatch>;
   updateMonitor(orgId: string, id: string, scope: Scope, patch: MonitorPatch): Promise<Monitor | null>;
   deleteMonitor(orgId: string, id: string, scope: Scope): Promise<void>;
   /** Which of `ids` belong to the workspace (and the key's projects). */
   ownedMonitorIds(orgId: string, ids: string[], scope: Scope): Promise<string[]>;
   monitorByHeartbeatToken(token: string): Promise<Monitor | null>;
-  /** Atomically count a ping and renew its deadline; null if the monitor is paused or gone. */
-  recordHeartbeatSuccess(id: string): Promise<Monitor | null>;
   /** Count a completed result against the latest stored streak, not its pre-check snapshot. */
   recordRecoveryProgress(m: Monitor, ok: boolean): Promise<{ successes: number; ready: boolean } | null>;
   /** Lock and verify the latest recovery streak, then resolve outage incidents and change state atomically. */
@@ -752,7 +748,7 @@ export interface Repo {
   settleMcpAlertQuota(id: string, leaseToken: string, decision: "granted" | "denied"): Promise<boolean>;
   markMcpAlertQuota(id: string, leaseToken: string): Promise<boolean>;
   setMonitorState(id: string, state: MonitorState): Promise<void>;
-  /** Is a maintenance window of the monitor's project (or a workspace-wide one) covering it right now? */
+  /** Is a maintenance window of the monitor's project covering it right now? */
   underMaintenance(m: Pick<Monitor, "id" | "organizationId" | "projectId">): Promise<boolean>;
   /** Delete raw results and alert history past each workspace's retention, and old rollups. */
   purgeExpired(): Promise<void>;
@@ -769,9 +765,9 @@ export interface Repo {
   // ── incidents ────────────────────────────────────────────────────────────────
   /** One project, or several (the "All projects" view): the newest 100, newest first, then any older open ones (up to 500). */
   listIncidents(orgId: string, projectId: string | string[]): Promise<IncidentWithMonitor[]>;
-  /** Is the incident on one of the key's projects (or not tied to a monitor)? */
+  /** Is the incident in one of the projects the key may read? */
   incidentVisible(orgId: string, id: string, scope: Scope): Promise<boolean>;
-  incidentDetail(orgId: string, id: string): Promise<IncidentDetail | null>;
+  incidentDetail(orgId: string, id: string, scope: Scope): Promise<IncidentDetail | null>;
   createIncident(inc: NewIncident, firstUpdate?: NewIncidentUpdate): Promise<Incident>;
   /**
    * Opens an automatic incident unless the monitor already has an open one of that kind (outage or latency): then
@@ -806,8 +802,6 @@ export interface Repo {
   openIncidents(monitorId: string, slow: boolean): Promise<Incident[]>;
   /** Resolves an open incident; false when it was already resolved (another check got there first). */
   resolveIncident(id: string, body: string): Promise<boolean>;
-  /** Was this incident's alert suppressed (flapping)? */
-  incidentMuted(id: string): Promise<boolean>;
 
   // ── alerting ─────────────────────────────────────────────────────────────────
   listChannels(orgId: string, projectId: string | string[]): Promise<AlertChannel[]>;
@@ -815,11 +809,11 @@ export interface Repo {
   /** `projectId` null = a workspace-wide channel, shared by every project. */
   createChannel(orgId: string, projectId: string | null, c: NewChannel): Promise<AlertChannel>;
   updateChannel(orgId: string, id: string, scope: Scope, patch: ChannelPatch): Promise<AlertChannel | null>;
-  deleteChannel(orgId: string, id: string, scope: Scope): Promise<void>;
+  deleteChannel(orgId: string, id: string, scope: Scope): Promise<boolean>;
   /** Enabled channels (the project's own and the workspace-wide ones) that new monitors of the project start out with. */
   autoEnabledChannelIds(orgId: string, projectId: string): Promise<string[]>;
   /** Monitors that list the channel explicitly (a monitor with no list alerts every channel, so it does not count). */
-  monitorsUsingChannel(orgId: string, channelId: string): Promise<{ id: string; name: string }[]>;
+  monitorsUsingChannel(orgId: string, channelId: string, scope: Scope): Promise<{ id: string; name: string }[]>;
   /** Enabled channels to alert: the listed ones, or (no list) the project's own plus workspace-wide ones. */
   /** Registers a device for the user; a token that belonged to someone else moves to this user. */
   upsertPushDevice(userId: string, d: NewPushDevice): Promise<PushDevice>;
@@ -868,11 +862,11 @@ export interface Repo {
    * `overdueSec`. Optional: a repo without it does neither.
    */
   endStuckWork?(o: { transactionSec: number; overdueSec: number }): Promise<{ ended: number; overdue: number }>;
-  /** All alerts of one incident, oldest first. */
-  incidentDeliveries(orgId: string, incidentId: string): Promise<AlertDelivery[]>;
+  /** All alerts of one incident, oldest first, when the incident is in the key's projects. */
+  incidentDeliveries(orgId: string, incidentId: string, scope: Scope): Promise<AlertDelivery[]>;
   channelsByIds(orgId: string, ids: string[]): Promise<AlertChannel[]>;
   /** Start the incident's repeat and escalation clocks from the project's settings. */
-  scheduleFollowUps(incident: Pick<Incident, "id" | "startedAt">, projectId: string | null): Promise<void>;
+  scheduleFollowUps(incident: Pick<Incident, "id" | "startedAt">, projectId: string): Promise<void>;
   /** Claim up to `limit` repeats that are due; each is returned to exactly one caller, and only the latest missed one is sent. Monitors for which `skip` answers true are left unclaimed (and uncounted). */
   claimReminders(limit: number, skip?: (monitor: Monitor) => Promise<boolean>): Promise<ReminderDue[]>;
   claimEscalations(limit: number): Promise<EscalationDue[]>;
@@ -887,9 +881,9 @@ export interface Repo {
   listDeliveries(orgId: string, projectId: string | string[], o: { limit: number; before?: Date }): Promise<AlertDelivery[]>;
   /**
    * Confirmed subscribers of the pages showing this monitor. For an incident without a monitor (`monitorId` null) they are
-   * those of the pages of `projectId` (a page without a project counts as the workspace's oldest project's).
+   * those of the pages of `projectId`.
    */
-  subscribersFor(orgId: string, monitorId: string | null | undefined, projectId?: string | null): Promise<SubscriberTarget[]>;
+  subscribersFor(orgId: string, monitorId: string | null | undefined, projectId?: string): Promise<SubscriberTarget[]>;
   getSettings(orgId: string): Promise<WorkspaceSettings>;
   saveSettings(orgId: string, patch: Partial<WorkspaceSettings>): Promise<WorkspaceSettings>;
 
@@ -903,19 +897,20 @@ export interface Repo {
   listStatusPages(orgId: string, projectId: string | string[]): Promise<StatusPage[]>;
   getStatusPage(orgId: string, id: string, scope: Scope): Promise<StatusPage | null>;
   slugTaken(slug: string): Promise<boolean>;
-  createStatusPage(orgId: string, projectId: string, p: NewStatusPage): Promise<StatusPage>;
-  updateStatusPage(id: string, patch: StatusPagePatch): Promise<void>;
-  deleteStatusPage(id: string): Promise<void>;
+  /** Null when the slug was taken by a concurrent writer. */
+  createStatusPage(orgId: string, projectId: string, p: NewStatusPage): Promise<StatusPage | null>;
+  updateStatusPage(orgId: string, id: string, scope: Scope, patch: StatusPagePatch): Promise<boolean>;
+  deleteStatusPage(orgId: string, id: string, scope: Scope): Promise<boolean>;
   pageComponents(pageId: string): Promise<{ monitorId: string; groupName: string }[]>;
-  /** Replace the page's components; monitors not in the workspace (or the key's projects) are dropped. */
-  setPageComponents(pageId: string, orgId: string, comps: PageComponentInput[], scope: Scope): Promise<void>;
-  listSubscribers(pageId: string): Promise<Subscriber[]>;
-  deleteSubscriber(pageId: string, subscriberId: string): Promise<void>;
+  /** Replace the page's components; monitors not in the workspace (or the key's projects) are dropped. False when the page is outside the workspace or scope. */
+  setPageComponents(pageId: string, orgId: string, comps: PageComponentInput[], scope: Scope): Promise<boolean>;
+  listSubscribers(orgId: string, pageId: string, scope: Scope): Promise<Subscriber[]>;
+  deleteSubscriber(orgId: string, pageId: string, subscriberId: string, scope: Scope): Promise<void>;
 
   // public read model + subscriptions (no workspace context)
   statusPageBySlug(slug: string): Promise<StatusPage | null>;
   statusBoard(page: StatusPage): Promise<StatusBoard>;
-  /** Incidents shown on a page (its monitors' plus workspace-level ones), newest first. */
+  /** Incidents shown on a page (its monitors', plus manual ones of its project), newest first. */
   pageIncidents(page: StatusPage, o: { limit: number; before?: Date; overlapping?: { from: Date; to: Date } }): Promise<IncidentWithUpdates[]>;
   subscriberCount(pageId: string): Promise<number>;
   /**
@@ -923,7 +918,7 @@ export interface Repo {
    * A pending row takes the newest locale and component choice; a confirmed row is never changed, whoever asks again.
    */
   addSubscriber(s: { pageId: string; email: string; token: string; locale: string; monitorIds?: string[] }): Promise<{ locale: string | null; token: string; confirmed: boolean; created: boolean }>;
-  /** Maintenance windows touching the page (its monitors', plus workspace-wide ones) that end after `since`, active/upcoming first, closest to now first. */
+  /** Maintenance windows of the page's project that end after `since`, active/upcoming first, closest to now first. */
   pageMaintenance(page: StatusPage, o: { since?: Date; limit: number }): Promise<MaintenanceWindow[]>;
   /** Windows that start within their page's reminder lead time, each claimed once per page; claimed rows come back with their subscribers. */
   claimMaintenanceReminders(limit: number): Promise<MaintenanceReminder[]>;

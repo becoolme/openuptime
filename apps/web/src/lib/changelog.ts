@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "project-data-integrity", date: "2026-12-15", edition: "community",
+    title: { en: "Stronger project data integrity", zh: "加强项目数据完整性" },
+    summary: { en: "Workspace creation and incident updates are atomic, and the database now enforces which project each resource belongs to.", zh: "工作区创建和事件更新现在具有原子性，数据库也会强制校验资源所属的项目。" },
+    points: [
+      { en: "A failure while creating a workspace no longer leaves part of that workspace behind.", zh: "创建工作区时若发生失败，不会再留下残缺的工作区数据。" },
+      { en: "An incident's status and its audit update are now written together, so one cannot appear without the other.", zh: "事件状态和对应的审计更新现在会一起写入，不会再只出现其中一项。" },
+      { en: "Monitors, incidents, status pages and maintenance windows always belong to a project in their own workspace, which keeps project-scoped views and badges accurate.", zh: "监控、事件、状态页和维护窗口始终归属于本工作区内的项目，确保按项目查看的页面和状态统计准确。" },
+      { en: "A status-page slug taken at the same moment is reported as already taken instead of causing a server error.", zh: "如果状态页 slug 在同一时刻被占用，现在会正确提示已被占用，而不会出现服务器错误。" },
+    ],
+  },
+  {
     id: "oauth-consent-hardening", date: "2026-12-15", edition: "community",
     title: { en: "Safer agent authorization", zh: "更安全的 Agent 授权" },
     summary: { en: "Agent authorization now starts with the narrowest access and checks where the browser is sent afterwards.", zh: "Agent 授权现在默认从最窄的访问范围开始，并会检查授权后浏览器被送往的地址。" },
