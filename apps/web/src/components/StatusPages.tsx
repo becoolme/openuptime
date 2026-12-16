@@ -89,7 +89,7 @@ function Create({ onClose }: { onClose: () => void }) {
   return (
     <Modal as="form" onClose={onClose} onSubmit={submit} title={t("New status page")}>
       <label className="fld">{t("Title")}<input className="in" required autoFocus value={title} onChange={(e) => { setTitle(e.target.value); if (!slug) setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "")); }} placeholder={t("Acme Status")} /></label>
-      <label className="fld">{t("Slug")}<input className="in mono" required pattern="[a-z0-9-]{3,40}" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder={t("acme")} /></label>
+      <label className="fld">{t("Slug")}<input className="in mono" required pattern="[a-z0-9-]{3,40}" value={slug} onChange={(e) => setSlug(e.target.value)} placeholder="acme" /></label>
       {err && <p className="err" role="alert">{err}</p>}
       <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
         <button type="button" className="btn" onClick={onClose}>{t("Cancel")}</button><button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create")}</button>
@@ -251,8 +251,8 @@ export function StatusPageEditor({ id }: { id: string }) {
                   <span className="comp-n">{m.name}</span>
                   <input className="in comp-g" aria-label={t("Group")} value={c.groupName} placeholder={t("Group")} onChange={(e) => setComps(comps.map((x, k) => (k === i ? { ...x, groupName: e.target.value } : x)))} />
                   <span className="comp-a">
-                    <button type="button" className="btn sm" aria-label="Up" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
-                    <button type="button" className="btn sm" aria-label="Down" disabled={i === comps.length - 1} onClick={() => move(i, 1)}>↓</button>
+                    <button type="button" className="btn sm" aria-label={t("Move up")} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
+                    <button type="button" className="btn sm" aria-label={t("Move down")} disabled={i === comps.length - 1} onClick={() => move(i, 1)}>↓</button>
                     <button type="button" className="btn sm" aria-label={t("Remove")} onClick={() => setComps(comps.filter((_, k) => k !== i))}>✕</button>
                   </span>
                 </div>

@@ -1108,4 +1108,12 @@ export const zh: Record<string, string> = {
   "Could not save": "无法保存",
   "Could not revoke key": "无法撤销密钥",
   "Could not remove member": "无法移除成员",
+  "Investigating": "排查中",
+  "CI deploy hook": "CI 部署回调",
+  "Production API": "生产环境 API",
+  "checked": "最近检测",
+  "Toggle theme": "切换主题",
+  "Move up": "上移",
+  "Move down": "下移",
+  "Primary": "主导航",
 };

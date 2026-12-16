@@ -8,7 +8,9 @@ const hasCloud = CLOUD_ENTRIES.length > 0;
 ---
 <Doc
   title="Changelog"
+  titleZh="更新日志"
   description="What changed in OpenUptime, newest first, for the open-source Community edition and the hosted Cloud edition."
+  descriptionZh="OpenUptime 的变更记录，按时间倒序，涵盖开源社区版与托管 Cloud 版。"
 >
   <div class="cl">
     <div lang="en">
@@ -38,7 +40,7 @@ const hasCloud = CLOUD_ENTRIES.length > 0;
     </div>
 
     {hasCloud && (
-      <div class="cl-bar" role="group" aria-label="Filter by edition">
+      <div class="cl-bar" role="group" aria-label="Filter by edition" data-aria-zh="按版本筛选">
         <button type="button" class="on" data-f="all" aria-pressed="true"><span lang="en">All</span><span lang="zh-CN">全部</span></button>
         <button type="button" data-f="community" aria-pressed="false"><span lang="en">Community</span><span lang="zh-CN">社区版</span></button>
         <button type="button" data-f="cloud" aria-pressed="false"><span lang="en">Cloud only</span><span lang="zh-CN">仅 Cloud</span></button>

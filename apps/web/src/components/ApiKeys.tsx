@@ -104,7 +104,7 @@ export default function ApiKeys() {
   const keyIcon = <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M16 7l3 3" /></svg>;
   return (
     <>
-      <PageHeader title={t("API keys")} description={<>{t("Send as")} <span className="mono">{t("x-api-key")}</span> {t("or a Bearer token to")} <span className="mono">{t("/api/*")}</span>.</>}
+      <PageHeader title={t("API keys")} description={<>{t("Send as")} <span className="mono">x-api-key</span> {t("or a Bearer token to")} <span className="mono">/api/*</span>.</>}
         actions={<button className="btn primary" onClick={() => { setErr(""); setOpen(true); }}>{t("+ New key")}</button>} />
       {fresh && (
         <div className="card fresh">

@@ -215,7 +215,7 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
             <h3>{t("Get updates")}</h3>
             <p class="muted">{t("We’ll email you when something breaks and when it’s fixed.")}</p>
             <form id="sub">
-              <input class="in" type="email" name="email" required placeholder="you@example.com" aria-label="Email" />
+              <input class="in" type="email" name="email" required placeholder="you@example.com" aria-label={t("Email")} />
               {data.components.length > 1 && (
                 <details class="pub-pick">
                   <summary class="muted">{t("Only these components (all if none are ticked)")}</summary>
