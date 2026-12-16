@@ -95,7 +95,7 @@ const hostOf = (url: string) => {
 /** Sends through the SSRF guard; errors name the host, never the full URL. */
 async function send(url: string, body: unknown, init: RequestInit = json(body)) {
   try {
-    return (await guardedFetch(url, init)).res;
+    return (await guardedFetch(url, init, { protectBody: true })).res;
   } catch (e) {
     const name = (e as Error).name;
     throw new Error(name === "BlockedTarget" ? (e as Error).message : name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);

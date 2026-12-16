@@ -15,11 +15,13 @@ import type { CheckInput, CheckOutcome } from "./checker";
 const ENTRY = `
 import { runCheck } from "./checker";
 import { configureNetGuard } from "./netguard";
-// a loopback target is private; on Cloudflare the platform refuses those itself, Miniflare does not
-configureNetGuard({ ALLOW_PRIVATE_TARGETS: "true" });
+// a loopback target is private; on Cloudflare the platform refuses those itself, Miniflare does not.
+// Each request says whether this deployment allows private targets, as its env would.
 export default {
   async fetch(req) {
-    return Response.json({ ua: navigator.userAgent, outcome: await runCheck(await req.json()) });
+    const { allowPrivate = true, ...input } = await req.json();
+    configureNetGuard(allowPrivate ? { ALLOW_PRIVATE_TARGETS: "true" } : {});
+    return Response.json({ ua: navigator.userAgent, outcome: await runCheck(input) });
   },
 };`;
 
@@ -84,9 +86,10 @@ afterAll(async () => {
   server.close();
 });
 
-async function check(path: string, over: Partial<CheckInput> = {}): Promise<CheckOutcome> {
-  const input: CheckInput = { type: "websocket", method: "GET", expectedStatus: 101, target: base + path, timeoutMs: 3000, ...over };
-  const res = await mf.dispatchFetch("http://checker/", { method: "POST", body: JSON.stringify(input) });
+async function check(path: string, over: Partial<CheckInput> & { allowPrivate?: boolean } = {}): Promise<CheckOutcome> {
+  const { allowPrivate = true, ...rest } = over;
+  const input: CheckInput = { type: "websocket", method: "GET", expectedStatus: 101, target: base + path, timeoutMs: 3000, ...rest };
+  const res = await mf.dispatchFetch("http://checker/", { method: "POST", body: JSON.stringify({ ...input, allowPrivate }) });
   const { ua, outcome } = (await res.json()) as { ua: string; outcome: CheckOutcome };
   // the transport is chosen by this: make sure the Workers one ran
   expect(ua).toBe("Cloudflare-Workers");
@@ -97,6 +100,15 @@ describe("websocket checks on Workers", () => {
   it("is up when the server switches protocols, and closes the connection", async () => {
     expect(await check("/silent")).toMatchObject({ ok: true, statusCode: 101 });
     expect(await closes.get("/silent")).toBe(1000);
+  });
+
+  it("refuses a private target before connecting when private targets are not allowed", async () => {
+    expect(await check("/blocked", { allowPrivate: false })).toMatchObject({ ok: false, error: expect.stringMatching(/ALLOW_PRIVATE_TARGETS/) });
+    expect(handshakes.has("/blocked")).toBe(false); // the server was never contacted
+  });
+
+  it("refuses a local-use NAT64 target before connecting when private targets are not allowed", async () => {
+    expect(await check("/", { target: "ws://[64:ff9b:1::1]:8080/", allowPrivate: false })).toMatchObject({ ok: false, error: expect.stringMatching(/ALLOW_PRIVATE_TARGETS/) });
   });
 
   it("sends the monitor's headers with the handshake", async () => {

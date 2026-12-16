@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "tighter-private-target-checks", date: "2026-12-15", edition: "community",
+    title: { en: "Tighter private-target checks", zh: "更严格的内网目标检查" },
+    summary: { en: "A few paths that could reach a private address or leak a message were closed.", zh: "修复了几处可能连到内网地址或泄露告警内容的路径。" },
+    points: [
+      { en: "WebSocket checks refuse a private or internal target before connecting, on every platform.", zh: "WebSocket 检测现在会在连接前拒绝私有或内部目标，所有平台一致。" },
+      { en: "Alert messages are no longer resent when a provider redirects a webhook to a different site.", zh: "当服务商把 webhook 重定向到其他站点时，告警内容不再被重复发送。" },
+      { en: "A check whose type the checker does not support now counts as failed instead of healthy.", zh: "检测器不支持的检测类型现在会记为失败，不再误报为正常。" },
+    ],
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

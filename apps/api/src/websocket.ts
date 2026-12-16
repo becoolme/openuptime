@@ -3,9 +3,10 @@
  * Optionally a text message is sent once the connection is open, and the first message that comes back (a reply, or a
  * greeting the server sends on its own) is matched against the keyword.
  *
- * Two transports, one verdict. On Cloudflare Workers the runtime's own client is used (fetch with `Upgrade: websocket`);
- * the platform refuses private ranges there. On Node the upgrade goes over http.request pinned to the addresses the
- * guard validated, like every other request, and frames are read and written here.
+ * Two transports, one verdict. On Cloudflare Workers the runtime's own client is used (fetch with `Upgrade: websocket`)
+ * after the static host/address guard has run, and the platform refuses private ranges the name resolves to. On Node
+ * the upgrade goes over http.request pinned to the addresses the guard validated, like every other request, and
+ * frames are read and written here.
  */
 
 import type { CheckInput, CheckOutcome } from "./checker";
@@ -126,6 +127,9 @@ function handshakeHeaders(m: CheckInput): Record<string, string> {
 }
 
 async function workersSession(u: URL, m: CheckInput, signal: AbortSignal): Promise<Session> {
+  // static checks per check, like every other request: a target pointed at a private literal or an internal name
+  // after the monitor was created is refused here too, not only by the platform (which refuses resolved ranges)
+  await guardAddresses(u.hostname);
   const url = new URL(u);
   url.protocol = u.protocol === "wss:" ? "https:" : "http:";
   const res = await fetch(url, { headers: { ...handshakeHeaders(m), upgrade: "websocket" }, signal, redirect: "manual" });
