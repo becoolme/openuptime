@@ -31,8 +31,10 @@ const wait = async (url, label) => {
 
 const hmac = (value) => createHmac("sha256", secret).update(value).digest("hex");
 
-await wait(`${api}/health`, "API health");
-await wait(`${probe}/`, "probe health");
+const apiHealth = await (await wait(`${api}/health`, "API health")).json();
+if (apiHealth.ok !== true) throw new Error(`API health did not report ok: ${JSON.stringify(apiHealth)}`);
+const probeHealth = await (await wait(`${probe}/`, "probe health")).json();
+if (probeHealth.ok !== true) throw new Error(`probe health did not report ok: ${JSON.stringify(probeHealth)}`);
 
 const body = JSON.stringify({
   type: "http",
