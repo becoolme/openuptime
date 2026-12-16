@@ -103,6 +103,9 @@ describe("health endpoints", () => {
     expect(id).toMatch(/^[0-9a-f-]{36}$/);
     const lines = logLines(error).filter((l) => l.msg === "request failed");
     expect(lines.at(-1)).toMatchObject({ requestId: id });
+
+    const preflight = await app.fetch(new Request("https://uptime.example/api/me", { method: "OPTIONS", headers: { origin: "https://uptime.example", "access-control-request-method": "GET", "x-request-id": "preflight-1" } }), env, ctx);
+    expect(preflight.headers.get("x-request-id")).toBe("preflight-1");
   });
 
   it("serves funnel counters at /internal/metrics behind the cron secret only", async () => {

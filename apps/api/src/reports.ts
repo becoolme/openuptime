@@ -3,6 +3,7 @@ import type { Repo } from "@openuptime/repo";
 import { actionEmail, appUrl, sendEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
 import { isLang, tr, type Lang } from "./mail-i18n";
+import { inc } from "./metrics";
 
 /** The first days of a month, when the previous month's report goes out. An account that opts in later waits for the next one. */
 export const REPORT_DAYS = 3;
@@ -30,6 +31,7 @@ export async function sendMonthlyReports(repo: Repo, now = new Date(), entitleme
     const [org, owners, comps] = await Promise.all([repo.organization(orgId), repo.ownerContacts(orgId), repo.monthlyReport(orgId, from, to)]);
     if (!org || !owners.length || !comps.length) continue;
     const granted = await entitlements.spendEmails(orgId, owners.length).catch(() => owners.length);
+    if (granted < owners.length) inc("openuptime_email_denials_total", owners.length - granted, { reason: "quota" });
     for (const o of owners.slice(0, granted)) {
       const lang: Lang = isLang(o.locale) ? o.locale : "en";
       const title = tr(lang, "Monthly report for {month}", { month });

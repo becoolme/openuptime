@@ -124,8 +124,10 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   }
   const probe = regions.get(region);
   // Every path below that does not produce an outcome from the probe itself counts as unreachable for it.
-  const lost = (unreachable: string): RegionRun => { inc("openuptime_probe_unreachable_total", 1, { region }); return { region, unreachable }; };
-  const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region }); return { region, outcome }; };
+  // The label is clamped to configured-looking ids, so a stray region string can never grow the registry.
+  const probeLabel = REGION_ID.test(region) ? region : "unconfigured";
+  const lost = (unreachable: string): RegionRun => { inc("openuptime_probe_unreachable_total", 1, { region: probeLabel }); return { region, unreachable }; };
+  const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region: probeLabel }); return { region, outcome }; };
   if (!probe) return lost("Region is not configured on this deployment");
   const body = JSON.stringify({
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,

@@ -14,7 +14,7 @@ import { metrics, type MetricLabels } from "@openuptime/kit/metrics";
  * - `openuptime_check_errors_total{type}` — checks that threw instead of producing an outcome.
  * - `openuptime_check_queue_depth` (gauge) — checks waiting or running in this process (Node server only; on
  *   Workers queue depth is Cloudflare's to report).
- * - `openuptime_delivery_retries_total{kind}` — failed deliveries retried by the retry sweep.
+ * - `openuptime_delivery_retries_total{kind}` — failed deliveries claimed for retry by the retry sweep.
  * - `openuptime_delivery_exhausted_total{kind}` — deliveries given up on after their attempt budget.
  * - `openuptime_delivery_skipped_total{kind}` — deliveries deliberately not sent (allowance or policy said no).
  * - `openuptime_credit_denials_total` — checks skipped because the workspace's credit allowance was used up.

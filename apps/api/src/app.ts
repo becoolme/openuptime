@@ -30,7 +30,7 @@ import { PROBE_TYPES } from "./regions";
 import { runDueChecks } from "./scheduler";
 import { acceptHeartbeat } from "./heartbeat";
 import { agent, servers } from "./routes/servers";
-import { log, newRequestId, validRequestId, withRequestId } from "@openuptime/kit/logger";
+import { currentRequestId, log, newRequestId, validRequestId, withRequestId } from "@openuptime/kit/logger";
 import { renderMetrics, schedulerStatus } from "./metrics";
 
 /** How long readiness waits for the database answer before it calls the database unreachable. */
@@ -45,7 +45,8 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   // from the response to the log. The header is set before downstream handlers run, so error and preflight
   // responses carry it too.
   app.use("*", async (c, next) => {
-    const requestId = validRequestId(c.req.header("x-request-id")) ?? newRequestId();
+    // Nested internal calls (MCP tools call the REST routes in-process) inherit the ambient id when they bring none.
+    const requestId = validRequestId(c.req.header("x-request-id")) ?? currentRequestId() ?? newRequestId();
     c.set("requestId", requestId);
     c.set("log", log.child({ requestId }));
     c.header("x-request-id", requestId);
@@ -112,13 +113,16 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     const scheduler = schedulerStatus();
     let databaseOk = true;
     let dbError: unknown;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       const query = c.get("database").query("select 1 as ok");
-      const timeout = new Promise<never>((_, reject) => setTimeout(() => reject(new Error("database query timed out")), READY_TIMEOUT_MS));
+      const timeout = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("database query timed out")), READY_TIMEOUT_MS); });
       await Promise.race([query, timeout]);
     } catch (e) {
       databaseOk = false;
       dbError = e;
+    } finally {
+      if (timer) clearTimeout(timer);
     }
     const body = { ok: databaseOk && !scheduler.stale, database: databaseOk, scheduler: { lastTickAt: scheduler.lastTickAt, ageMs: scheduler.ageMs, stale: scheduler.stale } };
     if (!body.ok) {
@@ -339,11 +343,12 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     // The log line carries the request id (ambient context and the response header agree), the method and path;
     // the response itself never carries internals beyond the client's own HTTPException message.
     const fields = { err, method: c.req.method, path: c.req.path };
+    const requestLog = c.get("log") ?? log;
     if (err instanceof HTTPException) {
-      if (err.status >= 500) log.error("request failed", fields);
+      if (err.status >= 500) requestLog.error("request failed", fields);
       return c.json({ error: err.message }, err.status);
     }
-    log.error("request failed", fields);
+    requestLog.error("request failed", fields);
     return c.json({ error: "Internal error" }, 500);
   });
   return app;
