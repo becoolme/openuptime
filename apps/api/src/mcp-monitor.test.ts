@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { McpConfig, McpToolSchema } from "@openuptime/repo";
 import { guardedFetch } from "./netguard";
-import { mcpAssertionPasses, mcpCheck, mcpSchemaChanges, mcpSchemaDrift, mcpSchemaShape, MCP_MAX_PAGES, MCP_MAX_RESPONSE_BYTES, MCP_MAX_RESUMES } from "./mcp-monitor";
+import { mcpAssertionPasses, mcpCheck, mcpSchemaChanges, mcpSchemaShape, MCP_MAX_PAGES, MCP_MAX_RESPONSE_BYTES, MCP_MAX_RESUMES } from "./mcp-monitor";
 
 vi.mock("./netguard", () => ({ guardedFetch: vi.fn(), checkUserAgent: () => "OpenUptime test", targetIsPrivate: vi.fn(async () => false) }));
 vi.mock("@openuptime/kit/selfcheck", async original => ({ ...await original<typeof import("@openuptime/kit/selfcheck")>(), proberOnline: vi.fn(async () => true) }));

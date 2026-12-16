@@ -24,8 +24,8 @@ export function generate(pkgDir = PKG) {
     package: manifest.name,
     readme: readFileSync(join(pkgDir, "README.md"), "utf8"),
     modules: readModules(code, pkgDir),
-    tokens: css.filter((e) => /theme\.css$/.test(e.file)).flatMap((e) => readTokens(readFileSync(e.file, "utf8"))),
-    styles: css.filter((e) => !/theme\.css$/.test(e.file)).map((e) => {
+    tokens: css.filter((e) => e.file.endsWith("theme.css")).flatMap((e) => readTokens(readFileSync(e.file, "utf8"))),
+    styles: css.filter((e) => !e.file.endsWith("theme.css")).map((e) => {
       const sections = readRules(readFileSync(e.file, "utf8"));
       return { specifier: e.specifier, sections, specimens: specimens(sections) };
     }),

@@ -488,7 +488,7 @@ export function createRepo(db: DbExecutor): Repo {
             from check_result where monitor_id = ${monitorId} and checked_at >= ${day}::timestamptz group by region order by region`),
         ),
       ]);
-      const st = { ...(statRows[0] ?? {}), ...(p95Rows[0] ?? {}) };
+      const st = { ...statRows[0], ...p95Rows[0] };
       const pct = (ok: number | null, n: number | null) => (n ? Math.round(((ok ?? 0) / n) * 10000) / 100 : null);
       return {
         results,

@@ -170,7 +170,7 @@ export function installCommand(o: { key: string; endpoint: string; name?: string
   if (o.name) args.push("--name", shellWord(o.name));
   const tags = [...new Set(o.tags ?? [])];
   if (tags.length) args.push("--tags", shellWord(tags.join(",")));
-  if (/^http:\/\//.test(o.endpoint) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(o.endpoint)) args.push("--allow-http");
+  if (o.endpoint.startsWith("http://") && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(o.endpoint)) args.push("--allow-http");
   return `curl -fsSL ${INSTALL_SCRIPT} | sudo sh -s -- ${args.join(" ")}`;
 }
 

@@ -497,7 +497,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
   const orgId = `test-org-${crypto.randomUUID()}`;
   let projectId: string;
   let channelId: string;
-  let monitorId: string;
+  let _monitorId: string;
   const userId = `u-${orgId}`;
 
   beforeAll(async () => {
@@ -505,7 +505,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
     await db.insert(schema.user).values({ id: userId, name: "T", email: `${userId}@example.test` });
     [{ id: projectId }] = await db.insert(schema.project).values({ organizationId: orgId, name: "P" }).returning({ id: schema.project.id });
     [{ id: channelId }] = await db.insert(schema.alertChannel).values({ organizationId: orgId, projectId, type: "webhook", name: "hook", config: { url: "https://x.example" } }).returning({ id: schema.alertChannel.id });
-    [{ id: monitorId }] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "m", type: "tcp", target: "127.0.0.1:1" }).returning({ id: schema.monitor.id });
+    [{ id: _monitorId }] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "m", type: "tcp", target: "127.0.0.1:1" }).returning({ id: schema.monitor.id });
   });
   afterAll(async () => {
     await db.delete(schema.organization).where(eq(schema.organization.id, orgId));

@@ -301,7 +301,7 @@ describe("reminders and escalation", () => {
     const queued: Record<string, unknown>[] = [];
     const repo = {
       underMaintenance: async () => false,
-      queueDeliveries: async (rows: Record<string, unknown>[]) => rows.map((r, i) => { queued.push(r); return { ...r, id: `${r.channelId}`, attempts: 0 }; }),
+      queueDeliveries: async (rows: Record<string, unknown>[]) => rows.map((r) => { queued.push(r); return { ...r, id: `${r.channelId}`, attempts: 0 }; }),
       claimDelivery: async (id: string) => ({ id, attempts: 0, kind: "x" }),
       finishDelivery: async (id: string, r: { status: string; message: string | null }) => void finished.push({ id, ...r }),
       logDeliveries: async (rows: Record<string, unknown>[]) => void logged.push(...rows),

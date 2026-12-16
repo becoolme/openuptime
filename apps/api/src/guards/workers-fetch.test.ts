@@ -7,7 +7,7 @@ import { read, walk } from "./helpers";
  */
 describe("fetch in Workers code", () => {
   it("uses no redirect mode that Workers refuse", () => {
-    const files = ["apps/api/src", "packages"].flatMap((dir) => walk(dir, (f) => /\.(ts|mjs|js)$/.test(f) && !/\.test\.ts$/.test(f)));
+    const files = ["apps/api/src", "packages"].flatMap((dir) => walk(dir, (f) => /\.(ts|mjs|js)$/.test(f) && !f.endsWith(".test.ts")));
     const bad = files.filter((f) => /redirect:\s*["'](?!follow["']|manual["'])/.test(read(f)));
     expect(bad).toEqual([]);
   });
