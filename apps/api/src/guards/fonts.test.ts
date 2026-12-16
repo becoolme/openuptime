@@ -60,6 +60,18 @@ describe("self-hosted fonts", () => {
     }
   });
 
+  it("preloads only the Latin Geist files, never a CJK subset", () => {
+    const pages = walk("apps/web/public", (f) => f.endsWith(".html"));
+    for (const file of pages) {
+      const html = read(file);
+      expect(html, file).toContain('rel="preload" href="/fonts/files/geist-latin-wght-normal.woff2"');
+      expect(html, file).not.toMatch(/<link[^>]+rel="preload"[^>]+noto-sans/);
+    }
+    const base = read("apps/web/src/layouts/Base.astro");
+    expect(base).toContain('/fonts/files/geist-latin-wght-normal.woff2');
+    expect(base).not.toMatch(/rel="preload"[^>]+noto-sans/);
+  });
+
   it("ships the font licenses with the font files", () => {
     for (const file of [
       "Geist-OFL.txt",
