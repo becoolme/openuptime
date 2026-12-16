@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "docker-build-migration-check", date: "2026-12-15", edition: "community",
+    title: { en: "Docker builds now check migrations", zh: "Docker 构建现在会校验迁移" },
+    summary: { en: "Building the Docker image from source fails when its bundled database upgrades are out of date, and database upgrades no longer wait forever.", zh: "从源码构建 Docker 镜像时，如果内置的数据库升级步骤已过期，构建会失败；数据库升级也不再无限等待。" },
+    points: [
+      { en: "The Docker build checks the bundled database upgrade steps against the source instead of quietly generating a different set inside the image.", zh: "Docker 构建会用源码校验内置的数据库升级步骤，不再在镜像里悄悄生成另一套。" },
+      { en: "A database upgrade waits at most 30 seconds for another one to finish and gives up on a single step after 5 minutes, instead of blocking every later start.", zh: "数据库升级最多等 30 秒让另一场升级结束，单个步骤最多执行 5 分钟，不再阻塞之后每一次启动。" },
+    ],
+    cloud: { en: "The hosted service runs database upgrades through the same bounded path, so a stuck upgrade there fails instead of blocking later ones.", zh: "托管服务走的是同一条带上限的升级路径，卡住的升级在那边也会失败，而不是阻塞后续升级。" },
+    upgrade: { en: "Anyone building the Docker image from source may need to refresh the bundled database upgrade steps once before the build passes again.", zh: "从源码构建 Docker 镜像的人可能需要先刷新一次内置的数据库升级步骤，构建才会再次通过。" },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

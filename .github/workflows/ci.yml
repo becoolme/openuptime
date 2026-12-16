@@ -30,6 +30,8 @@ jobs:
           --health-cmd "pg_isready -U ci" --health-interval 5s --health-timeout 5s --health-retries 10
     env:
       DATABASE_URL: postgres://ci:ci@localhost:5432/openuptime
+      # the db-pg and api database suites skip without a database URL; in CI that must fail, not pass
+      OPENUPTIME_REQUIRE_TEST_DB: "1"
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
