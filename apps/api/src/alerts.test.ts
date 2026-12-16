@@ -96,7 +96,7 @@ describe("webhook channel", () => {
         : new Response("", { status: 200 });
     });
     vi.stubGlobal("fetch", fetchMock);
-    await expect(deliver({ type: "webhook", config: { url: "https://hooks.example.test/w" } }, ev, "down")).rejects.toThrow(/Could not reach hooks\.example\.test/);
+    await expect(deliver({ type: "webhook", config: { url: "https://hooks.example.test/w" } }, ev, "down")).rejects.toThrow(/Cross-origin redirect refused/);
     expect(calls).toHaveLength(1); // the redirect target never received the body
 
     calls.length = 0;

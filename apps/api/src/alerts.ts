@@ -98,7 +98,9 @@ async function send(url: string, body: unknown, init: RequestInit = json(body)) 
     return (await guardedFetch(url, init, { protectBody: true })).res;
   } catch (e) {
     const name = (e as Error).name;
-    throw new Error(name === "BlockedTarget" ? (e as Error).message : name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);
+    const message = (e as Error).message ?? "";
+    // refusals (a private target, a cross-origin redirect) keep their message: it says what to fix
+    throw new Error(name === "BlockedTarget" || message.startsWith("Cross-origin redirect refused") ? message : name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);
   }
 }
 
