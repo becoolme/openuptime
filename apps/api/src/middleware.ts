@@ -102,7 +102,10 @@ export async function isManager(c: Context<AppEnv>): Promise<boolean> {
   return role === "owner" || role === "admin";
 }
 
-/** Destructive and configuration-changing actions are for workspace owners and admins; a plain member gets 403. */
+/**
+ * Destructive and configuration-changing actions are for workspace owners and admins; a plain member gets 403.
+ * The resource/action role matrix is documented at `/docs/api#permissions`.
+ */
 export const requireManager = createMiddleware<AppEnv>(async (c, next) => {
   if (!(await isManager(c))) throw new HTTPException(403, { message: "Only workspace owners and admins can do this" });
   await next();

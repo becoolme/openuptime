@@ -276,7 +276,7 @@ export const servers = new Hono<AppEnv>()
     return c.json({ ...view(s), points, stepSec: step, monitorStatus: monitor?.status ?? null, alerts, minIntervalSec: minServerInterval(plan), intervals: SERVER_INTERVALS, upgradeUrl: plan?.upgradeUrl ?? null });
   })
   // muting is a maintenance window over the server's monitor alone, so it also holds back reminders and shows in the maintenance list
-  .post("/:id/mute", uuidParams, zValidator("json", muteSchema), async (c) => {
+  .post("/:id/mute", uuidParams, requireManager, zValidator("json", muteSchema), async (c) => {
     const repo = c.get("repo");
     const s = await repo.server(c.get("orgId"), c.get("projectId"), c.req.param("id"));
     if (!s?.monitorId) return c.json({ error: "Not found" }, 404);
@@ -287,7 +287,7 @@ export const servers = new Hono<AppEnv>()
     return c.json(muteState(await repo.listMaintenance(c.get("orgId"), c.get("projectId")), s.monitorId));
   })
   // ends only windows that cover this server alone; a wider maintenance window stays a manager's call
-  .delete("/:id/mute", uuidParams, async (c) => {
+  .delete("/:id/mute", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const s = await repo.server(c.get("orgId"), c.get("projectId"), c.req.param("id"));
     if (!s?.monitorId) return c.json({ error: "Not found" }, 404);

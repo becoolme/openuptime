@@ -92,10 +92,10 @@ const groups: Group[] = [
     noteZh: "config 取决于 type：email { to }、slack { url }、discord { url }、teams { url }、ntfy { url, topic, token?, priority?（字符串 1–5） }、bark { deviceKey, url? }、apprise { url, tag?, token? }、lark { url, secret? }、webhook { url, secret?, method?, headers?, events?, template?, contentType? }（whsec_ 签名密钥不填则自动生成，见“Webhook 签名”和“Webhook 选项”）、telegram { botToken, chatId }、pagerduty { routingKey }。渠道配置含敏感信息，按存储内容原样返回。",
     eps: [
       { m: "GET", p: "/channels", en: "List the alert channels available in the project: workspace-wide ones (projectId null) and the project's own.", zh: "列出当前项目可用的告警渠道：工作区级渠道（projectId 为 null）和项目自己的渠道。", res: `[{ id, type, name, config, enabled, autoEnable, createdAt, projectId }]` },
-      { m: "POST", p: "/channels", en: "Owners and admins: create a channel. Returns 201.", zh: "所有者和管理员：创建渠道。返回 201。", req: `type     "email" | "slack" | "telegram" | "webhook" | "pagerduty" | "lark" | "discord" | "teams" | "ntfy" | "bark" | "apprise"\nname     string, 1-80\nconfig   object   (default {})\nenabled  boolean  (default true)\nautoEnable  boolean  (default false)  new monitors start out alerting this channel\nscope    "workspace" | "project"  (default "workspace"; a project-limited key always creates a project channel)` },
+      { m: "POST", p: "/channels", en: "Create a channel. Returns 201.", zh: "创建渠道。返回 201。", req: `type     "email" | "slack" | "telegram" | "webhook" | "pagerduty" | "lark" | "discord" | "teams" | "ntfy" | "bark" | "apprise"\nname     string, 1-80\nconfig   object   (default {})\nenabled  boolean  (default true)\nautoEnable  boolean  (default false)  new monitors start out alerting this channel\nscope    "workspace" | "project"  (default "workspace"; a project-limited key always creates a project channel)` },
       { m: "PATCH", p: "/channels/:id", en: "Update name, enabled, autoEnable or config.", zh: "更新名称、启用状态、autoEnable 或配置。", req: `name     string, 1-80\nenabled  boolean\nautoEnable  boolean\nconfig   object` },
       { m: "POST", p: "/channels/:id/rotate-secret", en: "Owners and admins: give a webhook channel a new signing secret and return the channel. The old secret stops working at once.", zh: "所有者和管理员：为 Webhook 渠道生成新的签名密钥并返回该渠道。旧密钥立即失效。" },
-      { m: "POST", p: "/channels/:id/test", en: "Owners and admins: send a test message. Returns { ok: true }, or 502 with the delivery error.", zh: "所有者和管理员：发送测试消息。成功返回 { ok: true }，失败返回 502 及错误信息。" },
+      { m: "POST", p: "/channels/:id/test", en: "Send a test message. Returns { ok: true }, or 502 with the delivery error.", zh: "发送测试消息。成功返回 { ok: true }，失败返回 502 及错误信息。" },
       { m: "DELETE", p: "/channels/:id", en: "Delete a channel. Returns 204, or 409 (code \"channel_in_use\", with the monitors) while a monitor still lists it in channelIds.", zh: "删除渠道。返回 204；仍有监控在 channelIds 中选用它时返回 409（code 为 \"channel_in_use\"，并附监控列表）。" },
     ],
   },
@@ -103,7 +103,7 @@ const groups: Group[] = [
     id: "status-pages", en: "Status pages", zh: "状态页",
     eps: [
       { m: "GET", p: "/status-pages", en: "List the project's status pages. With x-project-id: all it lists the pages of every project you may read.", zh: "列出当前项目的状态页。带 x-project-id: all 时，列出你有权查看的所有项目中的状态页。", res: `[{ id, slug, title, theme, showLatency, customDomain, externalUrl, hideBranding, uptimeOkPct, uptimeWarnPct, mcpEnabled, maintenanceReminderHours, createdAt, projectId }]` },
-      { m: "POST", p: "/status-pages", en: "Create a status page. The slug must be unused (409 otherwise). Returns 201.", zh: "创建状态页。slug 不能被占用（否则 409）。返回 201。", req: `slug         string, /^[a-z0-9-]{3,40}$/ (required)\ntitle        string, 1-120 (required)\nexternalUrl  string | null, http(s) URL up to 2048 (a link shown beside the title, rel=nofollow)\ntheme        "light" | "dark" | "auto"\nshowLatency  boolean\nhideBranding boolean (hide the OpenUptime mark and "Powered by" line; the header shows the logo of externalUrl via favicon.im; 402 branding_not_allowed when the plan does not include it)\nuptimeOkPct  number 1-100, default 99.9 (uptime bars are green from here)\nuptimeWarnPct number 1-100, default 98 (amber from here, red below; must be lower than uptimeOkPct, 400 otherwise)\nmcpEnabled   boolean, default true (the public read-only MCP tools may read the page; the page, feeds and llms.txt stay public either way)\nmaintenanceReminderHours integer 0-168, default 24 (0 = no reminder email before maintenance)\ncustomCss    string | null, up to 20000 (added to the public page; comments are dropped, and <, \\, @import, @font-face, url(), image-set() and expression() are refused with 400; empty clears it)\nmonitorIds   uuid[]\ncomponents   [{ monitorId: uuid, groupName?: string 1-60 }], max 200 (takes precedence over monitorIds)` },
+      { m: "POST", p: "/status-pages", en: "Create a status page. Owners and admins only. The slug must be unused (409 otherwise). Returns 201.", zh: "创建状态页。仅限所有者和管理员。slug 不能被占用（否则 409）。返回 201。", req: `slug         string, /^[a-z0-9-]{3,40}$/ (required)\ntitle        string, 1-120 (required)\nexternalUrl  string | null, http(s) URL up to 2048 (a link shown beside the title, rel=nofollow)\ntheme        "light" | "dark" | "auto"\nshowLatency  boolean\nhideBranding boolean (hide the OpenUptime mark and "Powered by" line; the header shows the logo of externalUrl via favicon.im; 402 branding_not_allowed when the plan does not include it)\nuptimeOkPct  number 1-100, default 99.9 (uptime bars are green from here)\nuptimeWarnPct number 1-100, default 98 (amber from here, red below; must be lower than uptimeOkPct, 400 otherwise)\nmcpEnabled   boolean, default true (the public read-only MCP tools may read the page; the page, feeds and llms.txt stay public either way)\nmaintenanceReminderHours integer 0-168, default 24 (0 = no reminder email before maintenance)\ncustomCss    string | null, up to 20000 (added to the public page; comments are dropped, and <, \\, @import, @font-face, url(), image-set() and expression() are refused with 400; empty clears it)\nmonitorIds   uuid[]\ncomponents   [{ monitorId: uuid, groupName?: string 1-60 }], max 200 (takes precedence over monitorIds)` },
       { m: "GET", p: "/status-pages/:id", en: "A status page with its ordered components.", zh: "获取状态页及其有序组件。", res: `{ ...page, monitorIds: uuid[], components: [{ monitorId, groupName }], branding: { allowed, upgradeUrl? } }` },
       { m: "PATCH", p: "/status-pages/:id", en: "Update title, theme, showLatency or replace the components. Slug cannot be changed. Returns { ok: true }.", zh: "更新标题、主题、延迟显示，或替换组件。slug 不可修改。返回 { ok: true }。", req: `title, theme, showLatency, externalUrl, hideBranding, uptimeOkPct, uptimeWarnPct, mcpEnabled, maintenanceReminderHours, customCss, monitorIds, components   (all optional, as in create)` },
       { m: "DELETE", p: "/status-pages/:id", en: "Delete a status page. Returns 204.", zh: "删除状态页。返回 204。" },
@@ -117,7 +117,7 @@ const groups: Group[] = [
     noteZh: "维护窗口生效期间，所覆盖的监控项仍会被检测，但不会创建事件或发送告警。monitorIds 为空表示覆盖当前项目内所有监控项。可按 IANA 时区每天或每周重复，截止时刻包含在内且须在首次开始后 366 天内。每次实际持续时长固定，最多 24 小时。首次开始严格采用传入时刻；后续按当地墙钟时间重复。夏令时跳时使用跳时前偏移量向后顺延，重复时刻选择后一次。所有窗口同时生成，每次有独立提醒标识。取消不会撤回已领取待发送或已发送的提醒。",
     eps: [
       { m: "GET", p: "/maintenance", en: "Up to 1000 project windows, active/upcoming first and closest to now first.", zh: "最多返回 1000 个项目维护窗口，当前及未来窗口优先，并按距离当前时间排序。", res: `[{ id, name, startsAt, endsAt, monitorIds, createdAt, projectId, seriesId, recurrence }]` },
-      { m: "POST", p: "/maintenance", en: "Schedule one window or a bounded recurring series. Returns 201 with the first occurrence; use GET /maintenance to list all.", zh: "创建一次性窗口或有限周期系列。返回 201 和首次窗口；通过 GET /maintenance 查看全部。", req: `name        string, 1-120\nstartsAt    ISO 8601 date-time\nendsAt      ISO 8601 date-time, after startsAt\nmonitorIds  uuid[], max 500   (default [])\nrecurrence  null (default), or { frequency: "daily" | "weekly", timeZone: "America/Toronto", until: "2027-01-01T00:00:00Z" }` },
+      { m: "POST", p: "/maintenance", en: "Schedule one window or a bounded recurring series. Owners and admins only. Returns 201 with the first occurrence; use GET /maintenance to list all.", zh: "创建一次性窗口或有限周期系列。仅限所有者和管理员。返回 201 和首次窗口；通过 GET /maintenance 查看全部。", req: `name        string, 1-120\nstartsAt    ISO 8601 date-time\nendsAt      ISO 8601 date-time, after startsAt\nmonitorIds  uuid[], max 500   (default [])\nrecurrence  null (default), or { frequency: "daily" | "weekly", timeZone: "America/Toronto", until: "2027-01-01T00:00:00Z" }` },
       { m: "POST", p: "/maintenance/:id/end", en: "End an active occurrence now, retaining history. Idempotent. Returns { ok: true }.", zh: "立即结束当前窗口并保留历史。可重复调用，返回 { ok: true }。" },
       { m: "DELETE", p: "/maintenance/series/:id", en: "Cancel a series by seriesId: remove future occurrences and end active ones, preserving completed windows. Idempotent, returns 204.", zh: "按 seriesId 取消系列：删除未来窗口并结束当前窗口，保留已完成历史。可重复调用，返回 204。" },
       { m: "DELETE", p: "/maintenance/:id", en: "Delete one occurrence (skip it); the rest of its series is unchanged. Returns 204.", zh: "删除单次窗口（跳过本次），不影响系列其他窗口。返回 204。" },
@@ -125,11 +125,11 @@ const groups: Group[] = [
   },
   {
     id: "projects", en: "Projects", zh: "项目",
-    noteEn: "Creating, renaming and deleting projects is not available to API keys that are limited to specific projects (403).",
-    noteZh: "限定了特定项目的 API 密钥不能创建、重命名或删除项目（403）。",
+    noteEn: "Creating, renaming and deleting projects needs the owner or admin role and is not available to API keys that are limited to specific projects (403).",
+    noteZh: "创建、重命名或删除项目需要所有者或管理员角色，且限定了特定项目的 API 密钥不能使用（403）。",
     eps: [
       { m: "GET", p: "/projects", en: "The workspace's projects (only the permitted ones for a limited key).", zh: "列出工作区的项目（受限密钥只能看到被授权的项目）。", res: `[{ id, name, createdAt }]` },
-      { m: "POST", p: "/projects", en: "Create a project. Returns 201.", zh: "创建项目。返回 201。", req: `name  string, 1-60` },
+      { m: "POST", p: "/projects", en: "Create a project. Owners and admins only. Returns 201.", zh: "创建项目。仅限所有者和管理员。返回 201。", req: `name  string, 1-60` },
       { m: "PATCH", p: "/projects/:id", en: "Rename a project.", zh: "重命名项目。", req: `name  string, 1-60` },
       { m: "DELETE", p: "/projects/:id", en: "Delete a project and everything in it. A workspace must keep at least one project (400). Returns 204.", zh: "删除项目及其全部内容。工作区至少保留一个项目（否则 400）。返回 204。" },
     ],
@@ -159,7 +159,7 @@ const groups: Group[] = [
   },
 ];
 ---
-<Doc titleZh="API 参考" descriptionZh="REST API 参考：认证、监控、故障、告警渠道、状态页和心跳。" description="REST API reference: authentication, monitors, incidents, alert channels, status pages and heartbeats." title="API Reference" updated="2026-10-17" toc>
+<Doc titleZh="API 参考" descriptionZh="REST API 参考：认证、监控、故障、告警渠道、状态页和心跳。" description="REST API reference: authentication, monitors, incidents, alert channels, status pages and heartbeats." title="API Reference" updated="2026-12-15" toc>
   <div lang="en">
     <h1>API reference</h1>
     <p class="lede">Manage monitors, incidents, alert channels and status pages programmatically. The API is JSON over HTTPS.</p>
@@ -199,7 +199,31 @@ const groups: Group[] = [
     <p>Public pages report unavailable or stale registration data as unknown, and expiry warnings as degraded rather than a service outage. Registration checks do not contribute uptime percentages or suppress alerts for dependent services.</p>
     <p>公开状态页将缺失或过期的注册信息显示为未知，将到期预警显示为降级而非服务中断。注册日期检测不参与服务可用率计算，也不抑制依赖服务的告警。</p>
     <p>Protocol references: <a href="https://www.rfc-editor.org/rfc/rfc9224.html">RFC 9224 discovery</a>, <a href="https://www.rfc-editor.org/rfc/rfc9083.html">RFC 9083 domain events</a>, <a href="https://data.iana.org/rdap/dns.json">IANA bootstrap</a>.</p>
-    <p>Permissions follow workspace roles. Members can read everything and create or edit monitors, incidents and status pages; creating, deleting or test-sending an alert channel, deleting a monitor, and editing a channel's configuration need the owner or admin role. For members, channel credentials (webhook URLs, tokens, routing keys) and monitor request headers come back masked as <code>••••••••</code>; send the mask back unchanged to keep the stored value. Changing a monitor’s target, method or headers while retaining a stored header value requires an owner or admin; members can replace all headers with their own values or remove them. A few endpoints need a browser session and refuse API keys and agents with <code>403</code>: <code>GET /me/export</code> and <code>PATCH /me/locale</code>. Targets that resolve to private or internal addresses are refused with <code>400</code> and <code>"error": "target_not_allowed"</code> unless the operator set <code>ALLOW_PRIVATE_TARGETS</code>.</p>
+    <h2 id="permissions">Permissions</h2>
+    <p>For the resource endpoints in this reference, workspace roles apply in the same way to browser sessions, API keys and OAuth agents. “Manager” below means a workspace owner or admin. A key or agent acts with the role of the user it belongs to; workspace and project limits narrow which rows it may touch and never widen the role. For project resources, a project-scoped key or agent reads and writes only its permitted projects; it cannot use workspace-wide actions such as creating projects or changing workspace settings. An OAuth agent also needs the appropriate read or write scope in its grant; a read-only grant cannot write even for a manager. MCP tools call these same endpoints, so this matrix applies there too.</p>
+    <table>
+      <thead><tr><th>Resource and action</th><th>Member</th><th>Manager</th><th>Scoped key or agent</th></tr></thead>
+      <tbody>
+        <tr><td>Read monitors, incidents, channels, status pages and subscriber lists, maintenance, server records, projects, settings and the alert log</td><td>Yes; stored credentials are masked</td><td>Yes</td><td>Granted workspaces and projects only</td></tr>
+        <tr><td>Monitors: create, import, edit, pause or resume, and run checks</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
+        <tr><td>Monitors: delete, configure or preview MCP monitors, read MCP schema history, accept or reset MCP baselines</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Incidents: open, acknowledge, post updates, and write or publish the root cause and postmortem</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
+        <tr><td>Incidents: mark or unmark a false alarm</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Alert channels: rename, toggle, and change auto-enable</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
+        <tr><td>Alert channels: create, send a test, change destination configuration, rotate a webhook signing secret, or delete</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Maintenance windows: create, end, skip one occurrence, or cancel a series, including muting or unmuting a server's alerts</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Status pages: create, edit, delete, or remove subscribers</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Projects: create, rename, or delete</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
+        <tr><td>Servers: rename, replace tags, or change the report interval</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
+        <tr><td>Servers: read or rotate the agent key, create an install command, or delete a server</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Workspace settings and default alerting rules</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
+        <tr><td>Read the workspace list, own profile and active workspace metadata, usage, counts and available regions</td><td>Yes</td><td>Yes</td><td>Yes; workspace and project listings are limited to the credential's grant</td></tr>
+        <tr><td>Own push devices</td><td>Yes</td><td>Yes</td><td>Yes; they belong to the user, not to a project</td></tr>
+        <tr><td>Own email language and account export</td><td>Yes, with a browser session</td><td>Yes, with a browser session</td><td>No: keys and agents receive 403</td></tr>
+        <tr><td>Create a workspace</td><td>Yes</td><td>Yes</td><td>No for a workspace- or project-scoped credential; an OAuth agent authorized for all workspaces may</td></tr>
+      </tbody>
+    </table>
+    <p>The narrower rules inside these actions stay in force: deleting monitors in a bulk action needs a manager, MCP monitor configuration and checks that use MCP tool calls are manager-only, and changing a monitor's target, method, headers or body while retaining stored request secrets needs a manager; members can replace all headers with their own values or remove them. For members, channel credentials (webhook URLs, tokens, routing keys) and monitor request headers come back masked as <code>••••••••</code>; send the mask back unchanged to keep the stored value. Targets that resolve to private or internal addresses are refused with <code>400</code> and <code>"error": "target_not_allowed"</code> unless the operator set <code>ALLOW_PRIVATE_TARGETS</code>.</p>
     <h2 id="limits">Rate limiting</h2>
     <p>Authenticated endpoints have no fixed per-key quota at the application level, but please be considerate and avoid tight polling; use the monitor's interval and alert channels instead. Sign-in, sign-up, password reset and two-factor attempts, the alert-channel test button and public subscription requests are rate limited and return <code>429</code> when exceeded.</p>
     <h2 id="native-signin">Native app sign-in (GitHub)</h2>
@@ -282,7 +306,31 @@ contentType  the body's media type when a template is set (default "application/
     <p>大多数资源属于某个项目。通过 <code>x-project-id</code> 请求头指定项目（取自 <code>GET /projects</code> 的项目 id）。缺失或无效时，使用该密钥被授权的第一个项目，否则使用工作区最早创建的项目。受限密钥访问未授权的项目（包括不存在的 id）将返回 <code>403</code>。传入 <code>x-project-id: all</code> 可跨所有已授权项目读取：<code>GET /monitors</code>、<code>GET /incidents</code>、<code>GET /servers</code>、<code>GET /counts</code> 会汇总全部项目，<code>GET /projects/overview</code> 返回各项目的汇总，对项目资源的写入请求返回 <code>400</code>。<code>GET /workspaces</code> 列出你所属的工作区，<code>GET /usage</code> 返回当前工作区的用量。</p>
     <h2 id="errors-zh">错误</h2>
     <p>错误响应为 JSON <code is:raw>{ "error": "message" }</code>，并带有对应状态码：<code>400</code> 请求无效，<code>401</code> 缺少或无效的凭证，<code>403</code> 无权限，<code>404</code> 不存在或不在你的项目内，<code>409</code> 冲突，<code>429</code> 请求过多，<code>5xx</code> 服务器错误。请求体校验失败返回 <code>400</code> 及无效字段的 JSON 描述。删除成功返回 <code>204</code>，无响应体。时间为 ISO 8601 UTC，id 为 UUID。</p>
-    <p>权限遵循工作区角色。成员可读取全部内容，并创建或编辑监控项、事件和状态页；创建、删除或测试发送告警渠道，删除监控项，以及修改渠道配置需要所有者或管理员角色。对成员而言，渠道凭证（Webhook 地址、令牌、路由密钥）和监控项的请求头会以 <code>••••••••</code> 掩码返回，原样回传掩码即保留已存储的值。保留已有请求头值时，修改目标、请求方法或请求头需要所有者或管理员权限；成员可以换成自己提供的全部请求头，或移除请求头。少数接口需要浏览器会话，API 密钥和智能体会得到 <code>403</code>：<code>GET /me/export</code> 与 <code>PATCH /me/locale</code>。解析到私有或内部地址的目标会被拒绝，返回 <code>400</code> 与 <code>"error": "target_not_allowed"</code>，除非运维设置了 <code>ALLOW_PRIVATE_TARGETS</code>。</p>
+    <h2 id="permissions-zh">权限</h2>
+    <p>对于本参考中的资源接口，工作区角色对浏览器会话、API 密钥和 OAuth Agent 一视同仁。密钥或 Agent 以其所属用户在工作区中的角色行事；工作区和项目限制只会缩小可访问的数据范围，不会提升角色。对项目资源，项目受限的密钥或 Agent 只能读写被授权的项目，也不能执行创建工作区项目、修改工作区设置等跨项目操作。OAuth Agent 还需具备相应的读写授权；只读授权即使属于所有者或管理员也不能写入。MCP 工具调用的也是这些接口，因此同样遵循这张矩阵。</p>
+    <table>
+      <thead><tr><th>资源与操作</th><th>成员</th><th>所有者/管理员</th><th>受限密钥或 Agent</th></tr></thead>
+      <tbody>
+        <tr><td>读取监控项、事件、渠道、状态页及订阅者列表、维护窗口、服务器记录、项目、设置和告警日志</td><td>可以；存储的凭据会掩码显示</td><td>可以</td><td>仅限已授权的工作区和项目</td></tr>
+        <tr><td>监控项：创建、导入、编辑、暂停或恢复、手动执行检测</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
+        <tr><td>监控项：删除、配置或预览 MCP 监控、读取 MCP schema 历史、接受或重置 MCP 基线</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>事件：创建、确认、发布更新，以及撰写或发布根因和复盘</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
+        <tr><td>事件：标记或撤销误报</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>告警渠道：重命名、启用或停用、修改自动启用</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
+        <tr><td>告警渠道：创建、发送测试、修改目标配置、轮换 Webhook 签名密钥或删除</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>维护窗口：创建、结束、跳过单次或取消系列，包括静音或解除服务器告警静音</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>状态页：创建、编辑、删除或移除订阅者</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>项目：创建、重命名或删除</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
+        <tr><td>服务器：重命名、替换标签或修改上报间隔</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
+        <tr><td>服务器：读取或轮换 Agent 密钥、生成安装命令或删除服务器</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>工作区设置和默认告警规则</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
+        <tr><td>读取工作区列表、自己的资料和当前工作区元数据、用量、计数和可用区域</td><td>可以</td><td>可以</td><td>可以；工作区和项目列表按凭证授权范围过滤</td></tr>
+        <tr><td>自己的推送设备</td><td>可以</td><td>可以</td><td>可以；设备属于用户，不属于项目</td></tr>
+        <tr><td>自己的邮件语言和账号导出</td><td>可以，但需浏览器会话</td><td>可以，但需浏览器会话</td><td>不可以：密钥和 Agent 会得到 403</td></tr>
+        <tr><td>创建工作区</td><td>可以</td><td>可以</td><td>工作区或项目受限凭证不可以；已授权全部工作区的 OAuth Agent 可以</td></tr>
+      </tbody>
+    </table>
+    <p>这些操作内部更细的规则仍然有效：批量删除监控项需要所有者或管理员；MCP 监控配置以及使用 MCP 工具调用的检测仅限所有者或管理员；保留已存储的请求密钥时，修改监控项的目标、方法、请求头或请求体也需要所有者或管理员；成员可以换成自己提供的全部请求头，或移除请求头。对成员而言，渠道凭证（Webhook 地址、令牌、路由密钥）和监控项请求头会以 <code>••••••••</code> 掩码返回，原样回传掩码即保留已存储的值。解析到私有或内部地址的目标会被拒绝，返回 <code>400</code> 与 <code>"error": "target_not_allowed"</code>，除非运维设置了 <code>ALLOW_PRIVATE_TARGETS</code>。</p>
     <h2 id="limits-zh">限流</h2>
     <p>需认证的接口在应用层没有固定的按密钥配额，但请合理使用，避免高频轮询；建议依靠监控项的检测间隔和告警渠道。登录、注册、重置密码与两步验证尝试、告警渠道的测试按钮以及公开的订阅接口都有限流，超出会返回 <code>429</code>。</p>
     <h2 id="native-signin-zh">原生应用登录（GitHub）</h2>

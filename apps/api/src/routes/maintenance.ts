@@ -31,7 +31,7 @@ export const maintenanceMcpSchema = maintenanceCreateSchema.safeExtend({
 
 export const maintenance = new Hono<AppEnv>()
   .get("/", async (c) => c.json(await c.get("repo").listMaintenance(c.get("orgId"), c.get("projectId"))))
-  .post("/", zValidator("json", maintenanceCreateSchema), async (c) => {
+  .post("/", requireManager, zValidator("json", maintenanceCreateSchema), async (c) => {
     const v = c.req.valid("json");
     // Never attach monitors from another workspace/project to a generated series.
     if (v.monitorIds.length) {

@@ -32,7 +32,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "create_project",
-    description: "Create a project inside the selected workspace and return its record and id. Use this to separate monitors within an existing workspace; use create_workspace for a separate team. Requires access to all projects in that workspace. The new project is immediately usable through the project argument.",
+    description: "Create a project inside the selected workspace and return its record and id. Use this to separate monitors within an existing workspace; use create_workspace for a separate team. Requires workspace owner/admin access and access to all projects in that workspace. The new project is immediately usable through the project argument.",
     schema: z.object({ name: z.string().trim().min(1).max(60).describe("Display name for the new workspace or project; not an existing resource id.") }),
     build: (a) => ({ method: "POST", path: "/api/projects", body: a }),
   },
@@ -88,7 +88,7 @@ export const TOOLS: Tool[] = [
   { name: "list_status_pages", description: "Read status-page records and UUIDs in the selected project for management. Use these ids with update_status_page; use get_public_status_page with a slug to read the published component/outage summary instead. This private list does not include pages outside the selected project.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/status-pages" }) },
   {
     name: "create_status_page",
-    description: "Publish a status page at /status/<slug> and return its record and UUID. Use list_monitors to select components and an unused slug (a conflict returns an error); omitted monitorIds creates an empty page. The page and selected monitors' public status become readable without authentication. Use update_status_page to edit an existing page; branding options remain subject to the hosted plan.",
+    description: "Publish a status page at /status/<slug> and return its record and UUID. Requires workspace owner/admin access. Use list_monitors to select components and an unused slug (a conflict returns an error); omitted monitorIds creates an empty page. The page and selected monitors' public status become readable without authentication. Use update_status_page to edit an existing page; branding options remain subject to the hosted plan.",
     schema: z.object({
       slug: z.string().regex(/^[a-z0-9-]{3,40}$/).describe("Unique public address segment in /status/<slug>, for example api-status; choose an unused slug."),
       title: z.string().min(1).max(120).describe("Heading displayed on the public status page."),
@@ -118,7 +118,7 @@ export const TOOLS: Tool[] = [
   { name: "list_channels", description: "Discover alert-channel UUIDs and delivery types (email, webhook, Slack and others) in the selected project. Use the ids with create_monitor/update_monitor.channelIds to route alerts. Returns channel records, not a delivery test. Channel creation and secret configuration are managed through the app or REST API.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/channels" }) },
   {
     name: "create_maintenance", schema: maintenanceMcpSchema,
-    description: "Schedule one maintenance window or a daily/weekly series in the selected project. Checks continue but covered monitors do not open incidents during each window. Returns the first occurrence; list_maintenance shows all occurrences with id and seriesId. Each recurring start follows the initial local clock time in its IANA zone, through an inclusive end within 366 days; gaps move forward and overlaps use the later instant. Duration is fixed elapsed time, at most 24 hours. Creation is not idempotent: repeating it creates another series.",
+    description: "Schedule one maintenance window or a daily/weekly series in the selected project. Requires workspace owner/admin access. Checks continue but covered monitors do not open incidents during each window. Returns the first occurrence; list_maintenance shows all occurrences with id and seriesId. Each recurring start follows the initial local clock time in its IANA zone, through an inclusive end within 366 days; gaps move forward and overlaps use the later instant. Duration is fixed elapsed time, at most 24 hours. Creation is not idempotent: repeating it creates another series.",
     build: (a) => ({ method: "POST", path: "/api/maintenance", body: a }),
   },
   {
