@@ -473,7 +473,7 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
         <label className="fld">{t("Name (optional)")}<input className="in" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("The server's hostname")} /></label>
         <label className="fld">{t("Tags (optional)")}<input className="in" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="prod, eu-west" /></label>
       </div>
-      <p className="muted" style={{ margin: 0, fontSize: 13 }}>{optionErr ? <span className="err">{optionErr}</span> : t("Used when the server first reports. Without a name it shows its hostname; rename it here at any time.")}</p>
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>{optionErr ? <span className="err" role="alert">{optionErr}</span> : t("Used when the server first reports. Without a name it shows its hostname; rename it here at any time.")}</p>
       {!err && <pre className="srv-cmd mono">{cmd || (optionErr ? "" : <i className="sk" style={{ height: 14, width: "80%" }} aria-label={t("Loading…")} />)}</pre>}
       {!err && plainHttp && <p className="muted" style={{ margin: 0, fontSize: 13 }}>{t("This dashboard is on plain http, so the command adds --allow-http: the key and the metrics cross the network unencrypted. Serve OpenUptime over https to avoid that.")}</p>}
       <div className="srv-safe">

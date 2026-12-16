@@ -69,16 +69,20 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   const login = mode === "login";
   // this browser can use passkeys (WebAuthn); the button stays hidden where it would only fail
   const [passkeys, setPasskeys] = useState(false);
+  const providersRequest = useRef(0);
 
   const loadProviders = async () => {
+    const ask = ++providersRequest.current;
     setProvidersState("loading");
     try {
       const r = await fetch("/api/auth-providers", { credentials: "include" });
       if (!r.ok) throw new Error("auth providers");
       const d = (await r.json()) as { github?: boolean; signup?: boolean; turnstileSiteKey?: string | null; legal?: boolean };
+      if (ask !== providersRequest.current) return;
       setProviders({ legal: !!d.legal, github: !!d.github, open: d.signup !== false, siteKey: d.turnstileSiteKey || null });
       setProvidersState("ready");
     } catch {
+      if (ask !== providersRequest.current) return;
       setProviders(null);
       setProvidersState("error");
     }
@@ -102,12 +106,12 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     }).catch(() => {});
   };
   useEffect(() => {
-    if (!login || typeof window.PublicKeyCredential === "undefined") return;
+    if (!login || providersState === "loading" || typeof window.PublicKeyCredential === "undefined") return;
     setPasskeys(true);
     left.current = false;
     autofill();
     return () => { left.current = true; };
-  }, [login]);
+  }, [login, providersState]);
 
   const fail = (message: string, field: ErrorField = null) => {
     setError(message);
@@ -226,10 +230,16 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   }
 
   const github = providers?.github ?? false;
-  const open = providers?.open ?? providersState !== "error";
+  const open = providers?.open ?? (providersState !== "error");
   const legal = providers?.legal ?? false;
   const captchaError = captchaProblem || (captchaState === "error" ? t("The verification could not load. Check your connection and try again.") : "");
   const captchaRequired = !login && !!siteKey;
+  const retryCaptcha = () => {
+    setCaptchaProblem("");
+    const api = turnstileApi();
+    if (captchaState !== "error" && api && widgetId.current !== undefined) api.reset(widgetId.current);
+    else setCaptchaAttempt((n) => n + 1);
+  };
   const emailInvalid = errorField === "email" || errorField === "credentials";
   const passwordInvalid = errorField === "password" || errorField === "credentials";
 
@@ -292,7 +302,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
               <div ref={widget} className="auth-captcha" style={{ minHeight: 65 }} />
               {captchaState === "loading" && <p className="muted" role="status">{t("Loading verification…")}</p>}
               {captchaError && <p id="auth-captcha-error" className="err" role="alert">{captchaError}</p>}
-              {captchaState === "error" && <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={() => setCaptchaAttempt((n) => n + 1)}>{t("Try again")}</button>}
+              {captchaError && <button type="button" className="btn sm" style={{ marginTop: 8 }} onClick={retryCaptcha}>{t("Try again")}</button>}
             </div>
           </div>
         )}

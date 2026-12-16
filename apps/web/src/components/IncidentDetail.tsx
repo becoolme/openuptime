@@ -54,8 +54,12 @@ export default function IncidentDetail({ id }: { id: string }) {
     } catch (e) {
       if (ask !== request.current) return false;
       const message = errorMessage(e);
-      if (refresh) setErr(message);
-      else setProblem({ kind: loadProblemKind(e), message });
+      const kind = loadProblemKind(e);
+      if (refresh && kind !== "not-found") setErr(message);
+      else {
+        if (kind === "not-found") setInc(null);
+        setProblem({ kind, message });
+      }
       return false;
     }
   };
@@ -82,7 +86,7 @@ export default function IncidentDetail({ id }: { id: string }) {
   const post = (s: Incident["status"], text: string, hidden = false) =>
     run(async () => {
       setErr("");
-      try { await api.postUpdate(id, { status: s, body: text, visibility: hidden ? "internal" : "public" }); setBody(""); setInternal(false); window.dispatchEvent(new Event("ou:changed")); await load(true); } catch (x) { setErr((x as Error).message); }
+      try { await api.postUpdate(id, { status: s, body: text, visibility: hidden ? "internal" : "public" }); setBody(""); setInternal(false); window.dispatchEvent(new Event("ou:changed")); await load(true); } catch (x) { setErr(errorMessage(x)); }
     });
   // a resolution is what subscribers are mailed about, so it is always public
   const hidden = internal && status !== "resolved";
@@ -90,11 +94,11 @@ export default function IncidentDetail({ id }: { id: string }) {
   const falseAlarm = !!inc.falseAlarmAt;
   const markFalseAlarm = () => faRun(async () => {
     setErr("");
-    try { await api.markFalseAlarm(id, faReason.trim()); setFaOpen(false); setFaReason(""); await load(true); } catch (x) { setErr((x as Error).message); }
+    try { await api.markFalseAlarm(id, faReason.trim()); setFaOpen(false); setFaReason(""); await load(true); } catch (x) { setErr(errorMessage(x)); }
   });
   const clearFalseAlarm = () => faRun(async () => {
     setErr("");
-    try { await api.clearFalseAlarm(id); await load(true); } catch (x) { setErr((x as Error).message); }
+    try { await api.clearFalseAlarm(id); await load(true); } catch (x) { setErr(errorMessage(x)); }
   });
 
   return (
@@ -104,7 +108,7 @@ export default function IncidentDetail({ id }: { id: string }) {
         <h1 className="serif">{inc.title}</h1>
         <span className={`pill ${resolved ? "resolved" : "down"}`}>{t(inc.status)}</span>
         <div className="dh-acts">
-          {!inc.acknowledgedAt && !resolved && <button className="btn" disabled={acking} onClick={() => ack(() => api.ack(id).then(() => load(true)).catch((e: Error) => setErr(e.message)))}>{acking ? t("Acknowledging…") : t("Acknowledge")}</button>}
+          {!inc.acknowledgedAt && !resolved && <button className="btn" disabled={acking} onClick={() => ack(() => api.ack(id).then(() => load(true)).catch((e: unknown) => setErr(errorMessage(e))))}>{acking ? t("Acknowledging…") : t("Acknowledge")}</button>}
           {!resolved && <button className="btn primary" disabled={busy} onClick={() => post("resolved", body.trim() || t("This incident has been resolved."))}>{t("Resolve")}</button>}
         </div>
       </div>
@@ -146,7 +150,7 @@ export default function IncidentDetail({ id }: { id: string }) {
             e.preventDefault();
             setSaved(false);
             save(async () => {
-              try { await api.saveWriteUp(id, { rootCause: rootCause.trim() || null, postmortem: postmortem.trim() || null, publishPostmortem: publish }); setSaved(true); await load(true); } catch (x) { setErr((x as Error).message); }
+              try { await api.saveWriteUp(id, { rootCause: rootCause.trim() || null, postmortem: postmortem.trim() || null, publishPostmortem: publish }); setSaved(true); await load(true); } catch (x) { setErr(errorMessage(x)); }
             });
           }}>
             <div className="cc-h"><h3>{t("Root cause and postmortem")}</h3><span className="faint" style={{ fontSize: 13 }}>{t("Private until you publish it")}</span></div>

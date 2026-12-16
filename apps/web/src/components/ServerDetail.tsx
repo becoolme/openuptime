@@ -234,7 +234,7 @@ export default function ServerDetail({ id }: { id: string }) {
               options={s.intervals.map((sec) => ({ value: sec, label: sec < 60 ? `${sec}s` : `${sec / 60}m`, dim: sec < s.minIntervalSec, title: sec < s.minIntervalSec ? t("Needs a paid plan") : undefined }))} />
             <p className="faint" style={{ fontSize: 13, marginTop: 6 }}>
               {s.minIntervalSec > 30 ? t("Reporting every 30 seconds needs a paid plan.") : t("The agent picks up a new interval at its next report.")}
-              {upgrade !== null && <> <span className="err">{t("Your plan does not allow this interval.")}</span>{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</>}
+              {upgrade !== null && <> <span className="err" role="alert">{t("Your plan does not allow this interval.")}</span>{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</>}
             </p>
           </div>
           <div className="fld" style={{ borderTop: "1px solid var(--line)", paddingTop: 16, marginTop: 8 }}>

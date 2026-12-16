@@ -1,6 +1,7 @@
 import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import { AuthShell } from "./AuthShell";
 
 type Client = { name?: string; uri?: string; client_name?: string };
@@ -104,7 +105,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     // the session's own workspace follows the first one granted, as before
     const lead = value === "*" ? picked : value.split(";")[0].split("|")[0];
     const set = await authClient.organization.setActive({ organizationId: lead });
-    if (set.error) { setBusy(false); return setError(set.error.message ?? t("Something went wrong")); }
+    if (set.error) { setBusy(false); return setError(errorMessage(set.error)); }
     writeGrant(value);
     const r = await post("/oauth2/continue", { postLogin: true, oauth_query: query });
     const to = target(r.data);

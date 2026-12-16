@@ -4,6 +4,7 @@ import { api, type Maintenance as Window, type Monitor } from "../lib/api";
 import { t } from "../lib/i18n";
 import { fmtDateTime } from "../lib/time";
 import { timeZones, validTimeZone } from "../lib/timezone";
+import { errorMessage } from "../lib/errors";
 import PageHeader from "@openuptime/ui/page-header";
 
 const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -33,7 +34,7 @@ export default function Maintenance() {
         await api.createMaintenance({ name: f.name, monitorIds: f.monitorIds, startsAt: new Date(f.startsAt).toISOString(), endsAt: new Date(f.endsAt).toISOString(), recurrence: f.frequency === "none" ? null : { frequency: f.frequency as "daily" | "weekly", timeZone, until: new Date(f.until).toISOString() } });
         setF({ ...f, name: "", monitorIds: [] });
         await load();
-      } catch (e) { setErr((e as Error).message); }
+      } catch (e) { setErr(errorMessage(e)); }
     });
   }
   const state = (w: Window) => {
@@ -57,14 +58,14 @@ export default function Maintenance() {
             <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}><button className="btn sm" disabled={removing === w.id} onClick={async () => {
               if (!confirm(t("Remove this window?"))) return;
               setRemoving(w.id);
-              try { await api.deleteMaintenance(w.id); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
+              try { await api.deleteMaintenance(w.id); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
             }}>{removing === w.id ? t("Removing…") : t(w.seriesId && state(w) === "upcoming" ? "Skip once" : "Remove")}</button>
             {state(w) === "active" && <button className="btn sm" disabled={removing === w.id} onClick={async () => {
-              setRemoving(w.id); try { await api.endMaintenance(w.id); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
+              setRemoving(w.id); try { await api.endMaintenance(w.id); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
             }}>{t("End now")}</button>}
             {w.seriesId && state(w) !== "ended" && <button className="btn sm" disabled={removing === w.id} onClick={async () => {
               if (!confirm(t("Cancel future occurrences and end any active window in this series?"))) return;
-              setRemoving(w.id); try { await api.cancelMaintenanceSeries(w.seriesId!); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
+              setRemoving(w.id); try { await api.cancelMaintenanceSeries(w.seriesId!); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
             }}>{t("Cancel series")}</button>}</div>
           </div>
         ))}
@@ -85,7 +86,7 @@ export default function Maintenance() {
           <datalist id="maintenance-time-zones">{timeZones().map((zone) => <option key={zone} value={zone} />)}</datalist>
           {timeZoneErr && <p id="maintenance-time-zone-error" className="err" role="alert">{timeZoneErr}</p>}
           <p id="maintenance-time-zone-help" className="muted">{t("Repeats at the first start's local clock time in this zone. Duration stays fixed; skipped spring times move forward and repeated autumn times use the later occurrence.")}</p>
-          <p className="mono">{(() => { try { return fmtDateTime(f.startsAt, { timeZone: f.timeZone }); } catch { return "—"; } })()}</p>
+          <p className="mono">{(() => { try { return fmtDateTime(f.startsAt, { timeZone: f.timeZone.trim() }); } catch { return "—"; } })()}</p>
           <label className="fld">{t("Repeat until")}<input className="in" type="datetime-local" required value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></label>
           <p className="muted">{t("Choose an end within 366 days; each window may last up to 24 hours. Skip individual occurrences or cancel the series below.")}</p>
         </>}

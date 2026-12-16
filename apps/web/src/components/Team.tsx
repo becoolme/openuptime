@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import { api } from "../lib/api";
 import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
@@ -76,13 +77,13 @@ export default function Team() {
     await run(async () => {
       try {
         const res = await authClient.organization.inviteMember({ email, role: role as "member" | "admin", organizationId: await orgId() });
-        if (res.error) return setMsg(res.error.message ?? "Could not invite");
+        if (res.error) return setMsg(errorMessage(res.error, "Could not invite"));
         setSent({ email, link: `${location.origin}/accept-invite/${(res.data as { id: string }).id}` });
         setCopied(false);
         setEmail("");
         await load();
         setOpen(false);
-      } catch (x) { setMsg((x as Error).message); }
+      } catch (x) { setMsg(errorMessage(x)); }
     });
   }
   const initial = (m: string) => (m.trim()[0] ?? "?").toUpperCase();
@@ -119,7 +120,7 @@ export default function Team() {
                     run: async () => {
                       if (!confirm(`${t("Remove")} ${m.user.email}?`)) return;
                       setRemoving(m.id);
-                      try { await authClient.organization.removeMember({ memberIdOrEmail: m.id, organizationId: await orgId() }); await load(); } catch (x) { setMsg((x as Error).message); } finally { setRemoving(""); }
+                      try { const res = await authClient.organization.removeMember({ memberIdOrEmail: m.id, organizationId: await orgId() }); if (res.error) setMsg(errorMessage(res.error, "Could not remove member")); else await load(); } catch (x) { setMsg(errorMessage(x)); } finally { setRemoving(""); }
                     },
                   }]} />
                 ) : <span />}
@@ -141,9 +142,9 @@ export default function Team() {
                       setCanceling(i.id);
                       try {
                         const r = await authClient.organization.cancelInvitation({ invitationId: i.id });
-                        if (r.error) setMsg(r.error.message ?? "Could not cancel");
+                        if (r.error) setMsg(errorMessage(r.error, "Could not cancel"));
                         await load();
-                      } catch (x) { setMsg((x as Error).message); } finally { setCanceling(""); }
+                      } catch (x) { setMsg(errorMessage(x)); } finally { setCanceling(""); }
                     },
                   },
                 ]} />

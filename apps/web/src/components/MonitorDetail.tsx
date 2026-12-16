@@ -33,7 +33,7 @@ export default function MonitorDetail({ id }: { id: string }) {
   const act = async (name: string, fn: () => Promise<unknown>) => {
     setPending(name);
     setErr("");
-    try { await fn(); } catch (e) { setErr((e as Error).message); setPending(""); return; }
+    try { await fn(); } catch (e) { setErr(errorMessage(e)); setPending(""); return; }
     setPending("");
   };
   const loaded = useRef(false);
@@ -67,8 +67,14 @@ export default function MonitorDetail({ id }: { id: string }) {
     } catch (e) {
       if (ask !== request.current) return false;
       const message = errorMessage(e);
-      if (loaded.current) setLoadErr(message);
-      else setProblem({ kind: loadProblemKind(e), message });
+      const kind = loadProblemKind(e);
+      if (kind === "not-found") {
+        loaded.current = false;
+        setM(null);
+        setProblem({ kind, message });
+      }
+      else if (loaded.current) setLoadErr(message);
+      else setProblem({ kind, message });
       return false;
     }
   };

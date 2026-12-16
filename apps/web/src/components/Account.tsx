@@ -4,6 +4,7 @@ import { go, switchLocale } from "../lib/locale-path";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import QRCode from "qrcode";
 import { toast } from "@openuptime/ui/toast";
 import { type Clock, fmtTime, getClock, setClock } from "../lib/time";
@@ -31,13 +32,13 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
     reset(); setSending(true);
     const r = await authClient.sendVerificationEmail({ email: me.email!, callbackURL: "/app/account?verified=1" }).catch(() => null);
     setSending(false);
-    if (!r || r.error) return fail(r?.error?.message);
+    if (!r || r.error) return fail(r?.error ? errorMessage(r.error) : undefined);
     ok(t("Verification email sent. Check your inbox."));
   }
   async function enable(e: React.SyntheticEvent) {
     e.preventDefault(); reset(); setBusy(true);
     const r = await authClient.twoFactor.enable({ password: pw });
-    if (r.error || !r.data || !("totpURI" in r.data)) return fail(r.error?.message);
+    if (r.error || !r.data || !("totpURI" in r.data)) return fail(r.error ? errorMessage(r.error) : undefined);
     const uri = r.data.totpURI;
     setSetup({ uri, secret: new URL(uri).searchParams.get("secret") ?? "", qr: await QRCode.toDataURL(uri, { margin: 1, width: 180 }), codes: r.data.backupCodes });
     setPw(""); setBusy(false);
@@ -51,7 +52,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
   async function disable(e: React.SyntheticEvent) {
     e.preventDefault(); reset(); setBusy(true);
     const r = await authClient.twoFactor.disable({ password: pw });
-    if (r.error) return fail(r.error.message);
+    if (r.error) return fail(errorMessage(r.error));
     setPw(""); setBusy(false); ok(t("Two-step verification is off.")); reload();
   }
   async function remove(e: React.SyntheticEvent) {
@@ -60,14 +61,14 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
     if (r.error) {
       // without a password the server asks for a recent sign-in instead
       if (!pw && r.error.code === "SESSION_EXPIRED") { setStale(true); setBusy(false); return; }
-      return fail(r.error.message);
+      return fail(errorMessage(r.error));
     }
     go("/");
   }
   async function reauth() {
     setBusy(true);
     const r = await authClient.signIn.social({ provider: "github", callbackURL: "/app/account?reauth=1" });
-    if (r.error) fail(r.error.message);
+    if (r.error) fail(errorMessage(r.error));
   }
   return (
     <>
@@ -245,14 +246,14 @@ function ConnectedAccounts({ accounts, load }: { accounts: Linked[] | null; load
   async function connect() {
     setErr(""); setBusy(true);
     const r = await authClient.linkSocial({ provider: "github", callbackURL: "/app/account?linked=1", errorCallbackURL: "/app/account?link_error=1" });
-    if (r.error) { setErr(r.error.message ?? t("Something went wrong")); toast(t("Something went wrong"), "err"); setBusy(false); }
+    if (r.error) { setErr(errorMessage(r.error)); toast(t("Something went wrong"), "err"); setBusy(false); }
   }
   async function disconnect() {
     if (!linked) return;
     setErr(""); setBusy(true);
     const r = await authClient.unlinkAccount({ accountId: linked.id });
     setBusy(false);
-    if (r.error) { setErr(r.error.message ?? t("Something went wrong")); toast(t("Something went wrong"), "err"); return; }
+    if (r.error) { setErr(errorMessage(r.error)); toast(t("Something went wrong"), "err"); return; }
     toast(t("GitHub disconnected."));
     load();
   }

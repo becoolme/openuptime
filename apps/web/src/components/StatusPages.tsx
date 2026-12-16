@@ -1,6 +1,6 @@
 import { adoptProject, backToAll, navigate } from "../lib/nav";
 import { t } from "../lib/i18n";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Monitor, type StatusPage, type Subscriber } from "../lib/api";
 import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
@@ -14,17 +14,25 @@ export default function StatusPages() {
   const [pages, setPages] = useState<StatusPage[] | null>(null);
   const [open, setOpen] = useState(false);
   const [loadErr, setLoadErr] = useState("");
+  const request = useRef(0);
   const load = async () => {
+    const ask = ++request.current;
     try {
-      setPages(await api.statusPages());
+      const list = await api.statusPages();
+      if (ask !== request.current) return false;
+      setPages(list);
       setLoadErr("");
       return true;
     } catch (e) {
+      if (ask !== request.current) return false;
       setLoadErr(errorMessage(e));
       return false;
     }
   };
-  useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    void load();
+    return () => { request.current++; };
+  }, []);
   return (
     <>
       <PageHeader title={t("Status pages")} description={t("Public pages your customers can check before they email you.")}
@@ -76,7 +84,7 @@ function Create({ onClose }: { onClose: () => void }) {
     try {
       const p = await api.createStatusPage({ title, slug, monitorIds: [] });
       navigate(`/app/status-pages/${p.id}`);
-    } catch (e) { setErr((e as Error).message); setBusy(false); }
+    } catch (e) { setErr(errorMessage(e)); setBusy(false); }
   }
   return (
     <Modal as="form" onClose={onClose} onSubmit={submit} title={t("New status page")}>
@@ -157,7 +165,7 @@ export function StatusPageEditor({ id }: { id: string }) {
       setTimeout(() => setSaved(false), 1800);
     } catch (e) {
       const x = e as Error & { code?: string; upgradeUrl?: string };
-      setErr(x.code === "branding_not_allowed" ? t("Your plan cannot hide the OpenUptime branding.") : x.message);
+      setErr(x.code === "branding_not_allowed" ? t("Your plan cannot hide the OpenUptime branding.") : errorMessage(x));
       setUpgrade(x.code ? x.upgradeUrl : undefined);
     }
     setPending("");
@@ -174,7 +182,7 @@ export function StatusPageEditor({ id }: { id: string }) {
           <button className="btn danger-l" disabled={!!pending} onClick={async () => {
             if (!confirm(t("Delete this status page?"))) return;
             setPending("delete");
-            try { await api.deleteStatusPage(id); navigate("/app/status-pages"); } catch (e) { setErr((e as Error).message); setPending(""); }
+            try { await api.deleteStatusPage(id); navigate("/app/status-pages"); } catch (e) { setErr(errorMessage(e)); setPending(""); }
           }}>{pending === "delete" ? t("Deleting…") : t("Delete")}</button>
           <button className="btn primary" disabled={!!pending} onClick={save}>{pending === "save" ? t("Saving…") : saved ? t("Saved ✓") : t("Save")}</button>
         </div>
@@ -302,15 +310,24 @@ function Subscribers({ pageId }: { pageId: string }) {
   const [subs, setSubs] = useState<Subscriber[] | null>(null);
   const [removing, setRemoving] = useState("");
   const [err, setErr] = useState("");
+  const request = useRef(0);
   const load = async () => {
+    const ask = ++request.current;
     try {
-      setSubs(await api.subscribers(pageId));
+      const list = await api.subscribers(pageId);
+      if (ask !== request.current) return;
+      setSubs(list);
       setErr("");
     } catch (e) {
-      setErr(errorMessage(e, "Could not load subscribers."));
+      if (ask === request.current) setErr(errorMessage(e, "Could not load subscribers."));
     }
   };
-  useEffect(() => { setSubs(null); setErr(""); void load(); }, [pageId]);
+  useEffect(() => {
+    setSubs(null);
+    setErr("");
+    void load();
+    return () => { request.current++; };
+  }, [pageId]);
   if (!subs) return (
     <div className="card cc">
       <div className="cc-h"><h3>{t("Subscribers")}</h3></div>

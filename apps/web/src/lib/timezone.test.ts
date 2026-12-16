@@ -5,6 +5,7 @@ describe("time zone validation", () => {
   it("accepts UTC and IANA region names", () => {
     expect(validTimeZone("UTC")).toBe(true);
     expect(validTimeZone("America/Toronto")).toBe(true);
+    expect(validTimeZone(" America/Toronto ")).toBe(true);
   });
 
   it("rejects bare and unknown names before the API does", () => {

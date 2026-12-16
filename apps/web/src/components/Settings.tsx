@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import PageHeader from "@openuptime/ui/page-header";
 
 export default function Settings() {
@@ -30,8 +31,8 @@ export default function Settings() {
   async function save(e: React.SyntheticEvent) {
     e.preventDefault();
     setErr("");
-    const res = await run(() => authClient.organization.update({ data: { name } }).catch((e: Error) => ({ error: { message: e.message } })));
-    if (res?.error) return setErr(res.error.message ?? "Could not save");
+    const res = await run(() => authClient.organization.update({ data: { name } }).catch((e: unknown) => ({ error: e as { message?: string; code?: string } })));
+    if (res?.error) return setErr(errorMessage(res.error, "Could not save"));
     setSaved(true);
     setTimeout(() => location.reload(), 600);
   }

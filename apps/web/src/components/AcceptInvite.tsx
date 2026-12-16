@@ -2,6 +2,7 @@ import { t } from "../lib/i18n";
 import { go } from "../lib/locale-path";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import { AuthShell } from "./AuthShell";
 import { SkeletonLines } from "./Skeleton";
 
@@ -21,7 +22,7 @@ export default function AcceptInvite({ id }: { id: string }) {
       if (!me) return setPhase("signin");
       const res = await authClient.organization.getInvitation({ query: { id } });
       if (res.error || !res.data) {
-        setMsg(res.error?.message ?? t("This invitation is not valid for this account."));
+        setMsg(res.error ? errorMessage(res.error, "This invitation is not valid for this account.") : t("This invitation is not valid for this account."));
         return setPhase("error");
       }
       const d = res.data as Invitation;
@@ -31,26 +32,36 @@ export default function AcceptInvite({ id }: { id: string }) {
       }
       setInv(d);
       setPhase("ready");
-    })().catch((e: Error) => { setMsg(e.message); setPhase("error"); });
+    })().catch((e: unknown) => { setMsg(errorMessage(e)); setPhase("error"); });
   }, [id]);
 
   async function accept() {
     setPhase("joining");
-    const res = await authClient.organization.acceptInvitation({ invitationId: id });
-    if (res.error || !res.data) {
-      setMsg(res.error?.message ?? t("Could not accept the invitation"));
-      return setPhase("error");
+    try {
+      const res = await authClient.organization.acceptInvitation({ invitationId: id });
+      if (res.error || !res.data) {
+        setMsg(res.error ? errorMessage(res.error, "Could not accept the invitation") : t("Could not accept the invitation"));
+        return setPhase("error");
+      }
+      // make the joined workspace the active one, otherwise the app would keep showing the personal workspace
+      const orgId = (res.data as { invitation?: { organizationId?: string }; member?: { organizationId?: string } });
+      const target = orgId.invitation?.organizationId ?? orgId.member?.organizationId;
+      if (target) await authClient.organization.setActive({ organizationId: target }).catch(() => null);
+      go("/app");
+    } catch (e) {
+      setMsg(errorMessage(e, "Could not accept the invitation"));
+      setPhase("error");
     }
-    // make the joined workspace the active one, otherwise the app would keep showing the personal workspace
-    const orgId = (res.data as { invitation?: { organizationId?: string }; member?: { organizationId?: string } });
-    const target = orgId.invitation?.organizationId ?? orgId.member?.organizationId;
-    if (target) await authClient.organization.setActive({ organizationId: target });
-    go("/app");
   }
   async function decline() {
-    const res = await authClient.organization.rejectInvitation({ invitationId: id });
-    if (res.error) { setMsg(res.error.message ?? ""); return setPhase("error"); }
-    setPhase("declined");
+    try {
+      const res = await authClient.organization.rejectInvitation({ invitationId: id });
+      if (res.error) { setMsg(errorMessage(res.error)); return setPhase("error"); }
+      setPhase("declined");
+    } catch (e) {
+      setMsg(errorMessage(e));
+      setPhase("error");
+    }
   }
 
   return (

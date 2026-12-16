@@ -102,7 +102,7 @@ function IntervalTag({ monitor, onChanged }: { monitor: Monitor; onChanged: (sec
               <span className="iv-acts"><button type="button" className="btn sm primary" disabled={busy} onClick={save}>{busy ? t("Saving…") : t("Confirm")}</button><button type="button" className="btn sm" disabled={busy} onClick={() => setPick(null)}>{t("Cancel")}</button></span>
             </>
           ) : null}
-          {msg && <span className={msg.ok ? "iv-ok" : "err"}>{msg.ok ? "✓ " : ""}{msg.text}</span>}
+          {msg && <span className={msg.ok ? "iv-ok" : "err"} role={msg.ok ? undefined : "alert"}>{msg.ok ? "✓ " : ""}{msg.text}</span>}
         </div>
       )}
     </span>
@@ -275,7 +275,7 @@ export default function Monitors() {
       {everything && <p className="muted" style={{ marginTop: -10, marginBottom: 16 }}>{t("Read-only overview. Choose a project to make changes.")}</p>}
       {everything && <ProjectStrip rows={overview} />}
 
-      {note && <p className={note.ok ? "muted" : "err"} style={{ marginBottom: 12 }}>{note.text} <button className="btn sm" onClick={() => setNote(null)}>{t("Dismiss")}</button></p>}
+      {note && <p className={note.ok ? "muted" : "err"} role={note.ok ? undefined : "alert"} style={{ marginBottom: 12 }}>{note.text} <button className="btn sm" onClick={() => setNote(null)}>{t("Dismiss")}</button></p>}
 
       {openInc.length > 0 && (
         <div className="alert">
@@ -677,7 +677,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
           <button type="button" className="btn" disabled={discovering || !f.target.trim()} onClick={discoverMcp}>{discovering ? t("Discovering…") : t("Discover tools without calling them")}</button>
           <small className="muted">{t("Preview does not create a monitor, call tools or send alerts. OAuth credentials may be refreshed; save changed OAuth settings before previewing an existing monitor.")}</small>
           {discoveryError && <p className="err" role="alert">{discoveryError}</p>}
-          {currentPreview && <p className={currentPreview.ok ? "muted" : "err"}>{currentPreview.ok ? t("Discovery completed") : currentPreview.error} · {currentPreview.mcp.tools.length} {t("tools")} · {currentPreview.latencyMs ?? "—"} ms</p>}
+          {currentPreview && <p className={currentPreview.ok ? "muted" : "err"} role={currentPreview.ok ? undefined : "alert"}>{currentPreview.ok ? t("Discovery completed") : currentPreview.error} · {currentPreview.mcp.tools.length} {t("tools")} · {currentPreview.latencyMs ?? "—"} ms</p>}
         </div>}
         {f.type === "mcp" && !monitor?.mcpConfigRedacted && <>
           <McpToolCatalog tools={discoveredTools} onSelect={(name) => setMcp((state) => ({ ...state, toolName: name }))} />
