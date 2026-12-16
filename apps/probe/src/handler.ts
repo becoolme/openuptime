@@ -17,7 +17,11 @@ export const SMALL_BODY_BYTES = 64 * 1024;
  */
 export const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
-export const MAX_CONCURRENT_CHECKS = 20;
+/**
+ * Checks one probe instance runs at once before it answers 429. Each scheduler run already sends up to 20, and several
+ * runs (queue consumers, API replicas) share a probe, so the cap sits well above one run's batch.
+ */
+export const MAX_CONCURRENT_CHECKS = 64;
 
 let runningChecks = 0;
 

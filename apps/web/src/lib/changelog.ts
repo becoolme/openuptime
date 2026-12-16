@@ -34,7 +34,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     summary: { en: "External probes now refuse oversized replies, repeated signed requests and excess concurrent checks.", zh: "外部探针现在会拒绝过大的回复、重复使用的签名请求以及过多的并发检测。" },
     points: [
       { en: "Database checks stop reading replies after 64 KiB, and WebSocket checks bound the memory used while a frame is incomplete.", zh: "数据库检测读取回复超过 64 KiB 后会停止，WebSocket 检测也限制了等待完整帧时使用的内存。" },
-      { en: "Node probes leave enough time for checks nearing the 30 second limit, reject work beyond 20 concurrent checks, and reject exact replays of signed requests.", zh: "Node 探针为接近 30 秒上限的检测留出足够时间，超过 20 个并发检测时会拒绝新请求，并拒绝重复使用的确切签名请求。" },
+      { en: "Node probes leave enough time for checks nearing the 30 second limit, reject work beyond 64 concurrent checks, and reject exact replays of signed requests.", zh: "Node 探针为接近 30 秒上限的检测留出足够时间，超过 64 个并发检测时会拒绝新请求，并拒绝重复使用的确切签名请求。" },
     ],
     upgrade: { en: "Update every remote probe together with the application; the scheduler now adds a fresh nonce to each signed probe request.", zh: "升级应用时请一并更新所有远程探针；调度器现在会为每个签名探针请求加入新的随机值。" },
   },
