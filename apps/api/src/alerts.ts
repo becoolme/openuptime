@@ -334,7 +334,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
     if (delivery.kind === "incident.opened" && incident.evaluationNote?.startsWith("reopened")) {
       // A failed lookup loses the "again" wording and cannot suppress a stale original, but the already-claimed row is
       // still sent rather than left behind.
-      const opened = (await repo.incidentDeliveries(incident.organizationId, incident.id)
+      const opened = (await repo.incidentDeliveries(incident.organizationId, incident.id, null)
         .catch((e) => (console.error(`delivery history lookup failed for incident ${incident.id}`, e), [])))
         .filter((x) => x.kind === "incident.opened" && x.id !== delivery.id);
       if (opened.some((x) => x.channelId === delivery.channelId && x.createdAt > delivery.createdAt && wasDelivered(x))) {

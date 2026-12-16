@@ -128,13 +128,13 @@ export const statusPages = new Hono<AppEnv>()
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!page) return c.json({ error: "Not found" }, 404);
-    return c.json(await repo.listSubscribers(page.id));
+    return c.json(await repo.listSubscribers(c.get("orgId"), page.id, c.get("projectScope")));
   })
   .delete("/:id/subscribers/:sid", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!page) return c.json({ error: "Not found" }, 404);
-    await repo.deleteSubscriber(page.id, c.req.param("sid"));
+    await repo.deleteSubscriber(c.get("orgId"), page.id, c.req.param("sid"), c.get("projectScope"));
     return c.body(null, 204);
   })
   .delete("/:id", uuidParams, requireManager, async (c) => {

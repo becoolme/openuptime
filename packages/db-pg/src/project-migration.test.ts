@@ -10,6 +10,7 @@ const PA_OLD = "11111111-1111-1111-1111-111111111111";
 const PA_NEW = "22222222-2222-2222-2222-222222222222";
 const PB_ONE = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb1";
 const PB_TWO = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb2";
+const PB_THREE = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbb3";
 
 // The legacy rows below were valid under the old single-column project foreign keys: null projects and references into
 // another workspace's project. The migration must repair them without collapsing project-keyed rows onto one another.
@@ -20,7 +21,8 @@ insert into project (id,organization_id,name,created_at) values
  ('${PA_OLD}','org-a','A old',now() - interval '2 days'),
  ('${PA_NEW}','org-a','A new',now()),
  ('${PB_ONE}','org-b','B one',now() - interval '1 day'),
- ('${PB_TWO}','org-b','B two',now());
+ ('${PB_TWO}','org-b','B two',now()),
+ ('${PB_THREE}','org-b','B three',now());
 insert into monitor (id,organization_id,project_id,name,type,target,interval_sec,import_source,import_source_id,created_at) values
  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa1','org-a','${PA_OLD}','valid','tcp','127.0.0.1:1',60,'uptimerobot','42',now() - interval '4 days'),
  ('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaa2','org-a',null,'null-project','tcp','127.0.0.1:2',60,'uptimerobot','42',now() - interval '3 days'),
@@ -120,6 +122,9 @@ describe.skipIf(!url)("project ownership migration", () => {
           (select count(*) from server_agent_key k join project p on p.id = k.project_id where p.organization_id <> k.organization_id)
         )::int as n`;
       expect(bad.n).toBe(0);
+      const [workspaceChannel] = await db.$client<{ n: string }[]>`
+        select count(*)::text as n from alert_channel where organization_id = 'org-a' and project_id is null`;
+      expect(Number(workspaceChannel.n)).toBe(1);
 
       await expect(db.$client`
         insert into monitor (organization_id, project_id, name, type, target, interval_sec)
@@ -127,6 +132,22 @@ describe.skipIf(!url)("project ownership migration", () => {
       await expect(db.$client`
         insert into monitor (organization_id, project_id, name, type, target, interval_sec)
         values ('org-a', null, 'rejected-null', 'tcp', '127.0.0.1:10', 60)`).rejects.toThrow();
+      const crossProjectWrites = [
+        () => db!.$client`insert into incident (organization_id, project_id, title) values ('org-a', ${PB_ONE}, 'rejected')`,
+        () => db!.$client`insert into maintenance_window (organization_id, project_id, name, starts_at, ends_at) values ('org-a', ${PB_ONE}, 'rejected', now(), now() + interval '1 hour')`,
+        () => db!.$client`insert into status_page (organization_id, project_id, slug, title) values ('org-a', ${PB_ONE}, 'rejected-cross', 'Rejected')`,
+        () => db!.$client`insert into alert_channel (organization_id, project_id, type, name, config) values ('org-a', ${PB_ONE}, 'email', 'rejected', '{}'::jsonb)`,
+        () => db!.$client`insert into alert_delivery (organization_id, project_id, channel_name, channel_type, kind, ok) values ('org-a', ${PB_ONE}, 'rejected', 'email', 'incident.opened', true)`,
+        () => db!.$client`insert into server (organization_id, project_id, machine_id, name) values ('org-a', ${PB_ONE}, 'rejected-machine', 'rejected')`,
+        () => db!.$client`insert into server_agent_key (organization_id, project_id, key) values ('org-a', ${PB_THREE}, 'rejected-key')`,
+      ];
+      for (const write of crossProjectWrites) await expect(write()).rejects.toThrow();
+      const nullProjectWrites = [
+        () => db!.$client`insert into incident (organization_id, project_id, title) values ('org-a', null, 'rejected')`,
+        () => db!.$client`insert into maintenance_window (organization_id, project_id, name, starts_at, ends_at) values ('org-a', null, 'rejected', now(), now() + interval '1 hour')`,
+        () => db!.$client`insert into status_page (organization_id, project_id, slug, title) values ('org-a', null, 'rejected-null', 'Rejected')`,
+      ];
+      for (const write of nullProjectWrites) await expect(write()).rejects.toThrow();
     } finally {
       await db?.$client.end();
       await admin.$client.unsafe(`drop database if exists "${name}"`);

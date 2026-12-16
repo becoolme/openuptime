@@ -146,12 +146,13 @@ export const channels = new Hono<AppEnv>()
   .delete("/:id", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const id = c.req.param("id");
+    if (!(await repo.getChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     // a channel some monitors still alert through is only removed once they have let go of it
-    const using = await repo.monitorsUsingChannel(c.get("orgId"), id);
+    const using = await repo.monitorsUsingChannel(c.get("orgId"), id, c.get("projectScope"));
     if (using.length) {
       const names = using.slice(0, 5).map((m) => m.name).join(", ") + (using.length > 5 ? ", …" : "");
       return c.json({ error: `This channel is used by ${using.length} monitor${using.length === 1 ? "" : "s"} (${names}). Turn it off on ${using.length === 1 ? "that monitor" : "those monitors"} before removing it.`, code: "channel_in_use", monitors: using }, 409);
     }
-    await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope"));
+    if (!(await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     return c.body(null, 204);
   });

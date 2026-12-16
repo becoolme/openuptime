@@ -800,11 +800,11 @@ export interface Repo {
   /** `projectId` null = a workspace-wide channel, shared by every project. */
   createChannel(orgId: string, projectId: string | null, c: NewChannel): Promise<AlertChannel>;
   updateChannel(orgId: string, id: string, scope: Scope, patch: ChannelPatch): Promise<AlertChannel | null>;
-  deleteChannel(orgId: string, id: string, scope: Scope): Promise<void>;
+  deleteChannel(orgId: string, id: string, scope: Scope): Promise<boolean>;
   /** Enabled channels (the project's own and the workspace-wide ones) that new monitors of the project start out with. */
   autoEnabledChannelIds(orgId: string, projectId: string): Promise<string[]>;
   /** Monitors that list the channel explicitly (a monitor with no list alerts every channel, so it does not count). */
-  monitorsUsingChannel(orgId: string, channelId: string): Promise<{ id: string; name: string }[]>;
+  monitorsUsingChannel(orgId: string, channelId: string, scope: Scope): Promise<{ id: string; name: string }[]>;
   /** Enabled channels to alert: the listed ones, or (no list) the project's own plus workspace-wide ones. */
   /** Registers a device for the user; a token that belonged to someone else moves to this user. */
   upsertPushDevice(userId: string, d: NewPushDevice): Promise<PushDevice>;
@@ -853,8 +853,8 @@ export interface Repo {
    * `overdueSec`. Optional: a repo without it does neither.
    */
   endStuckWork?(o: { transactionSec: number; overdueSec: number }): Promise<{ ended: number; overdue: number }>;
-  /** All alerts of one incident, oldest first. */
-  incidentDeliveries(orgId: string, incidentId: string): Promise<AlertDelivery[]>;
+  /** All alerts of one incident, oldest first, when the incident is in the key's projects. */
+  incidentDeliveries(orgId: string, incidentId: string, scope: Scope): Promise<AlertDelivery[]>;
   channelsByIds(orgId: string, ids: string[]): Promise<AlertChannel[]>;
   /** Start the incident's repeat and escalation clocks from the project's settings. */
   scheduleFollowUps(incident: Pick<Incident, "id" | "startedAt">, projectId: string): Promise<void>;
@@ -895,8 +895,8 @@ export interface Repo {
   pageComponents(pageId: string): Promise<{ monitorId: string; groupName: string }[]>;
   /** Replace the page's components; monitors not in the workspace (or the key's projects) are dropped. False when the page is outside the workspace or scope. */
   setPageComponents(pageId: string, orgId: string, comps: PageComponentInput[], scope: Scope): Promise<boolean>;
-  listSubscribers(pageId: string): Promise<Subscriber[]>;
-  deleteSubscriber(pageId: string, subscriberId: string): Promise<void>;
+  listSubscribers(orgId: string, pageId: string, scope: Scope): Promise<Subscriber[]>;
+  deleteSubscriber(orgId: string, pageId: string, subscriberId: string, scope: Scope): Promise<void>;
 
   // public read model + subscriptions (no workspace context)
   statusPageBySlug(slug: string): Promise<StatusPage | null>;

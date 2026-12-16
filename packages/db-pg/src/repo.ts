@@ -40,6 +40,13 @@ const alertingOf = (p: AlertingRow & { alertingCustom: boolean }, ws: AlertingRo
 
 const inScope = (scope: Scope, col: Parameters<typeof inArray>[0]): SQL | undefined => (scope ? inArray(col, scope) : undefined);
 
+/** The monitor named for an incident is not in that incident's workspace. */
+class IncidentMonitorMissingError extends Error {
+  constructor() {
+    super("incident monitor missing");
+  }
+}
+
 /** True when the last "resolved" update of the incident was written by a person (not by the checks); survives the account being deleted. */
 const resolvedByPerson = (incidentId: Parameters<typeof inArray>[0]): SQL =>
   sql`coalesce((select u.by_person from incident_update u where u.incident_id = ${incidentId} and u.status = 'resolved' order by u.created_at desc limit 1), false)`;
@@ -111,7 +118,7 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ projectId: schema.monitor.projectId })
         .from(schema.monitor)
         .where(and(eq(schema.monitor.id, inc.monitorId), eq(schema.monitor.organizationId, inc.organizationId)));
-      if (!m) throw new Error("incident monitor missing");
+      if (!m) throw new IncidentMonitorMissingError();
       projectId = m.projectId;
     }
     if (projectId) {
@@ -1155,7 +1162,8 @@ export function createRepo(db: DbExecutor): Repo {
           return row;
         });
       } catch (e) {
-        if (e === lost) return null;
+        // The monitor may be deleted while its last check is still finishing; there is then nothing left to incident.
+        if (e === lost || e instanceof IncidentMonitorMissingError) return null;
         throw e;
       }
     },
@@ -1371,9 +1379,11 @@ export function createRepo(db: DbExecutor): Repo {
       return row ?? null;
     },
     async deleteChannel(orgId, id, scope) {
-      await db
+      const rows = await db
         .delete(schema.alertChannel)
-        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)));
+        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)))
+        .returning({ id: schema.alertChannel.id });
+      return rows.length > 0;
     },
     async autoEnabledChannelIds(orgId, projectId) {
       const rows = await db
@@ -1382,11 +1392,11 @@ export function createRepo(db: DbExecutor): Repo {
         .where(and(eq(schema.alertChannel.organizationId, orgId), or(eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)), eq(schema.alertChannel.autoEnable, true), eq(schema.alertChannel.enabled, true)));
       return rows.map((r) => r.id);
     },
-    monitorsUsingChannel: (orgId, channelId) =>
+    monitorsUsingChannel: (orgId, channelId, scope) =>
       db
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
-        .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`)),
+        .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.monitor.projectId))),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
@@ -1568,12 +1578,14 @@ export function createRepo(db: DbExecutor): Repo {
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
-    incidentDeliveries: (orgId, incidentId) =>
+    incidentDeliveries: (orgId, incidentId, scope) =>
       db
-        .select()
+        .select({ delivery: schema.alertDelivery })
         .from(schema.alertDelivery)
+        .innerJoin(schema.incident, and(eq(schema.incident.id, schema.alertDelivery.incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
         .where(and(eq(schema.alertDelivery.organizationId, orgId), eq(schema.alertDelivery.incidentId, incidentId)))
-        .orderBy(asc(schema.alertDelivery.createdAt)) as unknown as Promise<AlertDelivery[]>,
+        .orderBy(asc(schema.alertDelivery.createdAt))
+        .then((rows) => rows.map((r) => r.delivery) as AlertDelivery[]),
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
@@ -1872,15 +1884,17 @@ export function createRepo(db: DbExecutor): Repo {
         return true;
       });
     },
-    listSubscribers: (pageId) =>
+    listSubscribers: (orgId, pageId, scope) =>
       db
         .select({ id: schema.statusSubscriber.id, email: schema.statusSubscriber.email, confirmedAt: schema.statusSubscriber.confirmedAt, createdAt: schema.statusSubscriber.createdAt })
         .from(schema.statusSubscriber)
+        .innerJoin(schema.statusPage, and(eq(schema.statusPage.id, schema.statusSubscriber.statusPageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
         .where(eq(schema.statusSubscriber.statusPageId, pageId))
         .orderBy(desc(schema.statusSubscriber.createdAt))
         .limit(1000),
-    async deleteSubscriber(pageId, subscriberId) {
-      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId)));
+    async deleteSubscriber(orgId, pageId, subscriberId, scope) {
+      const visible = and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId));
+      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId), sql`exists (select 1 from ${schema.statusPage} where ${visible})`));
     },
 
     async statusPageBySlug(slug) {

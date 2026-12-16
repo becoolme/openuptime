@@ -244,6 +244,12 @@ describe.skipIf(!url)("monitors and maintenance", () => {
     expect(await repo.resolveIncident(inc.id, "ok")).toBe(true);
   });
 
+  it("skips an automatic incident when its monitor is already gone", async () => {
+    const missing = crypto.randomUUID();
+    expect(await repo.openAutoIncident({ organizationId: orgId, monitorId: missing, title: "deleted monitor", auto: true }, { status: "investigating", body: "x" })).toBeNull();
+    expect(await db.select().from(schema.incident).where(and(eq(schema.incident.organizationId, orgId), eq(schema.incident.title, "deleted monitor")))).toHaveLength(0);
+  });
+
   it("dedupes outages separately from latency incidents", async () => {
     const [m] = await seed(1);
     await repo.createIncident({ organizationId: orgId, monitorId: m.id, title: "slow", auto: true, severity: "minor" });
@@ -1092,6 +1098,40 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
     expect(finalRows).toHaveLength(50);
     expect([...new Set(finalRows.map((x) => x.groupName))]).toHaveLength(1);
     expect(["first", "second"]).toContain(finalRows[0].groupName);
+  });
+
+  it("scopes channel usage and subscriber management to authorized projects", async () => {
+    const [pa] = await db.insert(schema.project).values({ organizationId: orgId, name: "Subscriber A" }).returning();
+    const [pb] = await db.insert(schema.project).values({ organizationId: orgId, name: "Subscriber B" }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pa.id, name: "subscriber-monitor", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const channelId = crypto.randomUUID();
+    await db.update(schema.monitor).set({ channelIds: [channelId] }).where(eq(schema.monitor.id, m.id));
+    expect(await repo.monitorsUsingChannel(orgId, channelId, [pb.id])).toEqual([]);
+    expect(await repo.monitorsUsingChannel(orgId, channelId, [pa.id])).toEqual([{ id: m.id, name: m.name }]);
+    expect(await repo.monitorsUsingChannel(orgId, channelId, null)).toEqual([{ id: m.id, name: m.name }]);
+
+    const [channel] = await db.insert(schema.alertChannel).values({ organizationId: orgId, projectId: pa.id, type: "email", name: "scoped-channel" }).returning();
+    expect(await repo.deleteChannel(crypto.randomUUID(), channel.id, null)).toBe(false);
+    expect(await repo.deleteChannel(orgId, channel.id, [pb.id])).toBe(false);
+    expect(await repo.deleteChannel(orgId, channel.id, [pa.id])).toBe(true);
+
+    const page = (await repo.createStatusPage(orgId, pa.id, { slug: `u${crypto.randomUUID().slice(0, 8)}`, title: "Subscribers" }))!;
+    const [subscriber] = await db.insert(schema.statusSubscriber).values({ statusPageId: page.id, email: "scoped@example.test", token: crypto.randomUUID(), confirmedAt: new Date() }).returning();
+    expect(await repo.listSubscribers(crypto.randomUUID(), page.id, null)).toEqual([]);
+    expect(await repo.listSubscribers(orgId, page.id, [pb.id])).toEqual([]);
+    expect((await repo.listSubscribers(orgId, page.id, [pa.id])).map((x) => x.email)).toEqual(["scoped@example.test"]);
+
+    const incident = await repo.createIncident({ organizationId: orgId, projectId: pa.id, title: "scoped-incident" }, { status: "investigating", body: "x" });
+    const [delivery] = await db.insert(schema.alertDelivery).values({ organizationId: orgId, projectId: pa.id, incidentId: incident.id, channelName: "Scoped", channelType: "email", kind: "incident.opened", ok: true }).returning();
+    expect(await repo.incidentDeliveries(crypto.randomUUID(), incident.id, null)).toEqual([]);
+    expect(await repo.incidentDeliveries(orgId, incident.id, [pb.id])).toEqual([]);
+    expect((await repo.incidentDeliveries(orgId, incident.id, [pa.id])).map((x) => x.id)).toEqual([delivery.id]);
+
+    await repo.deleteSubscriber(crypto.randomUUID(), page.id, subscriber.id, null);
+    await repo.deleteSubscriber(orgId, page.id, subscriber.id, [pb.id]);
+    expect(await db.select().from(schema.statusSubscriber).where(eq(schema.statusSubscriber.id, subscriber.id))).toHaveLength(1);
+    await repo.deleteSubscriber(orgId, page.id, subscriber.id, [pa.id]);
+    expect(await db.select().from(schema.statusSubscriber).where(eq(schema.statusSubscriber.id, subscriber.id))).toHaveLength(0);
   });
 
   it("lets a repeated sign-up update a pending subscriber but never a confirmed one", async () => {

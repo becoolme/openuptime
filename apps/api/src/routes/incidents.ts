@@ -59,7 +59,7 @@ export const incidents = new Hono<AppEnv>()
     if (!(await repo.incidentVisible(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     const d = await repo.incidentDetail(c.get("orgId"), id, c.get("projectScope"));
     if (!d) return c.json({ error: "Not found" }, 404);
-    const deliveries = await repo.incidentDeliveries(c.get("orgId"), id);
+    const deliveries = await repo.incidentDeliveries(c.get("orgId"), id, c.get("projectScope"));
     return c.json({ ...d.incident, updates: d.updates, monitor: d.monitor, assignee: d.assignee, checks: d.checks, deliveries });
   })
   .patch(

@@ -402,7 +402,7 @@ const NO_HISTORY: History = { openedAt: 0, resolvedAt: 0, muted: false };
  */
 async function alertHistory(repo: Repo, inc: { id: string; organizationId: string }): Promise<History> {
   try {
-    const rows = await repo.incidentDeliveries(inc.organizationId, inc.id);
+    const rows = await repo.incidentDeliveries(inc.organizationId, inc.id, null);
     const latest = (kind: string, delivered: boolean) => rows.reduce((t, r) => (r.kind === kind && (!delivered || wasDelivered(r)) ? Math.max(t, r.createdAt.getTime()) : t), 0);
     const openedAt = latest("incident.opened", true);
     return { openedAt, resolvedAt: latest("incident.resolved", true), muted: latest("incident.muted", false) > openedAt };

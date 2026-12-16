@@ -71,7 +71,7 @@ describe.skipIf(!url)("routed email recovery with persisted quota attempts", () 
     try {
       await dispatchAlert(repo, orgId, ev, [channelId], { ...unmetered, allowAlertChannel: policy, spendEmails: spend });
       expect(spend).not.toHaveBeenCalled(); expect(sendEmail).not.toHaveBeenCalled();
-      const [pending] = await repo.incidentDeliveries(orgId, ev.incident.id);
+      const [pending] = await repo.incidentDeliveries(orgId, ev.incident.id, null);
       expect(pending).toMatchObject({ status: "pending", error: marker, emailQuotaAttempted: false });
       checkpoint.mockRestore();
       const mark = repo.markDeliveryEmailQuotaAttempt.bind(repo);
