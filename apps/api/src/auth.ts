@@ -137,6 +137,7 @@ export function createAuth(database: Database, env: Bindings) {
     // not locked out of GitHub sign-in; the account.create hook below then strips whatever that someone set up.
     account: { accountLinking: { enabled: true, allowDifferentEmails: true, trustedProviders: [], requireLocalEmailVerified: false } },
     // no signed session cookie cache: revocation (password reset, sign-out everywhere, account cleanup) must apply now
+    session: { cookieCache: { enabled: false } },
     database: database.authDatabase as never,
     // verification is requested at sign-up but never blocks sign-in, so accounts created before it existed keep working
     emailVerification: {

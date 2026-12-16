@@ -70,11 +70,13 @@ Keys share the per-credential read and write limits described above; the key val
 ## Stored credentials
 
 OpenUptime treats Postgres as the trust boundary for reversible integration credentials. Alert channel destinations and
-signing secrets, bot tokens, monitor request headers and bodies, push device tokens and status-page subscriber tokens are
-stored in a form the service can use. They are masked in API responses where appropriate, but they are not encrypted by
-the application at rest. This is an explicit Community-edition decision: envelope encryption protects a database dump
-only when its key is managed outside the database, the self-hosted default has no key-management service, and adding a
-mandatory key plus rotation to an existing install can make alerting credentials unusable when done incorrectly.
+signing secrets, bot tokens, monitor request headers, bodies and check credentials such as MCP OAuth secrets, push device
+tokens and status-page subscriber tokens are stored in a form the service can use. They are masked in API responses where
+appropriate, but they are not encrypted by the application at rest. This is an explicit Community-edition decision:
+envelope encryption protects a database dump only when its key is managed outside the database. A master key in the
+service environment can do that, but every self-hosted install would then have to preserve and rotate another secret;
+losing it irreversibly destroys the credentials alerting depends on, and there is no key-management service every install
+can assume.
 
 Treat database read access, replicas, backups and dumps as credential access. Keep Postgres on a private network or behind
 TLS, use a least-privilege database role, encrypt disks and backup storage, and do not hand out read access to operators

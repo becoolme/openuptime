@@ -180,11 +180,13 @@ describe("credentialRateLimit", () => {
     app.use("*", async (c, next) => {
       c.set("repo", repo as never);
       c.set("userId", "user-1");
-      const kind = c.req.header("x-test-kind") === "session" ? "session" : "api-key";
+      const askedKind = c.req.header("x-test-kind");
+      const kind = askedKind === "session" || askedKind === "oauth" ? askedKind : "api-key";
       const credential = c.req.header("x-test-key") ?? "key-a";
+      const userId = c.req.header("x-test-user") ?? "user-1";
       c.set("requestPrincipal", {
-        ...(kind === "session" ? { kind, sessionId: credential } : { kind, credentialId: credential }),
-        userId: "user-1",
+        ...(kind === "session" ? { kind, sessionId: credential } : kind === "oauth" ? { kind, clientId: credential } : { kind, credentialId: credential }),
+        userId,
         orgId: "org",
         projectId: "project",
         allProjects: false,
@@ -212,6 +214,15 @@ describe("credentialRateLimit", () => {
     expect((await session("session-a")).status).toBe(200);
     expect((await session("session-b")).status).toBe(200);
     expect([...counts.keys()]).toEqual(["api:read:session:session-a", "api:read:session:session-b"]);
+  });
+
+  it("keys authorized agents by OAuth client and user", async () => {
+    const { app, counts } = build();
+    const agent = (client: string, user = "user-1") => app.request("/api/monitors", { headers: { "x-test-kind": "oauth", "x-test-key": client, "x-test-user": user } });
+    expect((await agent("client-a")).status).toBe(200);
+    expect((await agent("client-b")).status).toBe(200);
+    expect((await agent("client-a", "user-2")).status).toBe(200);
+    expect([...counts.keys()]).toEqual(["api:read:oauth:client-a:user-1", "api:read:oauth:client-b:user-1", "api:read:oauth:client-a:user-2"]);
   });
 
   it("uses a separate write window for the same credential", async () => {
