@@ -258,6 +258,8 @@ async function tcpCheck(m: CheckInput, started: number): Promise<CheckOutcome> {
 
 type Conn = { write(b: Uint8Array): Promise<void>; read(): Promise<Uint8Array | null>; close(): void };
 
+export const MAX_EXCHANGE_BYTES = 64 * 1024;
+
 async function open(hostname: string, port: number, signal?: AbortSignal): Promise<Conn> {
   const cf = await workerSockets();
   if (cf) {
@@ -274,22 +276,25 @@ async function open(hostname: string, port: number, signal?: AbortSignal): Promi
   }
   // Node
   const net = await import("node:net");
+  let ended = false;
+  let wake: (() => void) | null = null;
   const sock = await new Promise<import("node:net").Socket>((resolve, reject) => {
     const s = net.connect({ host: hostname, port }, () => resolve(s));
     s.once("error", reject);
+    s.on("readable", () => wake?.());
+    s.on("close", () => { ended = true; wake?.(); });
+    s.on("error", () => { ended = true; wake?.(); });
     signal?.addEventListener("abort", () => { s.destroy(); reject(new Error("Connection timed out")); }, { once: true });
   });
-  const queue: Uint8Array[] = [];
-  let ended = false;
-  let wake: (() => void) | null = null;
-  sock.on("data", (d) => { queue.push(new Uint8Array(d)); wake?.(); });
-  sock.on("close", () => { ended = true; wake?.(); });
-  sock.on("error", () => { ended = true; wake?.(); });
   return {
     write: (b) => new Promise((res, rej) => sock.write(b, (err) => (err ? rej(err) : res()))),
     read: async () => {
-      while (!queue.length && !ended) await new Promise<void>((r) => { wake = r; });
-      return queue.shift() ?? null;
+      for (;;) {
+        const chunk = sock.read() as Buffer | null;
+        if (chunk?.length) return new Uint8Array(chunk);
+        if (ended) return null;
+        await new Promise<void>((r) => { wake = r; });
+      }
     },
     close: () => sock.destroy(),
   };
@@ -310,15 +315,18 @@ async function exchange(m: CheckInput, port: number, send: Uint8Array | null, do
     if (finished) { dialled.close(); throw new Error("Connection timed out"); }
     conn = dialled;
     if (send) await conn.write(send);
-    let buf = new Uint8Array(0);
-    while (!done(buf)) {
+    const store = new Uint8Array(MAX_EXCHANGE_BYTES);
+    let size = 0;
+    while (!done(store.subarray(0, size))) {
       const chunk = await conn.read();
       if (!chunk) break;
-      const next = new Uint8Array(buf.length + chunk.length);
-      next.set(buf); next.set(chunk, buf.length);
-      buf = next;
+      const room = MAX_EXCHANGE_BYTES - size;
+      const part = chunk.subarray(0, room);
+      store.set(part, size);
+      size += part.byteLength;
+      if (chunk.byteLength > room && !done(store.subarray(0, size))) throw new Error(`Reply is larger than ${MAX_EXCHANGE_BYTES / 1024} KiB`);
     }
-    return buf;
+    return store.slice(0, size);
   };
   try {
     return await Promise.race([run(), timeout]);

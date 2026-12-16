@@ -4,7 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { configureNetGuard } from "../../api/src/netguard";
 import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "../../api/src/probe-protocol";
 import { MAX_BODY_BYTES, SMALL_BODY_BYTES } from "./handler";
-import { createProbeServer } from "./node-server";
+import { PROBE_REQUEST_TIMEOUT_MS, createProbeServer } from "./node-server";
 
 const secret = "a-long-enough-shared-secret";
 let probe: Server;
@@ -32,7 +32,7 @@ async function signedHeaders(text: string) {
 }
 
 async function post(body: unknown, headers: Record<string, string> = {}) {
-  const text = JSON.stringify(body);
+  const text = JSON.stringify({ ...(body as Record<string, unknown>), nonce: crypto.randomUUID() });
   const ts = Math.floor(Date.now() / 1000);
   return fetch(base, {
     method: "POST",
@@ -63,6 +63,11 @@ describe("probe as a Node server", () => {
 
   it("answers the health check with its region", async () => {
     expect(await (await fetch(base)).json()).toMatchObject({ ok: true, region: "test-region", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1"]) });
+  });
+
+  it("keeps the HTTP request timeout beyond the longest signed check and scheduler margin", async () => {
+    expect(PROBE_REQUEST_TIMEOUT_MS).toBeGreaterThan(30_000 + 8_000);
+    expect(probe.requestTimeout).toBe(PROBE_REQUEST_TIMEOUT_MS);
   });
 
   it("runs a signed check and returns the outcome", async () => {

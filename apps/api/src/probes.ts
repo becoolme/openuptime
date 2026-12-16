@@ -123,6 +123,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   const probe = regions.get(region);
   if (!probe) return { region, unreachable: "Region is not configured on this deployment" };
   const body = JSON.stringify({
+    nonce: crypto.randomUUID(),
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,
     keyword: input.keyword ?? null, keywordMode: input.keywordMode ?? "contains", expectedLocation: input.expectedLocation ?? null, headers: input.headers ?? {},
     wsMessage: input.wsMessage ?? null, requestBody: input.requestBody ?? null,

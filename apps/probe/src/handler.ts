@@ -7,7 +7,7 @@ import { API_FLOW_CAPABILITY, apiFlowSchema } from "../../api/src/api-flow";
 import { targetProblem } from "../../api/src/netguard";
 import { parseStatusSpec, STATUS_SPEC_CAPABILITY } from "../../api/src/status-spec";
 import { ICMP_PING_CAPABILITY, pingAvailable } from "../../api/src/ping";
-import { ENVELOPE_HEADER, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
+import { ENVELOPE_HEADER, MAX_SKEW_SEC, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
 
 /** Any request whose length is not vouched for by a valid envelope signature: every non-MCP check fits. */
 export const SMALL_BODY_BYTES = 64 * 1024;
@@ -16,6 +16,36 @@ export const SMALL_BODY_BYTES = 64 * 1024;
  * the remaining room covers the configuration and headers). Only MCP checks may use more than SMALL_BODY_BYTES.
  */
 export const MAX_BODY_BYTES = 5 * 1024 * 1024;
+
+export const MAX_CONCURRENT_CHECKS = 20;
+
+let runningChecks = 0;
+
+const seenSignatures = new Map<string, number>();
+let nextSignaturePrune = 0;
+
+function pruneSeenSignatures(now: number) {
+  for (const [signature, until] of seenSignatures) if (until <= now) seenSignatures.delete(signature);
+}
+
+function reserveSignature(timestamp: string, signature: string): (() => void) | null {
+  const now = Date.now();
+  if (now >= nextSignaturePrune) {
+    pruneSeenSignatures(now);
+    nextSignaturePrune = now + 30_000;
+  }
+  const key = signature.toLowerCase();
+  if ((seenSignatures.get(key) ?? 0) > now) return null;
+  const until = (Number(timestamp) + MAX_SKEW_SEC + 2) * 1000;
+  seenSignatures.set(key, until);
+  return () => seenSignatures.delete(key);
+}
+
+function enterCheck(): boolean {
+  if (runningChecks >= MAX_CONCURRENT_CHECKS) return false;
+  runningChecks++;
+  return true;
+}
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
@@ -88,6 +118,7 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   // Nothing is buffered for a request that cannot be the scheduler's: stale or missing timestamp, no signature.
   const timestamp = req.headers.get(TIMESTAMP_HEADER), signature = req.headers.get(SIGNATURE_HEADER);
   if (!probeHeadersPlausible({ timestamp, signature })) return json(401, { error: "Bad or expired signature" });
+  if (runningChecks >= MAX_CONCURRENT_CHECKS) return json(429, { error: "Probe is busy", code: "probe_busy" });
   // A large body is read only when the scheduler signed its exact length; anyone else gets the small limit.
   const vouched = length !== null && length > SMALL_BODY_BYTES
     && await verifyProbeEnvelope(o.secret, { timestamp, envelope: req.headers.get(ENVELOPE_HEADER), byteLength: length });
@@ -95,28 +126,45 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   const limit = vouched ? length! : SMALL_BODY_BYTES;
   const reader = req.body?.getReader();
   if (!reader) return json(400, { error: "Body is required" });
-  let text = "", bytes = 0;
-  const decoder = new TextDecoder();
+  let bytes = 0;
+  let store = new Uint8Array(4096);
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
       if (bytes > limit) return json(413, { error: "Request too large" });
-      text += decoder.decode(value, { stream: true });
+      if (bytes > store.length) {
+        const next = new Uint8Array(Math.min(limit, Math.max(bytes, store.length * 2)));
+        next.set(store.subarray(0, bytes - value.byteLength));
+        store = next;
+      }
+      store.set(value, bytes - value.byteLength);
     }
-    text += decoder.decode();
   } finally { void reader.cancel().catch(() => {}); }
-  const verified = await verifyProbe(o.secret, { timestamp, signature, body: text });
+  const text = new TextDecoder().decode(store.subarray(0, bytes));
+  const release = reserveSignature(timestamp!, signature!);
+  if (!release) return json(401, { error: "Bad or expired signature" });
+  let verified = false;
+  try {
+    verified = await verifyProbe(o.secret, { timestamp, signature, body: text });
+  } finally {
+    if (!verified) release();
+  }
   if (!verified) return json(401, { error: "Bad or expired signature" });
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return json(400, { error: "Body is not valid JSON" }); }
   const parsed = parseCheck(raw);
   if ("error" in parsed) return json(400, { error: parsed.error });
   if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") return json(413, { error: "Request too large" });
-  // a signed request is still not allowed to aim the probe at a private address
-  const blocked = await targetProblem(parsed.input.type, parsed.input.target);
-  if (blocked) return json(400, { error: blocked, code: "target_not_allowed" });
-  const outcome = await runCheck(parsed.input);
-  return json(200, outcome);
+  if (!enterCheck()) return json(429, { error: "Probe is busy", code: "probe_busy" });
+  try {
+    // a signed request is still not allowed to aim the probe at a private address
+    const blocked = await targetProblem(parsed.input.type, parsed.input.target);
+    if (blocked) return json(400, { error: blocked, code: "target_not_allowed" });
+    const outcome = await runCheck(parsed.input);
+    return json(200, outcome);
+  } finally {
+    runningChecks--;
+  }
 }
