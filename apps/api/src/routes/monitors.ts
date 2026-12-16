@@ -547,7 +547,8 @@ export const monitors = new Hono<AppEnv>()
     const repo = c.get("repo");
     const m = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!m) return c.json({ error: "Not found" }, 404);
-    const detail = await repo.monitorDetail(m.id);
+    const detail = await repo.monitorDetail(c.get("orgId"), m.id, c.get("projectScope"));
+    if (!detail) return c.json({ error: "Not found" }, 404);
     const result = { ...(await shown(c, [m]))[0], ...detail };
     if (m.type === "mcp" && !(await isManager(c))) result.results = detail.results.map(r => Object.fromEntries(Object.entries(r).filter(([key]) => key !== "mcp")) as typeof r);
     return c.json(result);

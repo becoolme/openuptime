@@ -55,9 +55,9 @@ export const incidents = new Hono<AppEnv>()
   .get("/:id", uuidParams, async (c) => {
     const repo = c.get("repo");
     const id = c.req.param("id");
-    // a project-limited key only sees incidents of its own monitors (or ones not tied to a monitor)
+    // a project-limited key only sees incidents in projects it may read
     if (!(await repo.incidentVisible(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
-    const d = await repo.incidentDetail(c.get("orgId"), id);
+    const d = await repo.incidentDetail(c.get("orgId"), id, c.get("projectScope"));
     if (!d) return c.json({ error: "Not found" }, 404);
     const deliveries = await repo.incidentDeliveries(c.get("orgId"), id);
     return c.json({ ...d.incident, updates: d.updates, monitor: d.monitor, assignee: d.assignee, checks: d.checks, deliveries });

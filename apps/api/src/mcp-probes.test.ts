@@ -5,7 +5,7 @@ import { runCheck } from "./checker";
 import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, verifyProbe, verifyProbeEnvelope } from "./probe-protocol";
 vi.mock("./checker", () => ({ runCheck: vi.fn() }));
 const observation: McpObservation = { stage: "complete", toolsComplete: true, timings: { "tools/list": 5 }, tools: [{ name: "lookup", inputSchema: { type: "object", properties: { q: { type: "string" } } } }], changes: [] };
-const m: Monitor = { id: "m", organizationId: "fixture", projectId: null, name: "Regional MCP",
+const m: Monitor = { id: "m", organizationId: "fixture", projectId: "project", name: "Regional MCP",
   intervalSec: 60, failureThreshold: 3, status: "up", consecutiveFailures: 0, lastCheckedAt: null, nextCheckAt: new Date(), paused: false,
   heartbeatToken: null, keyword: null, keywordMode: "contains", expectedLocation: null, jsonAssertions: [], apiFlow: null, headers: {}, wsMessage: null, graceSec: 0, channelIds: [], tags: [],
   slowThresholdMs: 1500, slowAlertAfter: 0, consecutiveSlow: 0, dependsOnMonitorId: null, createdAt: new Date(), type: "mcp", target: "http://10.0.0.1/mcp", method: "GET", expectedStatus: 200, acceptedStatuses: null, timeoutMs: 1000, regions: ["private-a", "private-b"], minRegionsFailing: 0, mcpConfig: { requiredTools: [], schemaCheck: true, toolCall: null }, mcpBaseline: null };

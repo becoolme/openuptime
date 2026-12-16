@@ -63,7 +63,7 @@ async function appendObservation(db: Db, snapshot: Monitor, result: { ok: boolea
       : current.intervalSec * 1000 + current.timeoutMs + 60_000;
     const windows = await tx.select({ endsAt: schema.maintenanceWindow.endsAt }).from(schema.maintenanceWindow).where(and(
       eq(schema.maintenanceWindow.organizationId, current.organizationId),
-      current.projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, current.projectId)) : isNull(schema.maintenanceWindow.projectId),
+      eq(schema.maintenanceWindow.projectId, current.projectId),
       lte(schema.maintenanceWindow.startsAt, at), gt(schema.maintenanceWindow.endsAt, at),
       or(sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`, sql`${current.id} = any(${schema.maintenanceWindow.monitorIds})`),
     ));

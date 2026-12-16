@@ -14,7 +14,7 @@ describe.skipIf(!url)("domain monitors and shared cache", () => {
       await db.query("insert into organization (id,name,slug,created_at) values ($1,'Domain',$1,now())", [orgId]);
       const project = await db.repo.createProject(orgId, "Project");
       const [monitor] = await db.query<{ id: string }>("insert into monitor (organization_id,project_id,name,type,target,status,domain_expiry) values ($1,$2,'Registration','domain','example.com','down',$3) returning id", [orgId, project.id, JSON.stringify({ state: "unknown", expiresAt: null, cacheUntil: new Date(Date.now() + 60_000).toISOString() })]);
-      const page = await db.repo.createStatusPage(orgId, project.id, { slug: "d-" + crypto.randomUUID(), title: "Domain status" });
+      const page = (await db.repo.createStatusPage(orgId, project.id, { slug: "d-" + crypto.randomUUID(), title: "Domain status" }))!;
       await db.repo.setPageComponents(page.id, orgId, [{ monitorId: monitor.id }], [project.id]);
       const board = await db.repo.statusBoard(page);
       expect(board.components[0]).toMatchObject({ status: "unknown", uptime90d: null, days: [] });

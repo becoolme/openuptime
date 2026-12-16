@@ -749,7 +749,7 @@ async function notifySubscribers(repo: Repo, orgId: string, ev: Event, entitleme
 /** A manual incident update (investigating → identified → … → resolved) goes to the same subscribers. */
 export async function notifyIncidentUpdate(
   repo: Repo,
-  inc: { organizationId: string; monitorId: string | null; projectId?: string | null; auto?: boolean; title: string },
+  inc: { organizationId: string; monitorId: string | null; projectId: string; auto?: boolean; title: string },
   update: { status: string; body: string },
   entitlements: Entitlements = unmetered,
 ) {
@@ -817,7 +817,7 @@ export async function mcpSubscriberRecipient(token: string): Promise<string> {
 
 /** One already-leased durable task. Throws on transient errors so the task remains retriable. */
 export async function deliverMcpAlertTask(repo: Repo, task: McpAlertTask, entitlements: Entitlements, pushed: PushedDevices = new Map()) {
-  const current = await repo.incidentDetail(task.organizationId, task.event.incident.id);
+  const current = await repo.incidentDetail(task.organizationId, task.event.incident.id, null);
   if (!current) throw new Skipped("skipped: incident removed");
   if ((task.event.kind === "incident.opened" && current.incident.resolvedAt) || (task.event.kind === "incident.resolved" && !current.incident.resolvedAt)) throw new Skipped("skipped: incident changed before delivery");
   const ev = await withProject(repo, task.organizationId, { ...task.event, incident: {

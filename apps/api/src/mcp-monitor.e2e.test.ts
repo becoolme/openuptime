@@ -60,7 +60,7 @@ describe.skipIf(!url)("MCP monitor API and existing status/incident flow", () =>
       const preview = await call(owner.cookie, "POST", "/monitors/mcp/preview", { monitorId: created.body.id, target: payload.target, headers: payload.headers, mcpConfig: enabled });
       expect(preview.status).toBe(200);
       expect(vi.mocked(mcpCheck).mock.calls.at(-1)?.[0].mcpConfig).toMatchObject({ schemaCheck: false, toolCall: null });
-      expect((await db.repo.monitorDetail(created.body.id)).results).toHaveLength(0);
+      expect((await db.repo.monitorDetail(orgId, created.body.id, null))!.results).toHaveLength(0);
 
       expect((await call(member.cookie, "POST", `${path}/check`)).status).toBe(403);
       for (const patch of [{ intervalSec: 120 }, { timeoutMs: 20000 }, { regions: ["us-east"] }]) expect((await call(member.cookie, "PATCH", path, patch)).status).toBe(403);
@@ -135,7 +135,7 @@ describe.skipIf(!url)("MCP monitor API and existing status/incident flow", () =>
       const project = await db.repo.createProject(orgId, "MCP");
       const m = await db.repo.createMonitor(orgId, project.id, monitorCreateSchema.parse({ name: "Agent tools", type: "mcp", target: "https://1.1.1.1/mcp", mcpConfig: config, failureThreshold: 1 }));
       await db.query("insert into alert_channel (organization_id, project_id, name, type, config, auto_enable) values ($1,$2,'Fixture channel','webhook',$3,true)", [orgId, project.id, JSON.stringify({ url: "https://alerts.example/fixture" })]);
-      const page = await db.repo.createStatusPage(orgId, project.id, { slug: "mcp-" + crypto.randomUUID(), title: "MCP status" });
+      const page = (await db.repo.createStatusPage(orgId, project.id, { slug: "mcp-" + crypto.randomUUID(), title: "MCP status" }))!;
       await db.repo.setPageComponents(page.id, orgId, [{ monitorId: m.id }], [project.id]);
       vi.mocked(mcpCheck).mockResolvedValue({ ok: true, latencyMs: 5, mcp: discovery });
       await checkOne(db.repo, m);
@@ -151,7 +151,7 @@ describe.skipIf(!url)("MCP monitor API and existing status/incident flow", () =>
       await checkOne(db.repo, current);
       current = (await db.repo.getMonitor(orgId, m.id, null))!;
       expect(current).toMatchObject({ status: "down", mcpBaseline: discovery.tools, mcpObservation: failed });
-      const detail = await db.repo.monitorDetail(m.id);
+      const detail = (await db.repo.monitorDetail(orgId, m.id, null))!;
       expect(detail.incidents.some(i => i.status !== "resolved")).toBe(true);
       expect(deliverMcpAlertTask).toHaveBeenCalledTimes(1);
       expect(detail.results.some(r => r.error?.includes("MCP schema"))).toBe(true);
@@ -161,7 +161,7 @@ describe.skipIf(!url)("MCP monitor API and existing status/incident flow", () =>
       vi.mocked(mcpCheck).mockResolvedValue({ ok: true, latencyMs: 4, mcp: discovery });
       await checkOne(db.repo, current);
       expect((await db.repo.getMonitor(orgId, m.id, null))?.status).toBe("up");
-      expect((await db.repo.monitorDetail(m.id)).incidents.every(i => i.status === "resolved")).toBe(true);
+      expect((await db.repo.monitorDetail(orgId, m.id, null))!.incidents.every(i => i.status === "resolved")).toBe(true);
       expect(deliverMcpAlertTask).toHaveBeenCalledTimes(2);
     } finally { vi.mocked(deliverMcpAlertTask).mockReset(); vi.mocked(mcpCheck).mockReset(); await db.query("delete from organization where id=$1", [orgId]); await db.close(1); }
   });
@@ -188,7 +188,7 @@ describe.skipIf(!url)("MCP monitor API and existing status/incident flow", () =>
       release({ ok: true, latencyMs: 20, mcp: discovery });
       await old;
       expect(await db.repo.getMonitor(orgId, m.id, null)).toMatchObject({ status: "down", mcpObservation: failed });
-      expect((await db.repo.monitorDetail(m.id)).results).toHaveLength(1);
+      expect((await db.repo.monitorDetail(orgId, m.id, null))!.results).toHaveLength(1);
     } finally {
       release?.({ ok: false, error: "test cancelled", mcp: discovery });
       vi.mocked(deliverMcpAlertTask).mockReset(); vi.mocked(mcpCheck).mockReset();
