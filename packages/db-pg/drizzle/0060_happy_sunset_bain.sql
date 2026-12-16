@@ -37,9 +37,12 @@ UPDATE "incident" AS x SET "project_id" = COALESCE(
 ), "number" = NULL
 WHERE x."project_id" IS NULL OR NOT EXISTS (
   SELECT 1 FROM "project" p WHERE p."id" = x."project_id" AND p."organization_id" = x."organization_id"
+) OR EXISTS (
+  -- a monitor incident belongs to its monitor's project even when an old null-project monitor let it be numbered elsewhere
+  SELECT 1 FROM "monitor" m WHERE m."id" = x."monitor_id" AND m."organization_id" = x."organization_id" AND m."project_id" <> x."project_id"
 );
 --> statement-breakpoint
--- Incidents that could not be numbered while they had no project receive numbers after their project's existing ones.
+-- Incidents that had no valid project, or moved projects with their monitor, receive numbers after their project's existing ones.
 WITH ranked AS (
   SELECT i."id", i."project_id", row_number() OVER (PARTITION BY i."project_id" ORDER BY i."started_at", i."id") AS "rn"
   FROM "incident" i
@@ -80,19 +83,15 @@ WHERE x."project_id" IS NOT NULL AND NOT EXISTS (
   SELECT 1 FROM "project" p WHERE p."id" = x."project_id" AND p."organization_id" = x."organization_id"
 );
 --> statement-breakpoint
-UPDATE "server" AS x SET "project_id" = (
-  SELECT p."id" FROM "project" p WHERE p."organization_id" = x."organization_id" ORDER BY p."created_at", p."id" LIMIT 1
-)
-WHERE NOT EXISTS (
-  SELECT 1 FROM "project" p WHERE p."id" = x."project_id" AND p."organization_id" = x."organization_id"
-);
+-- Servers and their agent keys are project-keyed (one key per project, machines unique inside it). Keep that project and
+-- repair the workspace instead: moving several recovered rows into the same fallback project could collide on those keys.
+UPDATE "server" AS x SET "organization_id" = p."organization_id"
+FROM "project" p
+WHERE p."id" = x."project_id" AND p."organization_id" <> x."organization_id";
 --> statement-breakpoint
-UPDATE "server_agent_key" AS x SET "project_id" = (
-  SELECT p."id" FROM "project" p WHERE p."organization_id" = x."organization_id" ORDER BY p."created_at", p."id" LIMIT 1
-)
-WHERE NOT EXISTS (
-  SELECT 1 FROM "project" p WHERE p."id" = x."project_id" AND p."organization_id" = x."organization_id"
-);
+UPDATE "server_agent_key" AS x SET "organization_id" = p."organization_id"
+FROM "project" p
+WHERE p."id" = x."project_id" AND p."organization_id" <> x."organization_id";
 --> statement-breakpoint
 ALTER TABLE "alert_channel" DROP CONSTRAINT "alert_channel_project_id_project_id_fk";
 --> statement-breakpoint

@@ -111,7 +111,8 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ projectId: schema.monitor.projectId })
         .from(schema.monitor)
         .where(and(eq(schema.monitor.id, inc.monitorId), eq(schema.monitor.organizationId, inc.organizationId)));
-      projectId = m?.projectId ?? projectId;
+      if (!m) throw new Error("incident monitor missing");
+      projectId = m.projectId;
     }
     if (projectId) {
       const [owned] = await tx
@@ -1852,7 +1853,8 @@ export function createRepo(db: DbExecutor): Repo {
         const [page] = await tx
           .select({ id: schema.statusPage.id })
           .from(schema.statusPage)
-          .where(and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)));
+          .where(and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+          .for("update");
         if (!page) return false;
         await tx.delete(schema.statusPageComponent).where(eq(schema.statusPageComponent.statusPageId, pageId));
         if (!comps.length) return true;

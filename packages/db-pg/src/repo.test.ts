@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createDb, createRepo, eq, schema, sql } from "./index";
+import { and, createDb, createRepo, eq, schema, sql } from "./index";
 
 const url = process.env.DATABASE_URL;
 const db = url ? createDb(url, { max: 4 }) : (undefined as never);
@@ -26,6 +26,27 @@ describe.skipIf(!url)("withinLimit", () => {
     expect(await repo.withinLimit(k, 1, 1)).toBe(false);
     await new Promise((r) => setTimeout(r, 1200));
     expect(await repo.withinLimit(k, 1, 1)).toBe(true);
+  });
+});
+
+describe.skipIf(!url)("oauth resources", () => {
+  it("binds scope arrays and only rewrites them when they change", async () => {
+    const identifier = `test-resource-${crypto.randomUUID()}`;
+    try {
+      await repo.ensureOAuthResource(identifier, "Resource", ["alpha", "beta"]);
+      const first = (await db.select().from(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier)))[0];
+      expect(first.allowedScopes).toEqual(["alpha", "beta"]);
+      await new Promise((r) => setTimeout(r, 5));
+      await repo.ensureOAuthResource(identifier, "Resource", ["alpha", "beta"]);
+      const unchanged = (await db.select().from(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier)))[0];
+      expect(unchanged.updatedAt?.getTime()).toBe(first.updatedAt?.getTime());
+      await repo.ensureOAuthResource(identifier, "Resource", ["alpha", "gamma"]);
+      const changed = (await db.select().from(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier)))[0];
+      expect(changed.allowedScopes).toEqual(["alpha", "gamma"]);
+      expect(changed.updatedAt?.getTime()).not.toBe(first.updatedAt?.getTime());
+    } finally {
+      await db.delete(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier));
+    }
   });
 });
 
@@ -467,6 +488,19 @@ describe.skipIf(!url)("incident numbers and update visibility", () => {
     expect(await open()).toBeNull();
     const next = await repo.createIncident({ organizationId: orgId, projectId: otherProjectId, title: "after" });
     expect(next.number).toBe(won[0]!.number! + 1);
+  });
+
+  it("rejects an incident tied to another workspace's monitor", async () => {
+    const foreignOrg = `test-org-${crypto.randomUUID()}`;
+    try {
+      await db.insert(schema.organization).values({ id: foreignOrg, name: "Foreign", slug: foreignOrg, createdAt: new Date() });
+      const [foreignProject] = await db.insert(schema.project).values({ organizationId: foreignOrg, name: "Foreign" }).returning();
+      const [foreignMonitor] = await db.insert(schema.monitor).values({ organizationId: foreignOrg, projectId: foreignProject.id, name: "foreign", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+      await expect(repo.createIncident({ organizationId: orgId, monitorId: foreignMonitor.id, projectId, title: "wrong workspace" })).rejects.toThrow("incident monitor missing");
+      expect(await db.select().from(schema.incident).where(and(eq(schema.incident.organizationId, orgId), eq(schema.incident.title, "wrong workspace")))).toHaveLength(0);
+    } finally {
+      await db.delete(schema.organization).where(eq(schema.organization.id, foreignOrg));
+    }
   });
 
   it("keeps the number and project when the monitor is deleted, and filters the list by project", async () => {
@@ -1043,6 +1077,21 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
     expect(await repo.deleteStatusPage(orgId, page.id, [pb.id])).toBe(false);
     expect(await repo.deleteStatusPage(orgId, page.id, [pa.id])).toBe(true);
     expect(await repo.getStatusPage(orgId, page.id, null)).toBeNull();
+  });
+
+
+  it("serializes concurrent status-page component replacement", async () => {
+    const [pr] = await db.insert(schema.project).values({ organizationId: orgId, name: "Concurrent page" }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "shared", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const page = (await repo.createStatusPage(orgId, pr.id, { slug: `r${crypto.randomUUID().slice(0, 8)}`, title: "Race" }))!;
+    const rows = (groupName: string) => Array.from({ length: 50 }, () => ({ monitorId: m.id, groupName }));
+    expect(await repo.setPageComponents(page.id, orgId, rows("initial"), null)).toBe(true);
+
+    expect(await Promise.all([repo.setPageComponents(page.id, orgId, rows("first"), null), repo.setPageComponents(page.id, orgId, rows("second"), null)])).toEqual([true, true]);
+    const finalRows = await repo.pageComponents(page.id);
+    expect(finalRows).toHaveLength(50);
+    expect([...new Set(finalRows.map((x) => x.groupName))]).toHaveLength(1);
+    expect(["first", "second"]).toContain(finalRows[0].groupName);
   });
 
   it("lets a repeated sign-up update a pending subscriber but never a confirmed one", async () => {
