@@ -29,6 +29,15 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "alert-channel-permissions", date: "2026-12-15", edition: "community",
+    title: { en: "Alert channel permissions", zh: "告警渠道权限收紧" },
+    summary: { en: "Creating an alert channel or sending a test message now needs the owner or admin role.", zh: "创建告警渠道或发送测试消息现在需要所有者或管理员角色。" },
+    points: [
+      { en: "Members can still read channels and rename, pause or resume existing ones, but adding a destination and triggering an outbound test are limited to owners and admins.", zh: "成员仍可查看渠道，并重命名、暂停或恢复现有渠道，但添加投递目标和触发对外测试发送仅限所有者和管理员。" },
+    ],
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "docker-build-migration-check", date: "2026-12-15", edition: "community",
     title: { en: "Docker builds now check migrations", zh: "Docker 构建现在会校验迁移" },
     summary: { en: "Building the Docker image from source fails when its bundled database upgrades are out of date, and database upgrades no longer wait forever.", zh: "从源码构建 Docker 镜像时，如果内置的数据库升级步骤已过期，构建会失败；数据库升级也不再无限等待。" },
