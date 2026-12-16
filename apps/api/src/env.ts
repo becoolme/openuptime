@@ -16,7 +16,7 @@ export type Bindings = {
   GITHUB_CLIENT_SECRET?: string;
   /** Cloudflare Queue the cron fans checks out to. Unset locally: checks then run inline. */
   CHECK_QUEUE?: CheckQueue;
-  /** Cloudflare Email Service `send_email` binding. Unset (local dev): emails are logged instead of sent. */
+  /** Cloudflare Email Service `send_email` binding. Unset (local dev): only a masked recipient and the subject are logged. */
   EMAIL?: { send(msg: { from: string | { email: string; name: string }; to: string; subject: string; html?: string; text?: string; headers?: Record<string, string> }): Promise<{ messageId?: string }> };
   /** Sender address on a domain onboarded to Email Sending, e.g. "alerts@example.com". */
   EMAIL_FROM?: string;
@@ -83,7 +83,7 @@ export type Bindings = {
 export type Auth = ReturnType<typeof createAuth>;
 
 /** Verified credential metadata only: never contains a token, API-key value, cookie or session secret. */
-export type RequestIdentity = { kind: "session" } | { kind: "api-key"; credentialId: string } | { kind: "oauth"; clientId: string };
+export type RequestIdentity = { kind: "session"; sessionId: string } | { kind: "api-key"; credentialId: string } | { kind: "oauth"; clientId: string };
 export type RequestPrincipal = Readonly<RequestIdentity & {
   userId: string;
   orgId: string;

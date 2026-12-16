@@ -11,6 +11,12 @@ export const emailEnabled = () => !!cfg.from && !!(transport || cfg.binding);
 /** Public origin of the web app, for links in emails. */
 export const appUrl = () => cfg.appUrl;
 
+/** Enough of the recipient to correlate a log line, without writing the address itself to logs. */
+const recipientShape = (to: string) => {
+  const [local = "", domain = ""] = to.split("@");
+  return `${local.slice(0, 1) || "***"}***${domain ? `@${domain}` : ""}`;
+};
+
 type Transport = (msg: { from: string; fromName: string; to: string; subject: string; html: string; text: string; headers?: Record<string, string> }) => Promise<unknown>;
 let transport: Transport | undefined;
 /** Node deployments (Docker) plug an SMTP sender in here; Workers use the EMAIL binding. */
@@ -23,7 +29,7 @@ export function configureEmail(env: Bindings) {
 
 /**
  * Sends through the Cloudflare Email Service `send_email` binding. Without the binding or
- * EMAIL_FROM (local dev) the message is logged instead.
+ * EMAIL_FROM (local dev), only a masked recipient and the subject are logged.
  */
 export async function sendEmail(msg: { to: string; subject: string; html: string; text: string; fromName?: string; headers?: Record<string, string> }) {
   if (transport && cfg.from) {
@@ -31,7 +37,7 @@ export async function sendEmail(msg: { to: string; subject: string; html: string
     return;
   }
   if (!cfg.binding || !cfg.from) {
-    console.log(`[email → ${msg.to}] ${msg.subject}\n${msg.text}`);
+    console.log(`[email → ${recipientShape(msg.to)}] ${msg.subject} (body not logged)`);
     return;
   }
   // the display name is what inboxes show instead of the bare "alerts" local part

@@ -118,7 +118,7 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
     expect(org.status).toBe(200);
     const second: any = await org.json();
     const act = await req("/api/auth/organization/set-active", { method: "POST", headers: { ...json(1), cookie }, body: JSON.stringify({ organizationId: second.id }) });
-    // the session cookie cache holds the active workspace, so take the refreshed cookies like a browser would
+    // take the refreshed cookies like a browser would
     const jar = new Map(cookie.split("; ").map((c) => c.split(/=(.*)/s).slice(0, 2) as [string, string]));
     for (const c of act.headers.getSetCookie()) { const [kv] = c.split(";"); const i = kv.indexOf("="); jar.set(kv.slice(0, i), kv.slice(i + 1)); }
     cookie = [...jar].map(([k, v]) => `${k}=${v}`).join("; ");

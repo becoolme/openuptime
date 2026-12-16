@@ -8,7 +8,7 @@ import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, t
 import { connectionString, type AppEnv } from "./env";
 import { lazy } from "./lazy";
 import { mountMcp } from "./mcp-route";
-import { rejectInAllProjects, requireOrg } from "./middleware";
+import { apiBodyLimit, credentialRateLimit, rejectInAllProjects, requireOrg } from "./middleware";
 import { alertLog, settings } from "./routes/alert-log";
 import { channels } from "./routes/channels";
 import { push } from "./routes/push";
@@ -78,6 +78,10 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
 
   // discovery documents are public and read by browser-based agent clients too
   app.use("/.well-known/*", cors({ origin: "*", allowMethods: ["GET"] }));
+
+  // ordinary JSON bodies are small; imports carry their own larger route limit. Register after CORS so the 413 carries
+  // CORS headers, and before edition hooks, auth handlers and MCP transport so none of them parses an unbounded body.
+  app.use("*", apiBodyLimit);
 
   // Register after CORS and before the routes (auth and MCP included), so a response or exception from the hook still
   // carries CORS headers. CORS answers preflights itself, so they never reach the hook. Request cleanup remains the
@@ -195,6 +199,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   // authenticated
   const authed = new Hono<AppEnv>();
   authed.use("*", requireOrg);
+  authed.use("*", credentialRateLimit);
   // routes that act on the active project: in the "All projects" view only their reads work (channels are workspace-wide and are guarded in their own route)
   for (const path of ["/monitors", "/incidents", "/alert-log", "/maintenance", "/status-pages", "/servers"]) authed.use(`${path}/*`, rejectInAllProjects);
   authed.route("/projects", projects);
