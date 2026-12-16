@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@openuptime/kit": "workspace:*",
-    "re2js": "2.9.1",
+    "re2js": "2.11.0",
     "zod": "^4.6.5"
   },
   "devDependencies": {
