@@ -14,6 +14,7 @@ import ResponseChart from "./ResponseChart";
 import { SkeletonPage } from "./Skeleton";
 import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
 import { errorMessage } from "../lib/errors";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 type Detail = Monitor & { results: CheckResult[]; regionStats: RegionStat[]; incidents: Incident[]; stats: { uptime24h: number | null; uptime7d: number | null; avg24h: number | null; p95: number | null } };
 const every = (s: number) => (s % 3600 === 0 ? `${s / 3600} h` : s % 60 === 0 ? `${s / 60} min` : `${s} s`);
@@ -27,6 +28,7 @@ export default function MonitorDetail({ id }: { id: string }) {
   const [loadErr, setLoadErr] = useState("");
   const [problem, setProblem] = useState<{ kind: LoadProblemKind; message: string } | null>(null);
   const [names, setNames] = useState<Record<string, string>>({});
+  const [confirmUi, askConfirm] = useConfirm();
   // the answer to the last single-region request, shown under the regions table
   const [spot, setSpot] = useState<{ region: string; run: NonNullable<SpotCheck["result"]> } | null>(null);
   const [spotFrom, setSpotFrom] = useState("");
@@ -286,9 +288,17 @@ export default function MonitorDetail({ id }: { id: string }) {
             ))}
           </div>
 
-          <button className="btn danger-l" disabled={!!pending} onClick={() => confirm(t("Delete this monitor?")) && act("delete", async () => { await api.deleteMonitor(id); navigate("/app"); })}>{pending === "delete" ? t("Deleting…") : t("Delete monitor")}</button>
+          <button className="btn danger-l" disabled={!!pending} onClick={() => askConfirm({
+            title: t("Delete monitor"),
+            message: t("Delete this monitor?"),
+            confirmLabel: t("Delete"),
+            busyLabel: t("Deleting…"),
+            cancelLabel: t("Cancel"),
+            onConfirm: () => act("delete", async () => { await api.deleteMonitor(id); navigate("/app"); }),
+          })}>{pending === "delete" ? t("Deleting…") : t("Delete monitor")}</button>
         </div>
       </div>
+      {confirmUi}
     </>
   );
 }

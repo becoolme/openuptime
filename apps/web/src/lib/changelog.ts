@@ -29,7 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
-    id: "chinese-docs-labels-complete", date: "2026-12-15", edition: "community",
+    id: "accessible-app-controls", date: "2026-12-16", edition: "community",
+    title: { en: "More accessible app controls", zh: "应用控件更易访问" },
+    summary: { en: "Dialogs, switches, pickers and status-page uptime bars now work better with keyboards and screen readers.", zh: "对话框、开关、选择器和状态页可用率条现在更适合键盘和屏幕阅读器使用。" },
+    points: [
+      { en: "Destructive actions open a focused confirmation dialog instead of the browser's blocking prompt.", zh: "破坏性操作现在通过可聚焦的确认对话框进行，不再使用浏览器阻塞式提示。" },
+      { en: "Dropdowns and the project switcher support arrow keys, Home and End, typing to jump to an option, and visible focus.", zh: "下拉框和项目切换器支持方向键、Home 和 End、输入字符跳转选项，并显示清晰的焦点。" },
+      { en: "Small text has stronger contrast, common controls have larger touch targets, and each page starts with a skip link.", zh: "小号文字对比度更高，常用控件的触控目标更大，每个页面开头都有跳转链接。" },
+      { en: "A status-page uptime bar is announced as one summary, with a button for choosing a day and reading its incidents.", zh: "状态页上的可用率条会以一条汇总朗读，并提供按钮选择日期、查看当天事件。" },
+    ],
+  },
+  {
+    id: "chinese-docs-labels-complete", date: "2026-12-16", edition: "community",
     title: { en: "Chinese docs and labels completed", zh: "补齐中文文档与标签" },
     summary: { en: "Texts that stayed in English in the Chinese interface are translated now, and the Chinese API reference no longer loses whole sections.", zh: "中文界面里原来显示英文的文字现在都有译文，中文 API 参考也不再缺少整段内容。" },
     points: [
@@ -62,7 +73,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     ],
   },
   {
-    id: "auth-loading-error-states", date: "2026-12-15", edition: "community",
+    id: "auth-loading-error-states", date: "2026-12-16", edition: "community",
     title: { en: "Clearer sign-in and loading errors", zh: "更清楚的登录与加载错误" },
     summary: { en: "Sign-in verification, detail pages and recurring maintenance now fail visibly instead of blocking or loading forever.", zh: "登录验证、详情页和周期维护现在会明确显示失败原因，不再一直卡住或无限加载。" },
     points: [

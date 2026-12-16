@@ -9,6 +9,7 @@ import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
 import PageHeader from "@openuptime/ui/page-header";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 type Key = { id: string; name: string | null; start: string | null; createdAt: string; metadata?: { projectIds?: string[] } | null };
 
@@ -18,6 +19,7 @@ type Grant = { id: string; clientId: string; scopes: string[]; updatedAt: string
 function AgentGrants() {
   const [grants, setGrants] = useState<Grant[] | null>(null);
   const [gone, setGone] = useState("");
+  const [confirmUi, askConfirm] = useConfirm();
   const load = async () => {
     const r = await fetch("/api/auth/oauth2/get-consents", { credentials: "include" });
     const list = r.ok ? ((await r.json()) as Grant[]) : [];
@@ -37,17 +39,24 @@ function AgentGrants() {
           <div className="tr" key={g.id} style={{ gridTemplateColumns: "1fr auto auto" }}>
             <div><b style={{ fontWeight: 600 }}>{g.name ?? t("An application")}</b><div className="muted" style={{ fontSize: 13 }}>{g.scopes.filter((x) => x.startsWith("mcp:")).join(", ") || "—"}</div></div>
             <span className="muted">{ago(g.updatedAt)}</span>
-            <button className="btn sm" disabled={gone === g.id} onClick={async () => {
-              if (!confirm(t("Revoke this key?"))) return;
-              setGone(g.id);
-              try {
-                await fetch("/api/auth/oauth2/delete-consent", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: g.id }) });
-                await load();
-              } finally { setGone(""); }
-            }}>{gone === g.id ? t("Revoking…") : t("Revoke")}</button>
+            <button className="btn sm" disabled={gone === g.id} onClick={() => askConfirm({
+              title: t("Revoke access"),
+              message: t("Revoke this application's access?"),
+              confirmLabel: t("Revoke"),
+              busyLabel: t("Revoking…"),
+              cancelLabel: t("Cancel"),
+              onConfirm: async () => {
+                setGone(g.id);
+                try {
+                  await fetch("/api/auth/oauth2/delete-consent", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: g.id }) });
+                  await load();
+                } finally { setGone(""); }
+              },
+            })}>{gone === g.id ? t("Revoking…") : t("Revoke")}</button>
           </div>
         ))}
       </div>
+      {confirmUi}
     </>
   );
 }
@@ -62,6 +71,7 @@ export default function ApiKeys() {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [confirmUi, askConfirm] = useConfirm();
   const [all, setAll] = useState(true);
   const [picked, setPicked] = useState<string[]>([]);
   const load = async () => {
@@ -135,15 +145,22 @@ export default function ApiKeys() {
             <span className="mono muted" style={{ fontSize: 13 }}>{k.start ?? ""}…</span>
             <span className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{scopeOf(k)}</span>
             <span className="muted">{ago(k.createdAt)}</span>
-            <button className="btn sm" disabled={revoking === k.id} onClick={async () => {
-              if (!confirm(t("Revoke this key?"))) return;
-              setRevoking(k.id);
-              try { const res = await authClient.apiKey.delete({ keyId: k.id }); if (res.error) setErr(errorMessage(res.error, "Could not revoke key")); else await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRevoking(""); }
-            }}>{revoking === k.id ? t("Revoking…") : t("Revoke")}</button>
+            <button className="btn sm" disabled={revoking === k.id} onClick={() => askConfirm({
+              title: t("Revoke API key"),
+              message: t("Revoke this key?"),
+              confirmLabel: t("Revoke"),
+              busyLabel: t("Revoking…"),
+              cancelLabel: t("Cancel"),
+              onConfirm: async () => {
+                setRevoking(k.id);
+                try { const res = await authClient.apiKey.delete({ keyId: k.id }); if (res.error) setErr(errorMessage(res.error, "Could not revoke key")); else await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRevoking(""); }
+              },
+            })}>{revoking === k.id ? t("Revoking…") : t("Revoke")}</button>
           </div>
         ))}
       </div>
       <AgentGrants />
+      {confirmUi}
       <div className="card cc" style={{ marginTop: 22 }}>
         <div className="cc-h"><h3>{t("Quick start")}</h3><span className="chip">REST</span></div>
         <pre className="code2">{`curl ${location.origin}/api/monitors \\\n  -H "x-api-key: ou_…" \\\n  -H "x-project-id: <project id>"`}</pre>

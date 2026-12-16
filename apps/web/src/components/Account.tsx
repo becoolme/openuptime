@@ -10,6 +10,7 @@ import { toast } from "@openuptime/ui/toast";
 import { type Clock, fmtTime, getClock, setClock } from "../lib/time";
 import Segmented from "@openuptime/ui/segmented";
 import PageHeader from "@openuptime/ui/page-header";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 type Me = { name?: string; email?: string; locale?: string | null; emailVerified?: boolean; twoFactorEnabled?: boolean | null };
 
@@ -43,7 +44,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
     setSetup({ uri, secret: new URL(uri).searchParams.get("secret") ?? "", qr: await QRCode.toDataURL(uri, { margin: 1, width: 180 }), codes: r.data.backupCodes });
     setPw(""); setBusy(false);
   }
-  async function confirm(e: React.SyntheticEvent) {
+  async function verifyTotp(e: React.SyntheticEvent) {
     e.preventDefault(); reset(); setBusy(true);
     const r = await authClient.twoFactor.verifyTotp({ code });
     if (r.error) return fail(t("That code is not valid. Try the current one from your app."));
@@ -83,7 +84,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
         <h3>{t("Two-step verification")}</h3>
         <p className="muted" style={{ marginBottom: 12 }}>{t("Ask for a code from an authenticator app (Google Authenticator, 1Password, Authy…) when you sign in with your password.")}</p>
         {setup ? (
-          <form onSubmit={confirm} className="auth-fields">
+          <form onSubmit={verifyTotp} className="auth-fields">
             <p>{t("Scan this QR code with your authenticator app, then enter the 6-digit code it shows.")}</p>
             <img src={setup.qr} alt="" width={180} height={180} style={{ background: "#fff", borderRadius: 8 }} />
             <p className="faint" style={{ fontSize: 13 }}>{t("Or enter this key manually")}: <span className="mono">{setup.secret}</span></p>
@@ -147,6 +148,7 @@ function Passkeys({ verified }: { verified: boolean }) {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
+  const [confirmUi, askConfirm] = useConfirm();
   const supported = typeof window !== "undefined" && typeof window.PublicKeyCredential !== "undefined";
   const load = () => authClient.passkey.listUserPasskeys().then((r) => setList((r.data as Passkey[] | null) ?? [])).catch(() => setList([]));
   useEffect(() => { load(); }, []);
@@ -172,13 +174,20 @@ function Passkeys({ verified }: { verified: boolean }) {
     setName(""); toast(t("Passkey added.")); load();
   }
   async function remove(id: string) {
-    if (!confirm(t("Remove this passkey? You will no longer be able to sign in with it."))) return;
     setErr(""); setBusy(true);
     const r = await authClient.passkey.deletePasskey({ id }).catch(() => null);
     setBusy(false);
     if (!r || r.error) { toast(t("Something went wrong"), "err"); return; }
     toast(t("Passkey removed.")); load();
   }
+  const askRemove = (id: string) => askConfirm({
+    title: t("Remove passkey"),
+    message: t("Remove this passkey? You will no longer be able to sign in with it."),
+    confirmLabel: t("Remove"),
+    busyLabel: t("Removing…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: () => remove(id),
+  });
   return (
     <div className="card sect">
       <h3>{t("Passkeys")}</h3>
@@ -195,7 +204,7 @@ function Passkeys({ verified }: { verified: boolean }) {
                   {p.backedUp ? ` · ${t("Synced")}` : ""}
                 </div>
               </div>
-              <button className="btn" disabled={busy} onClick={() => remove(p.id)}>{t("Remove")}</button>
+              <button className="btn" disabled={busy} onClick={() => askRemove(p.id)}>{t("Remove")}</button>
             </div>
           ))}
         </div>
@@ -209,6 +218,7 @@ function Passkeys({ verified }: { verified: boolean }) {
           <div><button className="btn primary" disabled={busy}>{t("Add a passkey")}</button></div>
         </form>
       )}
+      {confirmUi}
     </div>
   );
 }

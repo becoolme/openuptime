@@ -46,7 +46,7 @@ const zhMeta = titleZh || descriptionZh ? scriptJson({ title: (titleZh ?? title)
   </header>
   <div class={toc ? "doc-layout has-toc" : "doc-layout"}>
   {toc && <aside class="doc-toc" id="doc-toc" aria-label="On this page" data-aria-zh="本页目录"></aside>}
-  <main class="doc">
+  <main class="doc" id="main-content" tabindex="-1">
     <slot />
     {updated && (
       <p class="doc-updated">

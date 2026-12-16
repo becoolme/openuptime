@@ -3,6 +3,8 @@ import { t } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { api, type Monitor, type StatusPage, type Subscriber } from "../lib/api";
 import Modal from "@openuptime/ui/modal";
+import Toggle from "@openuptime/ui/toggle";
+import { useConfirm } from "@openuptime/ui/confirm";
 import Segmented from "@openuptime/ui/segmented";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
@@ -112,6 +114,7 @@ export function StatusPageEditor({ id }: { id: string }) {
   const [upgrade, setUpgrade] = useState<string | undefined>();
   const [problem, setProblem] = useState<{ kind: LoadProblemKind; message: string } | null>(null);
   const [reload, setReload] = useState(0);
+  const [confirmUi, askConfirm] = useConfirm();
   useEffect(() => {
     let active = true;
     setPage(null);
@@ -179,11 +182,17 @@ export function StatusPageEditor({ id }: { id: string }) {
           <p className="ph-sub mono"><a style={{ color: "var(--accent)" }} href={`/status/${page.slug}`} target="_blank">/status/{page.slug} ↗</a></p>
         </div>
         <div className="ph-actions">
-          <button className="btn danger-l" disabled={!!pending} onClick={async () => {
-            if (!confirm(t("Delete this status page?"))) return;
-            setPending("delete");
-            try { await api.deleteStatusPage(id); navigate("/app/status-pages"); } catch (e) { setErr(errorMessage(e)); setPending(""); }
-          }}>{pending === "delete" ? t("Deleting…") : t("Delete")}</button>
+          <button className="btn danger-l" disabled={!!pending} onClick={() => askConfirm({
+            title: t("Delete status page"),
+            message: t("Delete this status page?"),
+            confirmLabel: t("Delete"),
+            busyLabel: t("Deleting…"),
+            cancelLabel: t("Cancel"),
+            onConfirm: async () => {
+              setPending("delete");
+              try { await api.deleteStatusPage(id); navigate("/app/status-pages"); } catch (e) { setErr(errorMessage(e)); setPending(""); }
+            },
+          })}>{pending === "delete" ? t("Deleting…") : t("Delete")}</button>
           <button className="btn primary" disabled={!!pending} onClick={save}>{pending === "save" ? t("Saving…") : saved ? t("Saved ✓") : t("Save")}</button>
         </div>
       </div>
@@ -198,15 +207,9 @@ export function StatusPageEditor({ id }: { id: string }) {
               <Segmented label={t("Theme")} value={page.theme} onChange={(th) => setPage({ ...page, theme: th })} options={(["light", "dark", "auto"] as const).map((th) => ({ value: th, label: t(th === "auto" ? "Auto" : th === "dark" ? "Dark" : "Light") }))} />
             </div>
             <label className="fld">{t("Website link (optional)")}<input className="in" type="url" inputMode="url" placeholder="https://example.com" maxLength={2048} value={page.externalUrl ?? ""} onChange={(e) => setPage({ ...page, externalUrl: e.target.value })} /><small className="faint">{t("Shows an external-link icon next to the title that opens this address.")}</small></label>
-            <button type="button" className="route tog" onClick={() => setPage({ ...page, showLatency: !page.showLatency })}>
-              <div><b style={{ fontWeight: 500 }}>{t("Show response times")}</b><small>{t("Display latency next to each component")}</small></div>
-              <span className={`tg ${page.showLatency ? "on" : ""}`} />
-            </button>
+            <Toggle checked={!!page.showLatency} onChange={(showLatency) => setPage({ ...page, showLatency })} label={t("Show response times")} description={t("Display latency next to each component")} />
             {/* a page that already hides the brand keeps the flag after a downgrade; the toggle stays usable to turn it off */}
-            <button type="button" className="route tog" disabled={page.branding?.allowed === false && !page.hideBranding} onClick={() => setPage({ ...page, hideBranding: !page.hideBranding })}>
-              <div><b style={{ fontWeight: 500 }}>{t("Hide OpenUptime branding")}</b><small>{t("Remove the OpenUptime mark and “Powered by” line. The header shows the logo of your website link instead.")}</small></div>
-              <span className={`tg ${page.hideBranding ? "on" : ""}`} />
-            </button>
+            <Toggle checked={!!page.hideBranding} disabled={page.branding?.allowed === false && !page.hideBranding} onChange={(hideBranding) => setPage({ ...page, hideBranding })} label={t("Hide OpenUptime branding")} description={t("Remove the OpenUptime mark and “Powered by” line. The header shows the logo of your website link instead.")} />
             {page.branding?.allowed === false && (
               <p className="faint" style={{ fontSize: 13, margin: 0 }}>
                 {page.hideBranding ? t("Your plan no longer includes this, so OpenUptime branding is shown again.") : t("Not included in your plan.")}
@@ -225,10 +228,7 @@ export function StatusPageEditor({ id }: { id: string }) {
               <small className="faint">{t("A day below the amber value is shown red. The amber value must be lower than the green one.")}</small>
             </div>
             <label className="fld">{t("Remind subscribers before maintenance (hours)")}<input className="in" style={{ width: 120 }} type="number" min={0} max={168} step={1} value={page.maintenanceReminderHours ?? 24} onChange={(e) => setPage({ ...page, maintenanceReminderHours: Number(e.target.value) })} /><small className="faint">{t("Confirmed subscribers get one email this long before a window starts. 0 turns reminders off.")}</small></label>
-            <button type="button" className="route tog" onClick={() => setPage({ ...page, mcpEnabled: page.mcpEnabled === false })}>
-              <div><b style={{ fontWeight: 500 }}>{t("Allow the public MCP tools to read this page")}</b><small>{t("Controls the public, read-only MCP tools only. The page, its feeds and llms.txt stay public either way.")}</small></div>
-              <span className={`tg ${page.mcpEnabled !== false ? "on" : ""}`} />
-            </button>
+            <Toggle checked={page.mcpEnabled !== false} onChange={(on) => setPage({ ...page, mcpEnabled: on })} label={t("Allow the public MCP tools to read this page")} description={t("Controls the public, read-only MCP tools only. The page, its feeds and llms.txt stay public either way.")} />
           </div>
 
           <div className="card cc">
@@ -302,6 +302,7 @@ export function StatusPageEditor({ id }: { id: string }) {
           </div>
         </div>
       </div>
+      {confirmUi}
     </>
   );
 }

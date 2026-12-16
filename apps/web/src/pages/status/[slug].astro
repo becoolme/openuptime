@@ -70,6 +70,20 @@ const stageCls = (st: string) => (st === "resolved" ? "ok" : st === "monitoring"
 const okAt = (data.page.uptimeOkPct ?? 99.9) / 100;
 const warnAt = (data.page.uptimeWarnPct ?? 98) / 100;
 const dayClass = (u: number) => (u >= okAt ? "" : u >= warnAt ? "w" : "d");
+/** One spoken summary for a whole uptime bar, so 90 colour blocks do not become 90 screen-reader stops. */
+function barSummary(c: Status["components"][number], ss: { day: string; uptime: number | null }[]) {
+  const up = uptimeOf(c);
+  const period = daily ? t(`the last ${range} days`) : t("the last 90 hours");
+  const noData = ss.filter((d) => d.uptime == null).length;
+  const withData = ss.filter((d): d is { day: string; uptime: number } => d.uptime != null);
+  const worst = withData.length ? Math.min(...withData.map((d) => d.uptime)) : null;
+  const parts = [
+    up == null ? `${c.name}: ${t("No data in this range")}` : `${c.name}: ${t("{value}% uptime over {period}").replace("{value}", up.toFixed(2)).replace("{period}", period)}`,
+  ];
+  if (worst != null) parts.push(t(daily ? "worst day: {value}%" : "worst hour: {value}%").replace("{value}", (worst * 100).toFixed(2)));
+  if (noData) parts.push(t(daily ? "{count} days without data" : "{count} hours without data").replace("{count}", String(noData)));
+  return parts.join(", ");
+}
 const hideBrand = !!data.page.hideBranding;
 // a page that links to its own website shows that website's logo in place of OpenUptime's mark
 const logo = siteLogo(data.page.externalUrl);
@@ -99,7 +113,7 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
       <a class="btn sm primary" href="#subscribe">{t("Subscribe")}</a>
     </div></header>}
 
-    <main class="pub-wrap">
+    <main class="pub-wrap" id="main-content" tabindex="-1">
       <section class="pub-hd">
         <div>
           <span class={`pill ${data.overall === "outage" ? "down" : data.overall === "degraded" ? "degraded" : data.overall === "unknown" ? "unknown" : "up"}`}>{overallText(data.overall)}</span>
@@ -157,23 +171,26 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
             {groupNames.map((g) => (
               <>
                 {(groupNames.length > 1 || g !== "Services") && <div class="pub-grp">{g}</div>}
-                {data.components.filter((c) => (c.group || "Services") === g).map((c) => (
+                {data.components.filter((c) => (c.group || "Services") === g).map((c) => {
+                  const ss = slots(c.days);
+                  return (
                   <div class="pub-row" data-c={c.id} data-name={c.name}>
                     <div class="pub-row-h">
                       <span class="pub-row-n"><i class={`sd ${c.status === "up" || c.status === "operational" ? "" : c.status === "degraded" ? "w" : c.status === "unknown" ? "unknown" : "d"}`}></i>{c.name}</span>
                       <span class="pub-row-v"><span class={`pub-s ${c.status === "up" || c.status === "operational" ? "" : c.status === "degraded" ? "w" : c.status === "unknown" ? "unknown" : "d"}`}>{t(c.status)}</span><b>{uptimeOf(c)?.toFixed(2) ?? "—"}%</b></span>
                     </div>
-                    <div class="bars">
-                      {slots(c.days).map((d) => {
+                    <div class="bars" role="img" aria-label={barSummary(c, ss)}>
+                      {ss.map((d) => {
                         const label = d.uptime == null ? `${d.day} · ${t("No data")}` : `${d.day} · ${(d.uptime * 100).toFixed(2)}%`;
-                        // a day can be opened to list what happened on it; hours are too fine for that
                         return daily
-                          ? <i class={d.uptime == null ? "n" : dayClass(d.uptime)} title={label} aria-label={label} role="button" tabindex="0" data-day={d.day} />
+                          ? <i class={d.uptime == null ? "n" : dayClass(d.uptime)} title={label} data-label={label} data-day={d.day} />
                           : <i class={d.uptime == null ? "n" : dayClass(d.uptime)} title={label} />;
                       })}
                     </div>
+                    {daily && <button type="button" class="pub-day-open" aria-label={`${c.name}: ${t("View incidents by day")}`}>{t("View incidents by day")}</button>}
                   </div>
-                ))}
+                  );
+                })}
               </>
             ))}
             {data.components.length === 0 && <p class="muted" style="padding:22px">{t("Nothing to show yet.")}</p>}
@@ -237,7 +254,7 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
     <footer class="pub-wrap pub-foot">
       {!hideBrand && <span>{t("Powered by")} <a href={PRODUCT_URL}>OpenUptime</a></span>}
     </footer>
-    <script is:inline data-astro-rerun define:vars={{ slug, none: t("No incidents on this day."), loading: t("Loading…"), failed: t("Could not load this day."), everywhere: t("Affects all components"), words: Object.fromEntries(["investigating", "identified", "monitoring", "resolved"].map((w) => [w, t(w)])) }}>
+    <script is:inline data-astro-rerun define:vars={{ slug, none: t("No incidents on this day."), loading: t("Loading…"), failed: t("Could not load this day."), everywhere: t("Affects all components"), chooseDay: t("Choose a day"), showDay: t("Show incidents"), words: Object.fromEntries(["investigating", "identified", "monitoring", "resolved"].map((w) => [w, t(w)])) }}>
       // a day's bar opens the incidents that were open on it; everything is written with textContent
       const panel = document.getElementById("pub-day");
       const list = document.getElementById("pub-day-list");
@@ -247,7 +264,8 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
         const row = bar.closest(".pub-row");
         const day = bar.dataset.day;
         const ask = ++asked;
-        document.getElementById("pub-day-h").textContent = `${row.dataset.name} · ${bar.getAttribute("aria-label")}`;
+        document.getElementById("pub-day-h").textContent = `${row.dataset.name} · ${bar.dataset.label}`;
+        list.classList.remove("picking");
         list.replaceChildren(el("p", "muted", loading));
         panel.hidden = false;
         row.after(panel);
@@ -271,8 +289,40 @@ Astro.response.headers.set("cache-control", privateResponse || hist.privateRespo
         } catch { if (ask === asked) list.replaceChildren(el("p", "err", failed)); }
       }
       document.querySelectorAll(".bars i[data-day]").forEach((bar) => {
+        // a direct click remains as a shortcut; the button below is the keyboard- and touch-sized way in
         bar.addEventListener("click", () => openDay(bar));
-        bar.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDay(bar); } });
+      });
+      document.querySelectorAll(".pub-day-open").forEach((button) => {
+        button.addEventListener("click", () => {
+          const row = button.closest(".pub-row");
+          const bars = [...row.querySelectorAll("i[data-day]")];
+          if (!bars.length) return;
+          const ask = ++asked;
+          document.getElementById("pub-day-h").textContent = `${row.dataset.name} · ${chooseDay}`;
+          panel.hidden = false;
+          row.after(panel);
+          const form = el("form", "pub-day-pick");
+          const input = document.createElement("input");
+          input.className = "in";
+          input.type = "date";
+          input.required = true;
+          input.setAttribute("aria-label", chooseDay);
+          input.min = bars[0].dataset.day;
+          input.max = bars.at(-1).dataset.day;
+          input.value = input.max;
+          const go = el("button", "btn primary", showDay);
+          go.type = "submit";
+          form.append(input, go);
+          form.addEventListener("submit", (e) => {
+            e.preventDefault();
+            if (ask !== asked) return;
+            const bar = bars.find((x) => x.dataset.day === input.value);
+            if (bar) openDay(bar);
+          });
+          list.replaceChildren(form);
+          list.classList.add("picking");
+          input.focus();
+        });
       });
       document.getElementById("pub-day-x").addEventListener("click", () => { panel.hidden = true; asked++; });
     </script>

@@ -18,7 +18,7 @@ export function AuthShell({ side, lang, children }: { side: "login" | "signup"; 
 function AuthShellFrame({ side, children }: { side: "login" | "signup"; children: ReactNode }) {
   const t = useT();
   return (
-    <div className="auth2">
+    <main className="auth2" id="main-content" tabIndex={-1}>
       <div className="auth-l">
         <header className="auth-top">
           <a href="/" className="auth-brand">{dot}<b>OpenUptime</b></a>
@@ -30,7 +30,7 @@ function AuthShellFrame({ side, children }: { side: "login" | "signup"; children
       <aside className="auth-r" aria-hidden="true">
         {side === "login" ? <LoginShowcase /> : <SignupShowcase />}
       </aside>
-    </div>
+    </main>
   );
 }
 

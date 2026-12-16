@@ -8,6 +8,7 @@ import { api } from "../lib/api";
 import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
 import PageHeader from "@openuptime/ui/page-header";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 // The session's "active organization" can be unset (older sessions, cookie cache); the workspace the API resolves is authoritative.
 const orgId = () => api.me().then((m) => m.organization.id);
@@ -60,6 +61,7 @@ export default function Team() {
   const [removing, setRemoving] = useState("");
   const [canceling, setCanceling] = useState("");
   const [open, setOpen] = useState(false);
+  const [confirmUi, askConfirm] = useConfirm();
   const [loaded, setLoaded] = useState(false);
   const load = async () => {
     try {
@@ -117,11 +119,17 @@ export default function Team() {
                 {m.role !== "owner" ? (
                   <RowMenu busy={removing === m.id} items={[{
                     label: t("Remove from workspace"), danger: true,
-                    run: async () => {
-                      if (!confirm(`${t("Remove")} ${m.user.email}?`)) return;
-                      setRemoving(m.id);
-                      try { const res = await authClient.organization.removeMember({ memberIdOrEmail: m.id, organizationId: await orgId() }); if (res.error) setMsg(errorMessage(res.error, "Could not remove member")); else await load(); } catch (x) { setMsg(errorMessage(x)); } finally { setRemoving(""); }
-                    },
+                    run: async () => askConfirm({
+                      title: t("Remove from workspace"),
+                      message: `${t("Remove")} ${m.user.email}?`,
+                      confirmLabel: t("Remove"),
+                      busyLabel: t("Removing…"),
+                      cancelLabel: t("Cancel"),
+                      onConfirm: async () => {
+                        setRemoving(m.id);
+                        try { const res = await authClient.organization.removeMember({ memberIdOrEmail: m.id, organizationId: await orgId() }); if (res.error) setMsg(errorMessage(res.error, "Could not remove member")); else await load(); } catch (x) { setMsg(errorMessage(x)); } finally { setRemoving(""); }
+                      },
+                    }),
                   }]} />
                 ) : <span />}
               </div>
@@ -137,15 +145,21 @@ export default function Team() {
                   },
                   {
                     label: t("Cancel invitation"), danger: true,
-                    run: async () => {
-                      if (!confirm(`${t("Cancel invitation")} ${i.email}?`)) return;
-                      setCanceling(i.id);
-                      try {
-                        const r = await authClient.organization.cancelInvitation({ invitationId: i.id });
-                        if (r.error) setMsg(errorMessage(r.error, "Could not cancel"));
-                        await load();
-                      } catch (x) { setMsg(errorMessage(x)); } finally { setCanceling(""); }
-                    },
+                    run: async () => askConfirm({
+                      title: t("Cancel invitation"),
+                      message: `${t("Cancel invitation")} ${i.email}?`,
+                      confirmLabel: t("Cancel invitation"),
+                      busyLabel: t("Cancelling…"),
+                      cancelLabel: t("Cancel"),
+                      onConfirm: async () => {
+                        setCanceling(i.id);
+                        try {
+                          const r = await authClient.organization.cancelInvitation({ invitationId: i.id });
+                          if (r.error) setMsg(errorMessage(r.error, "Could not cancel"));
+                          await load();
+                        } catch (x) { setMsg(errorMessage(x)); } finally { setCanceling(""); }
+                      },
+                    }),
                   },
                 ]} />
               </div>
@@ -165,6 +179,7 @@ export default function Team() {
         </div>
       </div>
 
+      {confirmUi}
       {open && (
         <Modal as="form" onClose={() => setOpen(false)} onSubmit={invite} title={t("Invite a teammate")}>
           <label className="fld">{t("Email")}<input className="in" type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder="teammate@example.com" /></label>

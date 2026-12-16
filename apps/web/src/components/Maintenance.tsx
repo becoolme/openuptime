@@ -6,6 +6,7 @@ import { fmtDateTime } from "../lib/time";
 import { timeZones, validTimeZone } from "../lib/timezone";
 import { errorMessage } from "../lib/errors";
 import PageHeader from "@openuptime/ui/page-header";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 const local = (d: Date) => new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 
@@ -17,6 +18,7 @@ export default function Maintenance() {
   const [timeZoneErr, setTimeZoneErr] = useState("");
   const [busy, run] = useBusy();
   const [removing, setRemoving] = useState("");
+  const [confirmUi, askConfirm] = useConfirm();
   const load = () => api.maintenance().then(setItems);
   useEffect(() => { load(); api.monitors().then(setMonitors); }, []);
 
@@ -55,21 +57,34 @@ export default function Maintenance() {
             <div><b style={{ fontWeight: 600 }}>{w.name}</b><small><span style={{ whiteSpace: "nowrap" }}>{fmt(w.startsAt)}</span> <span style={{ whiteSpace: "nowrap" }}>→ {fmt(w.endsAt)}</span></small>{w.recurrence && <small>{t(w.recurrence.frequency === "daily" ? "Daily" : "Weekly")} · {w.recurrence.timeZone}</small>}</div>
             <span className="muted">{names(w)}</span>
             <span><span className={`pill ${state(w) === "active" ? "degraded" : ""}`}>{t(state(w))}</span></span>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}><button className="btn sm" disabled={removing === w.id} onClick={async () => {
-              if (!confirm(t("Remove this window?"))) return;
-              setRemoving(w.id);
-              try { await api.deleteMaintenance(w.id); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
-            }}>{removing === w.id ? t("Removing…") : t(w.seriesId && state(w) === "upcoming" ? "Skip once" : "Remove")}</button>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}><button className="btn sm" disabled={removing === w.id} onClick={() => askConfirm({
+              title: t(w.seriesId && state(w) === "upcoming" ? "Skip once" : "Remove window"),
+              message: t(w.seriesId && state(w) === "upcoming" ? "Skip this occurrence?" : "Remove this window?"),
+              confirmLabel: t(w.seriesId && state(w) === "upcoming" ? "Skip once" : "Remove"),
+              busyLabel: t("Removing…"),
+              cancelLabel: t("Cancel"),
+              onConfirm: async () => {
+                setRemoving(w.id);
+                try { await api.deleteMaintenance(w.id); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
+              },
+            })}>{removing === w.id ? t("Removing…") : t(w.seriesId && state(w) === "upcoming" ? "Skip once" : "Remove")}</button>
             {state(w) === "active" && <button className="btn sm" disabled={removing === w.id} onClick={async () => {
               setRemoving(w.id); try { await api.endMaintenance(w.id); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
             }}>{t("End now")}</button>}
-            {w.seriesId && state(w) !== "ended" && <button className="btn sm" disabled={removing === w.id} onClick={async () => {
-              if (!confirm(t("Cancel future occurrences and end any active window in this series?"))) return;
-              setRemoving(w.id); try { await api.cancelMaintenanceSeries(w.seriesId!); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
-            }}>{t("Cancel series")}</button>}</div>
+            {w.seriesId && state(w) !== "ended" && <button className="btn sm" disabled={removing === w.id} onClick={() => askConfirm({
+              title: t("Cancel series"),
+              message: t("Cancel future occurrences and end any active window in this series?"),
+              confirmLabel: t("Cancel series"),
+              busyLabel: t("Cancelling…"),
+              cancelLabel: t("Cancel"),
+              onConfirm: async () => {
+                setRemoving(w.id); try { await api.cancelMaintenanceSeries(w.seriesId!); await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRemoving(""); }
+              },
+            })}>{t("Cancel series")}</button>}</div>
           </div>
         ))}
       </div>
+      {confirmUi}
       <form className="card" style={{ padding: 24, display: "grid", gap: 14, maxWidth: 560 }} onSubmit={add}>
         <b>{t("Schedule maintenance")}</b>
         <label className="fld">{t("Name")}<input className="in" required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} placeholder={t("Database upgrade")} /></label>
