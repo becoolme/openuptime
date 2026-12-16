@@ -299,5 +299,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0059_warm_mentallo",
     "when": 1796991624608,
     "sql": "CREATE TABLE \"passkey\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text,\n\t\"public_key\" text NOT NULL,\n\t\"user_id\" text NOT NULL,\n\t\"credential_id\" text NOT NULL,\n\t\"counter\" integer NOT NULL,\n\t\"device_type\" text NOT NULL,\n\t\"backed_up\" boolean NOT NULL,\n\t\"transports\" text,\n\t\"created_at\" timestamp,\n\t\"aaguid\" text\n);\n--> statement-breakpoint\nALTER TABLE \"passkey\" ADD CONSTRAINT \"passkey_user_id_user_id_fk\" FOREIGN KEY (\"user_id\") REFERENCES \"public\".\"user\"(\"id\") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint\nCREATE INDEX \"passkey_userId_idx\" ON \"passkey\" USING btree (\"user_id\");--> statement-breakpoint\nCREATE INDEX \"passkey_credentialID_idx\" ON \"passkey\" USING btree (\"credential_id\");"
+  },
+  {
+    "tag": "0060_robust_omega_sentinel",
+    "when": 1797371377549,
+    "sql": "DROP INDEX \"monitor_heartbeat_token_idx\";--> statement-breakpoint\nCREATE UNIQUE INDEX \"monitor_heartbeat_token_idx\" ON \"monitor\" USING btree (\"heartbeat_token\");"
   }
 ];

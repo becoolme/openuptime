@@ -154,6 +154,13 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   app.route("/api/public/status", publicStatus);
   app.on(["GET", "POST"], "/api/heartbeat/:token", async (c) => {
     const repo = c.get("repo");
+    // a heartbeat is due at most once a minute, so a flood of pings (or guesses at a token) is refused before any lookup.
+    // the token is hashed into the limit key, so the limit table never holds a usable token of its own.
+    const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(c.req.param("token"))))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const ip = clientIp(c);
+    if (!(await allow(repo, `hb:${digest}`, 30, 600)) || (ip && !(await allow(repo, `hbip:${ip}`, 120, 60)))) {
+      return c.json({ error: "Too many heartbeat pings, try again later" }, 429);
+    }
     const m = await repo.monitorByHeartbeatToken(c.req.param("token"));
     if (!m) return c.json({ error: "Unknown token" }, 404);
     // a paused monitor stays paused: the ping is acknowledged but changes nothing

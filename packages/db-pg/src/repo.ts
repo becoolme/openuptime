@@ -1452,8 +1452,8 @@ export function createRepo(db: DbExecutor): Repo {
             eq(schema.alertChannel.organizationId, orgId),
             o.withDisabled ? undefined : eq(schema.alertChannel.enabled, true),
             o.channelIds.length ? inArray(schema.alertChannel.id, o.channelIds) : undefined,
-            // without an explicit list, only the monitor's own project (plus any workspace-wide legacy channel) is alerted
-            !o.channelIds.length && o.projectId ? or(eq(schema.alertChannel.projectId, o.projectId), isNull(schema.alertChannel.projectId)) : undefined,
+            // only the monitor's own project (plus workspace-wide channels) is alerted, whether or not channels were named
+            o.projectId ? or(eq(schema.alertChannel.projectId, o.projectId), isNull(schema.alertChannel.projectId)) : undefined,
           ),
         ),
     channelsByIds: (orgId, ids) =>

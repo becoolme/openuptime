@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "heartbeat-token-and-manual-check-limits", date: "2026-12-15", edition: "community",
+    title: { en: "Safer heartbeat tokens and manual checks", zh: "更安全的心跳令牌与手动检测" },
+    summary: { en: "Heartbeat ping tokens are shown only to workspace owners and admins, manual checks are rate limited, and monitors can no longer alert through another project's channels.", zh: "心跳令牌只显示给工作区所有者和管理员，手动检测增加了频率限制，监控也不能再通过其他项目的通知渠道报警。" },
+    points: [
+      { en: "Members who are not owners or admins, and API keys acting for them, no longer receive a usable heartbeat token in monitor lists or details.", zh: "非所有者或管理员的成员、以及以他们身份调用的 API 密钥，在监控列表和详情中不再拿到可用的心跳令牌。" },
+      { en: "Heartbeat ping requests are rate limited per token and per address, and manual checks are limited to 20 per 10 minutes for each user.", zh: "心跳请求按令牌和来源地址限流；每位用户每 10 分钟最多发起 20 次手动检测。" },
+      { en: "A manual check from a probe region that cannot be reached no longer spends credits, because no check was attempted.", zh: "手动检测所选区域的探针无法连接时不再扣积分，因为那次没有真正执行检测。" },
+      { en: "Creating, editing, importing or bulk-assigning a monitor with an alert channel from another project is refused, and existing monitors no longer alert through such channels.", zh: "新建、编辑、导入或批量设置监控时引用其他项目的通知渠道会被拒绝，已有监控也不会再通过这类渠道报警。" },
+    ],
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },
