@@ -1,4 +1,4 @@
-import { and, desc, eq, gt, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
 import type { Monitor, Scope, TimeCoverage } from "@openuptime/repo";
 import type { DbExecutor as Db } from "./client";
 import * as schema from "./schema";

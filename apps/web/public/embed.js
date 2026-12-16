@@ -38,7 +38,7 @@
         try {
           var u = new URL(j.url, origin);
           if (u.protocol === "https:" || u.protocol === "http:") a.href = u.href;
-        } catch (e) {}
+        } catch {}
         t.textContent = j.label;
       })
       .catch(function () {});

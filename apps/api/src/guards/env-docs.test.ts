@@ -71,7 +71,7 @@ function codeVars(): string[] {
 function probeCodeVars(): string[] {
   const found = new Set<string>();
   const files = [...walk("apps/probe/src", (f) => /\.tsx?$/.test(f) && !f.endsWith(".test.ts")),
-    ...walk("apps/probe/scripts", (f) => /\.mjs$/.test(f))];
+    ...walk("apps/probe/scripts", (f) => f.endsWith(".mjs"))];
   for (const f of files) for (const name of envReadsInSource(read(f))) found.add(name);
   return sorted(found);
 }
