@@ -85,9 +85,7 @@ async function appendObservation(db: Db, snapshot: Monitor, result: { ok: boolea
       }).where(eq(schema.monitor.id, current.id)).returning();
       return updated;
     }
-    if (generation !== undefined) await tx.update(schema.monitor).set({
-      ...(generation !== undefined ? { coverageGeneration: generation } : {}),
-    }).where(eq(schema.monitor.id, current.id));
+    if (generation !== undefined) await tx.update(schema.monitor).set({ coverageGeneration: generation }).where(eq(schema.monitor.id, current.id));
     return current;
   });
 }

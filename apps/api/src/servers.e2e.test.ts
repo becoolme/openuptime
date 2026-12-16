@@ -114,7 +114,7 @@ function harness(app: ReturnType<typeof createApp>) {
 }
 
 describe.skipIf(!url)("Server monitoring", () => {
-  const { raw, signUp, report, sample } = harness(createApp(openDatabase));
+  const { signUp, report, sample } = harness(createApp(openDatabase));
 
   it("registers a machine on its first report and shows its metrics", async () => {
     const call = await signUp();

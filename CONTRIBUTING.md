@@ -22,6 +22,7 @@ request; a green run of only some of them is not enough, because CI runs all of 
 
 ```bash
 pnpm install --frozen-lockfile
+pnpm lint
 pnpm -r typecheck
 pnpm --filter @openuptime/web exec astro build
 pnpm --filter @openuptime/web test

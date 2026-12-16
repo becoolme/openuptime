@@ -3,6 +3,7 @@
   "private": true,
   "packageManager": "pnpm@10.0.0",
   "scripts": {
+    "lint": "oxlint --deny-warnings",
     "dev:api": "pnpm --filter @openuptime/api dev",
     "dev:web": "pnpm --filter @openuptime/web dev",
     "db:generate": "pnpm --filter @openuptime/db-pg generate",
@@ -21,5 +22,8 @@
   },
   "engines": {
     "node": "^22.23.4 || ^24.22.1 || >=26.12.1"
+  },
+  "devDependencies": {
+    "oxlint": "1.97.0"
   }
 }

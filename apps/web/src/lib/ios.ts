@@ -7,5 +7,5 @@ export const IOS_INSTALL_URL = "https://testflight.apple.com/join/6cqKNY9q";
 /** What the /ios page offers: nothing yet, a TestFlight beta, or the App Store. */
 export function iosInstall(url: string = IOS_INSTALL_URL): { kind: "soon" | "testflight" | "appstore"; url: string } {
   if (!url) return { kind: "soon", url: "" };
-  return { kind: /^https:\/\/testflight\.apple\.com\//.test(url) ? "testflight" : "appstore", url };
+  return { kind: url.startsWith("https://testflight.apple.com/") ? "testflight" : "appstore", url };
 }

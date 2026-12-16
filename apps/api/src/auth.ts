@@ -391,7 +391,7 @@ export function createAuth(database: Database, env: Bindings) {
           page: "/oauth/workspace",
           // the picker page sets a short-lived cookie once the user chose (the library has no other "done" signal);
           // it is only ever narrowed to workspaces and projects the user belongs to (see consentReferenceId)
-          shouldRedirect: async ({ user, headers }) => {
+          shouldRedirect: async ({ user }) => {
             if (picked) return false;
             // always ask, even with a single workspace and project: the user sees exactly what the agent is given
             return (await repo.workspacesOf(user.id)).length > 0;

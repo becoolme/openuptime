@@ -52,7 +52,7 @@ describe.skipIf(!url)("an agent sees only what the user authorized", () => {
       expect(r.status, JSON.stringify(r.body)).toBe(201);
       return r.body.id as string;
     };
-    const alphaMon = await mon(ada, "Alpha monitor", alpha);
+    await mon(ada, "Alpha monitor", alpha);
     const betaMon = await mon(ada, "Beta monitor", beta);
     const bobHome = ((await bob("GET", "/workspaces")).body.workspaces as { id: string; projects: { id: string }[] }[])[0];
     const bobMon = await mon(bob, "Bob monitor", bobHome.projects[0].id);
