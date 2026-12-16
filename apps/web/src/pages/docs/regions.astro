@@ -59,7 +59,7 @@ import Doc from "../../layouts/Doc.astro";
       <thead><tr><th>Where</th><th>How</th></tr></thead>
       <tbody>
         <tr><td>Docker, any VPS</td><td>From a checkout of the repository: <code>docker build -f apps/probe/Dockerfile -t openuptime-probe .</code>, then <code>docker run -d -p 8787:8787 -e PROBE_SECRET=… -e PROBE_REGION=sao-paulo openuptime-probe</code>. The port speaks plain HTTP, so put HTTPS in front of it. <code>apps/probe/docker-compose.yml</code> does both for you and can add automatic HTTPS with Caddy: <code>PROBE_DOMAIN=probe.example.com docker compose --profile tls up -d</code>.</td></tr>
-        <tr><td>Plain Node 22</td><td>From the repository root: <code>pnpm install</code> and <code>pnpm --filter @openuptime/probe build:node</code>, then <code>PROBE_SECRET=… PROBE_REGION=sao-paulo node apps/probe/dist/server.mjs</code>. It listens on port 8787 (<code>PORT</code> changes it) and needs HTTPS in front, like the Docker image.</td></tr>
+        <tr><td>Plain Node</td><td>From the repository root: <code>pnpm install</code> and <code>pnpm --filter @openuptime/probe build:node</code>, then <code>PROBE_SECRET=… PROBE_REGION=sao-paulo node apps/probe/dist/server.mjs</code>. It listens on port 8787 (<code>PORT</code> changes it) and needs HTTPS in front, like the Docker image.</td></tr>
         <tr><td>Vercel</td><td>In <code>apps/probe</code>: <code>pnpm build:vercel</code> builds one function per region of <code>regions.json</code>, each pinned to a Vercel region. Run <code>vercel link</code> once and set <code>PROBE_SECRET</code> on the project, then <code>vercel deploy --prebuilt --prod</code>. Each region answers at <code>https://&lt;project&gt;.vercel.app/api/probe/&lt;id&gt;</code>. Running in several regions needs a paid Vercel plan.</td></tr>
       </tbody>
     </table>
@@ -143,7 +143,7 @@ PROBE_REGIONS={
       <thead><tr><th>位置</th><th>方式</th></tr></thead>
       <tbody>
         <tr><td>Docker、任意 VPS</td><td>在仓库的检出目录中：<code>docker build -f apps/probe/Dockerfile -t openuptime-probe .</code>，然后 <code>docker run -d -p 8787:8787 -e PROBE_SECRET=… -e PROBE_REGION=sao-paulo openuptime-probe</code>。该端口是明文 HTTP，需要在前面放一层 HTTPS。<code>apps/probe/docker-compose.yml</code> 把这些都包好了，还能用 Caddy 自动加上 HTTPS：<code>PROBE_DOMAIN=probe.example.com docker compose --profile tls up -d</code>。</td></tr>
-        <tr><td>原生 Node 22</td><td>在仓库根目录：<code>pnpm install</code> 和 <code>pnpm --filter @openuptime/probe build:node</code>，然后 <code>PROBE_SECRET=… PROBE_REGION=sao-paulo node apps/probe/dist/server.mjs</code>。默认监听 8787 端口（用 <code>PORT</code> 修改），和 Docker 镜像一样需要在前面放 HTTPS。</td></tr>
+        <tr><td>原生 Node</td><td>在仓库根目录：<code>pnpm install</code> 和 <code>pnpm --filter @openuptime/probe build:node</code>，然后 <code>PROBE_SECRET=… PROBE_REGION=sao-paulo node apps/probe/dist/server.mjs</code>。默认监听 8787 端口（用 <code>PORT</code> 修改），和 Docker 镜像一样需要在前面放 HTTPS。</td></tr>
         <tr><td>Vercel</td><td>在 <code>apps/probe</code> 里：<code>pnpm build:vercel</code> 会按 <code>regions.json</code> 为每个区域生成一个函数，各自固定在一个 Vercel 区域。先运行一次 <code>vercel link</code> 并在项目上设置 <code>PROBE_SECRET</code>，再 <code>vercel deploy --prebuilt --prod</code>。每个区域的地址是 <code>https://&lt;project&gt;.vercel.app/api/probe/&lt;id&gt;</code>。在多个区域运行需要付费的 Vercel 套餐。</td></tr>
       </tbody>
     </table>

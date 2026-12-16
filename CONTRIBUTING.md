@@ -31,7 +31,7 @@ pnpm --filter @openuptime/ui test
 pnpm --filter @openuptime/probe test
 DATABASE_URL=postgres://… pnpm db:migrate            # the migrations must apply to an empty database
 pnpm db:generate                                     # schema drift: this must not produce a new migration;
-                                                     # CI fails if `git status --porcelain` is not empty after it
+                                                     # afterwards `git status --porcelain packages/db-pg/drizzle` must be empty
 node scripts/gen-migrations.mjs --check              # the embedded migrations must match the generated SQL
 DATABASE_URL=postgres://… pnpm --filter @openuptime/db-pg test
 TEST_DATABASE_URL=postgres://… pnpm --filter @openuptime/api test   # an empty database of its own (see docs/reference.md);
