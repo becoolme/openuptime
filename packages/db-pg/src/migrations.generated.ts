@@ -299,5 +299,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0059_warm_mentallo",
     "when": 1796991624608,
     "sql": "CREATE TABLE \"passkey\" (\n\t\"id\" text PRIMARY KEY NOT NULL,\n\t\"name\" text,\n\t\"public_key\" text NOT NULL,\n\t\"user_id\" text NOT NULL,\n\t\"credential_id\" text NOT NULL,\n\t\"counter\" integer NOT NULL,\n\t\"device_type\" text NOT NULL,\n\t\"backed_up\" boolean NOT NULL,\n\t\"transports\" text,\n\t\"created_at\" timestamp,\n\t\"aaguid\" text\n);\n--> statement-breakpoint\nALTER TABLE \"passkey\" ADD CONSTRAINT \"passkey_user_id_user_id_fk\" FOREIGN KEY (\"user_id\") REFERENCES \"public\".\"user\"(\"id\") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint\nCREATE INDEX \"passkey_userId_idx\" ON \"passkey\" USING btree (\"user_id\");--> statement-breakpoint\nCREATE INDEX \"passkey_credentialID_idx\" ON \"passkey\" USING btree (\"credential_id\");"
+  },
+  {
+    "tag": "0060_mysterious_network",
+    "when": 1797383224844,
+    "sql": "CREATE TABLE \"idempotency_key\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"scope\" text NOT NULL,\n\t\"organization_id\" text NOT NULL,\n\t\"method\" text NOT NULL,\n\t\"path\" text NOT NULL,\n\t\"key\" text NOT NULL,\n\t\"request_hash\" text NOT NULL,\n\t\"state\" text DEFAULT 'in_progress' NOT NULL,\n\t\"response_status\" integer,\n\t\"response_body\" text,\n\t\"response_content_type\" text,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\t\"completed_at\" timestamp with time zone\n);\n--> statement-breakpoint\nALTER TABLE \"idempotency_key\" ADD CONSTRAINT \"idempotency_key_organization_id_organization_id_fk\" FOREIGN KEY (\"organization_id\") REFERENCES \"public\".\"organization\"(\"id\") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint\nCREATE UNIQUE INDEX \"idempotency_key_unique\" ON \"idempotency_key\" USING btree (\"scope\",\"organization_id\",\"method\",\"path\",\"key\");--> statement-breakpoint\nCREATE INDEX \"idempotency_key_created_idx\" ON \"idempotency_key\" USING btree (\"created_at\");"
   }
 ];

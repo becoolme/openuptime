@@ -5,7 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { ALL_PROJECTS, cookieValue, isManager, listedProjects, requireManager, uuidParams } from "../middleware";
-import { creditCost } from "../entitlements";
+import { creditCost, type Plan } from "../entitlements";
 import { targetProblem } from "../netguard";
 import { MASK, maskHeaders, restoreHeaders, sameJson } from "../secrets";
 import { checkOne, nextAfter } from "../scheduler";
@@ -223,24 +223,20 @@ async function withAutoChannels(repo: Repo, orgId: string, projectId: string, ch
 }
 
 /**
- * What the workspace's plan refuses (HTTP 402), or null. `add` is how many active monitors the request would add and
- * `intervalSec` the interval it asks for. Deployments without plans (self-hosted) never refuse.
+ * What the workspace's plan refuses for an interval (HTTP 402), or null. Deployments without plans (self-hosted)
+ * never refuse. The active-monitor cap is not checked here: it is enforced inside the repository transaction that
+ * creates or resumes the monitor (`createMonitorWithinCap`, `updateMonitorWithinCap`, import), under a
+ * per-workspace lock, so concurrent requests cannot both slip past it — the answers below are built from the
+ * count that transaction saw.
  */
-async function overPlan(c: Context<AppEnv>, o: { add?: number; intervalSec?: number }) {
-  const orgId = c.get("orgId");
-  const plan = await c.get("entitlements").plan(orgId);
-  if (!plan) return null;
-  if (o.intervalSec !== undefined && o.intervalSec < plan.minIntervalSec) {
-    return c.json({ error: `The ${plan.name} plan checks at most every ${plan.minIntervalSec / 60} min`, code: "interval_not_allowed", minIntervalSec: plan.minIntervalSec, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
-  }
-  if (o.add && plan.maxActiveMonitors !== null) {
-    const active = await c.get("repo").activeMonitorCount(orgId);
-    if (active + o.add > plan.maxActiveMonitors) {
-      return c.json({ error: `The ${plan.name} plan allows ${plan.maxActiveMonitors} active monitors`, code: "monitor_limit", limit: plan.maxActiveMonitors, active, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
-    }
-  }
-  return null;
+async function intervalProblem(c: Context<AppEnv>, intervalSec: number | undefined, plan: Plan | null) {
+  if (!plan || intervalSec === undefined || intervalSec >= plan.minIntervalSec) return null;
+  return c.json({ error: `The ${plan.name} plan checks at most every ${plan.minIntervalSec / 60} min`, code: "interval_not_allowed", minIntervalSec: plan.minIntervalSec, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
 }
+
+/** The 402 body for a monitor-cap refusal, with the count the refusing transaction saw. */
+const monitorLimitBody = (plan: Plan, active: number) =>
+  ({ error: `The ${plan.name} plan allows ${plan.maxActiveMonitors} active monitors`, code: "monitor_limit", limit: plan.maxActiveMonitors, active, plan: plan.id, upgradeUrl: plan.upgradeUrl });
 
 /**
  * What is wrong with asking for these regions (HTTP 400 or 402), or null. Regions are explicit opt-in: `auto` alone is the
@@ -442,10 +438,13 @@ export const monitors = new Hono<AppEnv>()
     if (badRegion) return badRegion;
     const badParent = await dependencyProblem(c, c.get("projectId"), null, v.dependsOnMonitorId);
     if (badParent) return badParent;
-    const refused = await overPlan(c, { add: 1, intervalSec: v.type === "heartbeat" ? undefined : v.intervalSec });
+    const plan = await c.get("entitlements").plan(c.get("orgId"));
+    const refused = await intervalProblem(c, v.type === "heartbeat" ? undefined : v.intervalSec, plan);
     if (refused) return refused;
     const channelIds = await withAutoChannels(repo, c.get("orgId"), c.get("projectId"), v.channelIds);
-    return c.json((await shown(c, [await repo.createMonitor(c.get("orgId"), c.get("projectId"), newMonitor({ ...v, channelIds }))]))[0], 201);
+    const created = await repo.createMonitorWithinCap(c.get("orgId"), c.get("projectId"), newMonitor({ ...v, channelIds }), plan?.maxActiveMonitors ?? null);
+    if ("limit" in created) return c.json(monitorLimitBody(plan!, created.limit.active), 402);
+    return c.json((await shown(c, [created]))[0], 201);
   })
   .post("/mcp/preview", requireManager, bodyLimit({ maxSize: 128 * 1024 }), zValidator("json", z.object({
     monitorId: z.string().uuid().optional(), target: fields.target, headers: fields.headers.default({}),
@@ -508,12 +507,14 @@ export const monitors = new Hono<AppEnv>()
     const done: string[] = [];
     const failed: { id: string; error: string }[] = [];
     const targets = ids.filter((id) => rows.has(id) || (failed.push({ id, error: "Not found" }), false)).map((id) => rows.get(id)!);
-    if (action === "resume") {
+    const plan = action === "resume" ? await c.get("entitlements").plan(orgId) : null;
+    if (action === "resume" && plan?.maxActiveMonitors !== null && plan) {
       const paused = targets.filter((m) => m.paused).map((m) => m.id);
       // a server's monitor counts against the server cap, not the monitor one
       const resuming = paused.length - (await repo.serverMonitorIds(orgId, paused)).length;
-      const refused = await overPlan(c, { add: resuming });
-      if (refused) return refused;
+      // early answer for the common case; each resume below re-checks the cap in its own transaction
+      const active = await repo.activeMonitorCount(orgId);
+      if (resuming && active + resuming > plan.maxActiveMonitors) return c.json(monitorLimitBody(plan, active), 402);
     }
     for (const m of targets) {
       if (action === "delete") { await repo.deleteMonitor(orgId, m.id, c.get("projectScope")); done.push(m.id); continue; }
@@ -528,7 +529,13 @@ export const monitors = new Hono<AppEnv>()
         if (next.length > 50) { failed.push({ id: m.id, error: "A monitor alerts at most 50 channels" }); continue; }
         patch = sameJson(next, m.channelIds) ? null : { channelIds: next };
       }
-      if (patch && !(await repo.updateMonitor(orgId, m.id, c.get("projectScope"), patch))) { failed.push({ id: m.id, error: "Not found" }); continue; }
+      if (patch) {
+        const updated = action === "resume" && patch.paused === false
+          ? await repo.updateMonitorWithinCap(orgId, m.id, c.get("projectScope"), patch, plan?.maxActiveMonitors ?? null)
+          : await repo.updateMonitor(orgId, m.id, c.get("projectScope"), patch);
+        if (updated && "limit" in updated) { failed.push({ id: m.id, error: `The ${plan!.name} plan allows ${plan!.maxActiveMonitors} active monitors` }); continue; }
+        if (!updated) { failed.push({ id: m.id, error: "Not found" }); continue; }
+      }
       done.push(m.id);
     }
     return c.json({ action, done, failed });
@@ -641,6 +648,8 @@ export const monitors = new Hono<AppEnv>()
       const badParent = await dependencyProblem(c, current.projectId, current.id, v.dependsOnMonitorId);
       if (badParent) return badParent;
     }
+    // set when this patch resumes a counted monitor: the cap is then re-checked inside the update transaction
+    let resumeCap: { plan: Plan | null; maxActive: number | null } | undefined;
     if (v.intervalSec !== undefined || v.paused === false) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (current) {
@@ -648,14 +657,21 @@ export const monitors = new Hono<AppEnv>()
         // only a faster interval is checked against the plan's floor; leaving an older, faster one in place is fine
         const faster = v.intervalSec !== undefined && v.intervalSec < current.intervalSec && current.type !== "heartbeat";
         const resuming = v.paused === false && current.status === "paused" && !(await repo.serverMonitorIds(c.get("orgId"), [current.id])).length;
-        const refused = await overPlan(c, { add: resuming ? 1 : 0, intervalSec: faster ? v.intervalSec : undefined });
+        const plan = await c.get("entitlements").plan(c.get("orgId"));
+        const refused = await intervalProblem(c, faster ? v.intervalSec : undefined, plan);
         if (refused) return refused;
+        if (resuming) resumeCap = { plan, maxActive: plan?.maxActiveMonitors ?? null };
       }
     }
-    const row = await repo.updateMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"), {
+    const patch = {
       ...v,
-      ...(v.paused !== undefined ? { status: v.paused ? "paused" : "pending", nextCheckAt: new Date() } : {}),
-    });
+      ...(v.paused !== undefined ? { status: v.paused ? "paused" as const : "pending" as const, nextCheckAt: new Date() } : {}),
+    };
+    const updated = resumeCap
+      ? await repo.updateMonitorWithinCap(c.get("orgId"), c.req.param("id"), c.get("projectScope"), patch, resumeCap.maxActive)
+      : await repo.updateMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"), patch);
+    if (updated && "limit" in updated) return c.json(monitorLimitBody(resumeCap!.plan!, updated.limit.active), 402);
+    const row = updated;
     if (!row) return c.json({ error: "Not found" }, 404);
     // a heartbeat's deadline depends on interval + grace, so re-derive it when either changes
     // (and a resumed one gets a full interval for its next ping, instead of counting as missed at the next tick)

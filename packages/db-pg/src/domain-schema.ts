@@ -529,6 +529,31 @@ export const serverMetric = pgTable(
   (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_ts_idx").on(t.ts)],
 );
 
+/**
+ * One row per `Idempotency-Key` a create request carried, kept for a day so a retry replays the first response
+ * instead of creating a second record. `scope` is the verified credential's name (a user or credential id, never a
+ * secret); `request_hash` tells a retry of the same request from a different one reusing the key.
+ */
+export const idempotencyKey = pgTable(
+  "idempotency_key",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    scope: text("scope").notNull(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    method: text("method").notNull(),
+    path: text("path").notNull(),
+    key: text("key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    state: text("state").$type<"in_progress" | "completed">().notNull().default("in_progress"),
+    responseStatus: integer("response_status"),
+    responseBody: text("response_body"),
+    responseContentType: text("response_content_type"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [uniqueIndex("idempotency_key_unique").on(t.scope, t.organizationId, t.method, t.path, t.key), index("idempotency_key_created_idx").on(t.createdAt)],
+);
+
 export const monitorRelations = relations(monitor, ({ many }) => ({
   results: many(checkResult),
   incidents: many(incident),

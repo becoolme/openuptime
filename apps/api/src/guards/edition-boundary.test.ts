@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { ROOT, read, walk } from "./helpers";
 import { join } from "node:path";
@@ -7,9 +7,15 @@ import { join } from "node:path";
 /**
  * `main` is the community edition. The hosted edition lives on the `cloud` branch, which merges `main`, never the other
  * way round. These checks stop hosted-only code from leaking into `main` (and so into the open-source Docker image).
+ *
+ * Hosted-only paths are caught two ways: the explicit list below, and the hosted naming pattern, so renaming a hosted
+ * file to another hosted-shaped name (another `*.cloud.*` entry, a `cloud/` or `edge/` directory anywhere) is still
+ * caught. Governance for the list: keep it sorted, and a listed path that does not match the naming pattern needs a
+ * reason in `CLOUD_ONLY_PATH_REASONS` — the test below fails until one is written, so extending the list is a
+ * deliberate, reviewed act rather than a silent addition.
  */
 
-/** Paths that exist only on the hosted branch. */
+/** Paths that exist only on the hosted branch, sorted. */
 const CLOUD_ONLY_PATHS = [
   "apps/api/src/cloud",
   "apps/api/src/worker.cloud.ts",
@@ -18,12 +24,23 @@ const CLOUD_ONLY_PATHS = [
   "apps/web/wrangler.edge.jsonc",
 ];
 
+/** Why a listed hosted-only path does not match the hosted naming pattern. Entries here are the governed exceptions. */
+const CLOUD_ONLY_PATH_REASONS: Record<string, string> = {};
+
+/** Hosted-shaped names anywhere in the tree: a `cloud`/`edge` path segment, a `*.cloud.*` file, or a hosted wrangler config. */
+const HOSTED_PATH_PATTERN = /(^|\/)(cloud|edge)(\/|$|\.)|(^|\/)[^/]*\.cloud\.[^/]+$|wrangler\.(cloud|edge)\./;
+
+/** True when `path` is hosted-only: listed, under a listed directory, or matching the hosted naming pattern. */
+export const isHostedOnlyPath = (path: string) =>
+  CLOUD_ONLY_PATHS.some((p) => path === p || path.startsWith(`${p}/`)) || HOSTED_PATH_PATTERN.test(path);
+
 /** The one hosted-named module `main` may import: the cloud changelog list, empty here and filled on the hosted branch. */
 const ALLOWED = /(^|\/)changelog-cloud$/;
 
 const SOURCE = /\.(tsx?|mjs|astro)$/;
-const specifiers = (src: string) =>
-  [...src.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["']([^"']+)["']/gm)].map((m) => m[1]);
+/** Import specifiers in single, double or backtick quotes (a template-literal dynamic import is still an import). */
+export const specifiers = (src: string) =>
+  [...src.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
 const hostedSpecifier = /(^|\/)(cloud|edge)(\/|$)|worker\.cloud|wrangler\.(cloud|edge)|changelog-cloud/;
 
 /**
@@ -104,9 +121,52 @@ describe("hosted checkout detection", () => {
   });
 });
 
+describe("hosted path and import detection", () => {
+  it("flags hosted files under a renamed hosted-shaped path", () => {
+    expect(isHostedOnlyPath("apps/api/src/cloud/billing.ts")).toBe(true);
+    expect(isHostedOnlyPath("apps/api/src/edge/worker.ts")).toBe(true);
+    expect(isHostedOnlyPath("apps/api/src/worker.cloud.ts")).toBe(true);
+    // a renamed entry point keeps the hosted shape even when it is not on the list
+    expect(isHostedOnlyPath("apps/api/src/hosted.cloud.ts")).toBe(true);
+    expect(isHostedOnlyPath("apps/new/wrangler.edge.jsonc")).toBe(true);
+    expect(isHostedOnlyPath("apps/api/src/cloud")).toBe(true);
+    expect(isHostedOnlyPath("apps/web/wrangler.cloud.jsonc")).toBe(true);
+  });
+
+  it("does not flag community paths that merely mention cloud or edge", () => {
+    expect(isHostedOnlyPath("apps/web/src/lib/changelog-cloud.ts")).toBe(false);
+    expect(isHostedOnlyPath("apps/web/src/lib/scroll-edges.ts")).toBe(false);
+    expect(isHostedOnlyPath("apps/api/src/cloudflare-timeouts.ts")).toBe(false);
+    expect(isHostedOnlyPath("apps/api/src/routes/monitors.ts")).toBe(false);
+    expect(isHostedOnlyPath("Dockerfile")).toBe(false);
+  });
+
+  it("extracts backtick dynamic imports as well as quoted ones", () => {
+    expect(specifiers("import x from './cloud/x';")).toEqual(["./cloud/x"]);
+    expect(specifiers('const m = await import(`./cloud/billing.js`);')).toEqual(["./cloud/billing.js"]);
+    expect(specifiers("const m = await import(`../edge/${name}.js`);")).toEqual(["../edge/${name}.js"]);
+    expect(specifiers('import(`./worker.cloud.ts`)')).toEqual(["./worker.cloud.ts"]);
+  });
+
+  it("keeps the hosted-only path list sorted, unique, and governed", () => {
+    expect(CLOUD_ONLY_PATHS).toEqual([...CLOUD_ONLY_PATHS].sort());
+    expect(new Set(CLOUD_ONLY_PATHS).size).toBe(CLOUD_ONLY_PATHS.length);
+    // every listed path is either hosted-shaped or carries a recorded reason: extending the list must say why
+    const ungoverned = CLOUD_ONLY_PATHS.filter((p) => !HOSTED_PATH_PATTERN.test(p) && !CLOUD_ONLY_PATH_REASONS[p]?.trim());
+    expect(ungoverned).toEqual([]);
+    expect(Object.keys(CLOUD_ONLY_PATH_REASONS).filter((p) => !CLOUD_ONLY_PATHS.includes(p))).toEqual([]);
+  });
+});
+
 describe.skipIf(hosted)("community build", () => {
   it("has no hosted-only files", () => {
     expect(CLOUD_ONLY_PATHS.filter((p) => existsSync(join(ROOT, p)))).toEqual([]);
+    const dirs = ["apps", "packages", "scripts", "docs", "examples", "skills", ".github"];
+    const files = [
+      ...dirs.flatMap((d) => walk(d)),
+      ...readdirSync(ROOT).filter((name) => statSync(join(ROOT, name)).isFile()),
+    ];
+    expect(files.filter(isHostedOnlyPath)).toEqual([]);
   });
 
   it("imports nothing from hosted-only paths", () => {
@@ -132,6 +192,13 @@ describe.skipIf(hosted)("community build", () => {
   it("keeps the edition seam on the community edition by default", () => {
     expect(read("apps/api/src/server.ts")).toMatch(/const edition: Edition = community;/);
     expect(read("apps/api/src/worker.ts")).toMatch(/edition: Edition = community/);
+  });
+
+  it("runs the edition's migrations at Node startup", () => {
+    const server = read("apps/api/src/server.ts");
+    expect(server).toMatch(/await edition\.migrate\?\.\(database\)/);
+    // the edition's tables must exist before the server starts listening
+    expect(server.indexOf("edition.migrate?.(database)")).toBeLessThan(server.indexOf("server.listen"));
   });
 
   it("builds the Docker image from the node entry point only", () => {

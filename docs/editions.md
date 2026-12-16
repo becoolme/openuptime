@@ -7,6 +7,9 @@ adds plans and billing on top **without editing the core**: it plugs in through 
 ```ts
 interface Edition {
   entitlements(ctx: { database; env }): Entitlements;   // what a workspace may use
+  requestMiddleware?: MiddlewareHandler;                // observes requests before routes (not an audit store)
+  periodic?(ctx: { database; env }): Promise<void>;     // housekeeping after each scheduler tick
+  audit?(ctx: { database; env }, event): Promise<void>; // successful authenticated mutations, after the fact
   mount?({ app, authed }): void;                         // extra routes (billing, webhooks)
   migrate?(database): Promise<string[]>;                 // the edition's own tables
 }
@@ -21,7 +24,7 @@ The core asks the edition's `Entitlements` and acts on the answer; it knows noth
 | Question | Where it is asked | Refusal |
 | --- | --- | --- |
 | `spendCredits` — one credit per check that makes an outbound request | scheduler, manual check | check skipped / `402 credits_exhausted` |
-| `plan().maxActiveMonitors` | create, import, resume | `402 monitor_limit` |
+| `plan().maxActiveMonitors` | create, import, resume | `402 monitor_limit` (counted and written in one transaction, so racing requests cannot both pass) |
 | `plan().minIntervalSec` | create, interval change | `402 interval_not_allowed` |
 | `spendEmails` — alert emails and status-page subscriber emails | alert dispatch, incident updates | email skipped and logged as `skipped:`; other channels are unaffected |
 
@@ -70,6 +73,18 @@ Use route/field allowlists for any logging. Raw URLs can contain heartbeat or su
 MCP 工具通过内部 REST 请求执行，每次请求都有独立的上下文、连接和接口调用。外层 MCP 的 HTTP 200 不证明变更成功。未来审计应识别实际获授权的 REST 操作、区分尝试与结果、防止重复记录外层传输，并规定持久化失败的行为。此扩展本身不是审计存储，也不与业务变更处于同一原子事务。
 
 日志应使用路由及字段白名单。原始 URL 可能包含心跳或订阅 token；请求/响应正文、Cookie、认证头及任意错误字符串可能包含密钥。此扩展不增加正文采集、日志存储、计费或保留策略。
+## Periodic work and audit
+
+An edition may supply `periodic(ctx)`, run after each scheduler tick (Workers cron, the Node server's tick, or an external `POST /internal/run-checks`) while that tick's database is still open. It is the place for an edition's own scheduled housekeeping — synchronising billing state, settling usage, releasing lapsed resources. The tick cadence is the deployment's (a minute on Workers cron, 30 seconds on the Node server); throttle inside the hook by times stored in the edition's tables. A failure is logged and never stops the tick or the checks, and the hook is not in a transaction with them: work that must happen exactly once has to claim itself in the edition's own tables, as the core's reminders and reports do. Coarser cadences already exist on `Entitlements`: `hourly()` runs once an hour right before expired data is purged, and `everyFiveMinutes()` with the reminders and reports.
+
+An edition may supply `audit(ctx, event)`, a sink for security-relevant mutations. Unlike `requestMiddleware`, it runs only on the authenticated (`requireOrg`) routes, after the handler has succeeded (2xx), and the event names the verified actor: `userId`, `workspaceId`, `projectId`, plus `method`, `path` (no query string), `status` and `at`. It is awaited before the response returns, while the request database is still open, but it is not in the mutation's transaction: if the sink must never lose an event, it keeps its own outbox and retries. A sink failure is logged and never fails the already-committed mutation. Reads, refusals and unauthenticated calls are not audited, and a create replayed from its `Idempotency-Key` is not audited twice. The Community edition's `periodic` and `audit` are no-ops.
+
+### 周期任务与审计
+
+版本可以提供 `periodic(ctx)`，它在每次调度 tick 之后运行（Workers cron、Node 服务器 tick，或外部 `POST /internal/run-checks`），此时该 tick 的数据库仍然打开。它适合做版本自身的周期性维护，例如同步计费状态、结算用量、释放到期资源。运行频率由部署的 tick 决定（Workers cron 为一分钟，Node 服务器为 30 秒），应在钩子内按版本表里保存的时间自行限频。钩子失败只记录日志，不会中断 tick 或检测，也不在同一事务内：必须恰好执行一次的工作，要像核心的提醒和报告一样，在版本自己的表里先认领。`Entitlements` 上已有更粗的频率：`hourly()` 每小时运行一次，恰好在过期数据清除之前；`everyFiveMinutes()` 与提醒和报告一起运行。
+
+版本可以提供 `audit(ctx, event)` 作为安全相关变更的审计接收端。与 `requestMiddleware` 不同，它只在已认证（`requireOrg`）路由上、处理成功（2xx）之后运行，事件包含已验证的操作者：`userId`、`workspaceId`、`projectId`，以及 `method`、不带查询串的 `path`、`status` 和 `at`。它在响应返回前被等待，此时请求数据库仍然打开，但不在变更的同一事务内：如果审计不容丢失，接收端应保留自己的发件箱并重试。接收端失败只记录日志，不会让已提交的变更报错。读取、拒绝和未认证的调用不会被审计，按 `Idempotency-Key` 重放的创建也不会重复审计。Community 版本的 `periodic` 和 `audit` 都是空操作。
+
 ## Routed email recovery
 
 When an edition supplies `allowAlertChannel`, pending routing authorization is stored before delivery starts. Orphaned and interrupted deliveries recheck the policy at their original routing time. Before attempting email quota, the current delivery attempt persists a separate checkpoint. Recovery still authorizes routing but does not spend quota again, so interruption after spending the last email credit cannot turn an unsent alert into a quota skip. A checkpoint failure sends nothing and retries authorization; a stale worker cannot checkpoint a newer claim.

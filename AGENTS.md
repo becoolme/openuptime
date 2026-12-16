@@ -82,7 +82,9 @@ it, build the web app and open `/changelog`.
 - **Environment variables** are documented in `.env.example`, `.env.docker.example` and `docker-compose.yml`; the guard
   tests fail when they and the code disagree.
 - **Hosted-edition code** (`apps/api/src/cloud/`, `worker.cloud.ts`, `wrangler.cloud.jsonc`, `apps/web/edge/`) never
-  appears on `main`; nothing there may import from it.
+  appears on `main`; nothing there may import from it. The guard in `apps/api/src/guards/edition-boundary.test.ts`
+  also treats any `cloud`/`edge`-named path as hosted-only; a hosted-only path that does not match that naming
+  pattern may only be listed there with a recorded reason.
 - **Migrations**: change the schema in `packages/db-pg/src/`, run `pnpm db:generate`, then
   `node scripts/gen-migrations.mjs`. Merge schema PRs one at a time. After another schema PR merges, rebase
   the remaining PR on the new base, retain its schema edits, remove only its unapplied generated artifacts,

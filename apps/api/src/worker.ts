@@ -5,7 +5,7 @@ import { configureEmail } from "./email";
 import { configureApns } from "./apns";
 import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
-import { community, type Edition } from "./edition";
+import { community, runPeriodic, type Edition } from "./edition";
 import { connectionString, type Bindings } from "./env";
 import { cloudflareEdgeCache, useEdgeCache } from "./sharedcache";
 import { processCheckMessage, runDueChecks, type CheckMessage } from "./scheduler";
@@ -28,7 +28,14 @@ export function createWorker(edition: Edition = community) {
       configureProbes(env);
       configureApns(env);
       const database = open(connectionString(env), { max: 2 });
-      ctx.waitUntil(runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env })).finally(() => database.close(5)));
+      ctx.waitUntil((async () => {
+        try {
+          await runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env }));
+          await runPeriodic(edition, { database, env });
+        } finally {
+          await database.close(5);
+        }
+      })());
     },
 
     // Queue consumer: each message is a pack of monitor ids, handled in its own invocation.

@@ -104,7 +104,11 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
     await step("alert escalations", () => sendEscalations(repo, entitlements, queue ? 10 : 3));
   }
   // cheap housekeeping once an hour
-  if (new Date().getMinutes() === 0) await step("hourly housekeeping", () => repo.purgeExpired());
+  if (new Date().getMinutes() === 0) {
+    // the edition first brings stored settings inside its plans, so what a plan no longer keeps goes in this purge
+    await step("edition hourly work", async () => void (await entitlements.hourly?.()));
+    await step("hourly housekeeping", () => repo.purgeExpired());
+  }
   // reminders and reports are claimed in the database before they are sent, so a coarse cadence is enough
   if (new Date().getMinutes() % 5 === 0) {
     // A worker killed mid-transaction can leave its connection open and its rows locked; claims skip locked monitors

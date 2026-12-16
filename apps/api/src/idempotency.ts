@@ -1,0 +1,82 @@
+import { createMiddleware } from "hono/factory";
+import type { AppEnv } from "./env";
+
+/**
+ * `Idempotency-Key` support for create endpoints, so a retried POST (a dropped connection, a timeout) answers with
+ * the first response instead of creating a second record. The first request claims the key, runs, and stores its
+ * response for a day; a retry with the same key and body replays it, the same key with a different body is refused,
+ * and a concurrent duplicate is told to retry. Without the header nothing changes.
+ *
+ * Registered behind `requireOrg`, so the claim is scoped to the verified credential and workspace. Import is not
+ * listed: it is already retry-safe through its unique source identity.
+ */
+export const IDEMPOTENT_PATHS = new Set([
+  "/api/monitors",
+  "/api/projects",
+  "/api/incidents",
+  "/api/channels",
+  "/api/status-pages",
+  "/api/workspaces",
+  "/api/maintenance",
+]);
+
+const KEY = /^[A-Za-z0-9._:-]{1,128}$/;
+/** Bodies larger than this are not hashed or stored; create bodies are far smaller (import, at several MB, is excluded anyway). */
+const MAX_BODY_BYTES = 1024 * 1024;
+/** Stored responses larger than this are not replayed; the claim is released instead, as if no key had been sent. */
+const MAX_STORED_RESPONSE = 256 * 1024;
+
+async function sha256(bytes: ArrayBuffer): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
+  if (c.req.method !== "POST" || !IDEMPOTENT_PATHS.has(c.req.path)) return next();
+  const key = c.req.header("idempotency-key");
+  if (!key) return next();
+  if (!KEY.test(key)) return c.json({ error: "Invalid Idempotency-Key", code: "invalid_idempotency_key" }, 400);
+  const principal = c.get("requestPrincipal");
+  if (!principal) return next(); // behind requireOrg this is unreachable; never scope a claim to an unverified caller
+  const length = Number(c.req.header("content-length") ?? 0);
+  if (length > MAX_BODY_BYTES) return next();
+  const scope = principal.kind === "session" ? `session:${principal.userId}` : principal.kind === "api-key" ? `api-key:${principal.credentialId}` : `oauth:${principal.clientId}:${principal.userId}`;
+  const input = { scope, organizationId: principal.orgId, method: c.req.method, path: c.req.path, key, requestHash: "" };
+  input.requestHash = await sha256(await c.req.raw.clone().arrayBuffer());
+  const repo = c.get("repo");
+  const claim = await repo.claimIdempotencyKey(input);
+  if (!claim.claimed) {
+    const { record } = claim;
+    if (record.requestHash !== input.requestHash) {
+      return c.json({ error: "This Idempotency-Key was already used with a different request", code: "idempotency_key_mismatch" }, 422);
+    }
+    if (record.state === "completed" && record.responseStatus !== null) {
+      return new Response(record.responseBody ?? "", {
+        status: record.responseStatus,
+        headers: {
+          ...(record.responseContentType ? { "content-type": record.responseContentType } : {}),
+          "idempotency-replayed": "true",
+        },
+      });
+    }
+    return c.json({ error: "A request with this Idempotency-Key is still in progress; retry it", code: "idempotency_in_progress" }, 409);
+  }
+  try {
+    await next();
+  } catch (e) {
+    await repo.releaseIdempotencyKey(input).catch(() => {});
+    throw e;
+  }
+  const status = c.res.status;
+  // a server error may be transient: release the key so the retry runs again instead of replaying a failure
+  if (status >= 500) {
+    await repo.releaseIdempotencyKey(input).catch(() => {});
+    return;
+  }
+  const body = await c.res.clone().text().catch(() => null);
+  if (body === null || body.length > MAX_STORED_RESPONSE) {
+    await repo.releaseIdempotencyKey(input).catch(() => {});
+    return;
+  }
+  await repo.completeIdempotencyKey(input, { status, body, contentType: c.res.headers.get("content-type") }).catch((e) => console.error("could not store idempotency response", e));
+});

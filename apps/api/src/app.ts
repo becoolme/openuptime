@@ -24,7 +24,8 @@ import { configureNetGuard } from "./netguard";
 import { DIRECTORY_PATH, directoryResponse } from "@openuptime/kit/webbotauth";
 import { configureProbes } from "./probes";
 import { allow, clientIp, safeEqual } from "./ratelimit";
-import { community, type Edition } from "./edition";
+import { community, runPeriodic, type Edition } from "./edition";
+import { idempotency } from "./idempotency";
 import { availableRegions } from "./probes";
 import { PROBE_TYPES } from "./regions";
 import { runDueChecks } from "./scheduler";
@@ -69,7 +70,8 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   const privateCors = cors({
     origin: (origin, c) => (origin === c.env.WEB_ORIGIN ? origin : null),
     credentials: true,
-    allowHeaders: ["content-type", "authorization", "x-api-key", "x-project-id", "x-workspace-id", "x-captcha-response", "mcp-protocol-version", "mcp-session-id"],
+    allowHeaders: ["content-type", "authorization", "x-api-key", "x-project-id", "x-workspace-id", "x-captcha-response", "idempotency-key", "mcp-protocol-version", "mcp-session-id"],
+    exposeHeaders: ["idempotency-replayed"],
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   });
   // status summaries and badges are public reads meant to be embedded on any site
@@ -167,7 +169,9 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   // trigger checks from an external scheduler when Workers Cron is not available
   app.post("/internal/run-checks", async (c) => {
     if (!c.env.CRON_SECRET || !safeEqual(c.req.header("x-cron-secret"), c.env.CRON_SECRET)) return c.json({ error: "Forbidden" }, 403);
-    return c.json({ checked: await runDueChecks(c.get("repo"), c.env.CHECK_QUEUE, c.get("entitlements")) });
+    const checked = await runDueChecks(c.get("repo"), c.env.CHECK_QUEUE, c.get("entitlements"));
+    await runPeriodic(edition, { database: c.get("database"), env: c.env });
+    return c.json({ checked });
   });
 
   // applies pending migrations over HTTP, for deployments that cannot run `pnpm db:migrate` from a shell
@@ -197,6 +201,27 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   authed.use("*", requireOrg);
   // routes that act on the active project: in the "All projects" view only their reads work (channels are workspace-wide and are guarded in their own route)
   for (const path of ["/monitors", "/incidents", "/alert-log", "/maintenance", "/status-pages", "/servers"]) authed.use(`${path}/*`, rejectInAllProjects);
+  // a creation carrying an Idempotency-Key replays its first response instead of creating a second record
+  authed.use("*", idempotency);
+  // the edition's audit sink sees only authenticated mutations that succeeded (a replayed create is not one, so
+  // this sits inside the idempotency middleware); its failure is logged, never turning a committed mutation into an error
+  if (edition.audit) {
+    authed.use("*", async (c, next) => {
+      await next();
+      if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method)) return;
+      const status = c.res.status;
+      if (status < 200 || status >= 300) return;
+      const principal = c.get("requestPrincipal");
+      try {
+        await edition.audit?.({ database: c.get("database"), env: c.env }, {
+          kind: "mutation", method: c.req.method, path: c.req.path, status,
+          userId: principal?.userId ?? null, workspaceId: principal?.orgId ?? null, projectId: principal?.projectId ?? null, at: new Date(),
+        });
+      } catch (e) {
+        console.error("edition audit failed", e);
+      }
+    });
+  }
   authed.route("/projects", projects);
   authed.route("/monitors", monitors);
   authed.route("/incidents", incidents);

@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "idempotent-creates", date: "2026-12-15", edition: "community",
+    title: { en: "Retry-safe creates with Idempotency-Key", zh: "带 Idempotency-Key 的安全重试" },
+    summary: { en: "Create requests can carry an Idempotency-Key, so a retry after a dropped connection returns the first result instead of making a duplicate.", zh: "创建请求可以携带 Idempotency-Key，断线后重试会返回第一次的结果，不会再创建一份重复记录。" },
+    points: [
+      { en: "POST /monitors, /projects, /incidents, /channels, /status-pages, /workspaces and /maintenance accept an Idempotency-Key header; send the same key and body when retrying.", zh: "POST /monitors、/projects、/incidents、/channels、/status-pages、/workspaces 和 /maintenance 接受 Idempotency-Key 请求头，重试时发送相同的键和请求体即可。" },
+      { en: "A retry answers with the original response (marked Idempotency-Replayed: true); the same key with a different body is refused, and a duplicate that arrives mid-request is asked to retry.", zh: "重试会返回原响应（带 Idempotency-Replayed: true）；同一键配不同请求体会遭到拒绝，请求进行中的重复请求会被提示重试。" },
+      { en: "The monitor limit a plan sets is now checked together with the write, so two requests racing at the limit cannot both get through.", zh: "计划中的监控数量上限现在与写入一并检查，两条同时到达上限的请求不会都通过。" },
+    ],
+    cloud: { en: "On the hosted service the same keys are honoured, scoped to the calling credential and workspace.", zh: "在托管服务上同样支持这些键，并按调用凭据和工作区隔离。" },
+    link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },
