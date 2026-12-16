@@ -175,6 +175,11 @@ export default function ProjectSwitcher() {
     } else if (e.key === "End") {
       e.preventDefault();
       if (scopeChoices.at(-1)) focusChoice(scopeChoices.at(-1)!.key);
+    } else if (e.key === "Enter" || e.key === " ") {
+      const key = target.closest<HTMLElement>("[role=option][data-key]")?.dataset.key;
+      if (!key) return;
+      e.preventDefault();
+      scopeChoices.find((x) => x.key === key)?.choose();
     } else if (e.key === "Escape") {
       e.preventDefault();
       setOpen(false);
@@ -224,9 +229,9 @@ export default function ProjectSwitcher() {
                 {orgs.map((o) => {
                   const key = `org:${o.id}`;
                   return (
-                    <button key={o.id} data-key={key} role="option" tabIndex={focusKey === key ? 0 : -1} aria-selected={o.id === orgId} className={`mi ${o.id === orgId ? "on" : ""}`} onFocus={() => setFocusKey(key)} onClick={() => chooseOrg(o.id)}>
+                    <div key={o.id} data-key={key} role="option" tabIndex={focusKey === key ? 0 : -1} aria-selected={o.id === orgId} className={`mi ${o.id === orgId ? "on" : ""}`} onFocus={() => setFocusKey(key)} onClick={() => chooseOrg(o.id)}>
                       <span>{o.name}</span>{o.id === orgId && <span>✓</span>}
-                    </button>
+                    </div>
                   );
                 })}
               </ScrollList>
@@ -245,17 +250,17 @@ export default function ProjectSwitcher() {
           </div>
           <div role="listbox" aria-label={t("Projects")}>
             <div className="menu-pin">
-              <button data-key="all" role="option" tabIndex={focusKey === "all" ? 0 : -1} aria-selected={all} className={`mi ${all ? "on" : ""}`} onFocus={() => setFocusKey("all")} onClick={chooseAll}>
+              <div data-key="all" role="option" tabIndex={focusKey === "all" ? 0 : -1} aria-selected={all} className={`mi ${all ? "on" : ""}`} onFocus={() => setFocusKey("all")} onClick={chooseAll}>
                 <span>{t("All projects")}</span>{all && <span>✓</span>}
-              </button>
+              </div>
             </div>
             <ScrollList deps={[projects.length]}>
               {projects.map((p) => {
                 const key = `project:${p.id}`;
                 return (
-                  <button key={p.id} data-key={key} role="option" tabIndex={focusKey === key ? 0 : -1} aria-selected={!all && p.id === current} className={`mi ${!all && p.id === current ? "on" : ""}`} onFocus={() => setFocusKey(key)} onClick={() => chooseProject(p.id)}>
+                  <div key={p.id} data-key={key} role="option" tabIndex={focusKey === key ? 0 : -1} aria-selected={!all && p.id === current} className={`mi ${!all && p.id === current ? "on" : ""}`} onFocus={() => setFocusKey(key)} onClick={() => chooseProject(p.id)}>
                     <span>{p.name}</span>{!all && p.id === current && <span>✓</span>}
-                  </button>
+                  </div>
                 );
               })}
             </ScrollList>

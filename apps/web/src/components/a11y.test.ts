@@ -45,4 +45,9 @@ describe("app accessibility regressions", () => {
     expect(page).toContain('class="pub-day-open"');
     expect(page).not.toContain('role="button" tabindex="0" data-day');
   });
+
+  it("keeps listbox options off native buttons", () => {
+    const switcher = readFileSync(join(root, "components/ProjectSwitcher.tsx"), "utf8");
+    expect(switcher).not.toMatch(/<button[^>]*role="option"/);
+  });
 });
