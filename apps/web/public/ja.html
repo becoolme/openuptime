@@ -7,9 +7,10 @@
     <link rel="apple-touch-icon" href="/favicon.svg" />
     <title>OpenUptime — 手頃な価格のUptime監視とステータスページ</title>
 <meta name="description" content="モニター数による課金のない、オープンソースのUptime監視。HTTP・TCP・DNS・ハートビート監視、Slack・Lark・Telegram・メール通知、公開ステータスページに対応します。">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="preload" href="/fonts/files/geist-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/files/geist-mono-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/fonts.css">
+<link rel="stylesheet" href="/fonts/noto-sans-jp.css">
 <script>
 // Resolve theme + language before first paint. The URL decides (/ = English, /zh-Hans, /ja, /es); a visit is
 // remembered in the ou_lang cookie, and an unprefixed visit goes to the remembered language (English when nothing is remembered).
@@ -50,6 +51,10 @@
   --label-bg:rgba(61,220,132,.16); --label-ink:#7beaa9; --frame:rgba(255,255,255,.03); --frame-line:rgba(238,241,238,.08);
   --shadow-sm:0 1px 2px rgba(0,0,0,.4);
 }
+html[lang="zh-CN"]{--sans:"Geist","Noto Sans SC","PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+html[lang="zh-TW"]{--sans:"Geist","Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,sans-serif}
+html[lang="ja"]{--sans:"Geist","Noto Sans JP","Hiragino Sans","Yu Gothic","Meiryo",system-ui,sans-serif}
+html[lang="ko"]{--sans:"Geist","Noto Sans KR","Apple SD Gothic Neo","Malgun Gothic",system-ui,sans-serif}
 html[lang="ja"] body,html[lang="zh-CN"] body{word-break:auto-phrase;line-break:strict}
 html[lang="ko"] body{word-break:keep-all}
 *{box-sizing:border-box;margin:0}

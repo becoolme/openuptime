@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "self-hosted-fonts", date: "2026-12-16", edition: "community",
+    title: { en: "Self-hosted web fonts", zh: "自托管网页字体" },
+    summary: { en: "Every page now serves its fonts from the app's own origin instead of Google Fonts.", zh: "所有页面的字体现在都由应用自己的域名提供，不再从 Google Fonts 加载。" },
+    points: [
+      { en: "Pages make no requests to Google Fonts, so visitors' IP addresses are no longer sent there.", zh: "页面不再向 Google Fonts 发出请求，访客的 IP 地址不会再被发送出去。" },
+      { en: "Self-hosted installs show the same fonts offline and where Google Fonts is slow or blocked.", zh: "自托管的安装在离线或 Google Fonts 缓慢、无法访问的环境中也能显示相同的字体。" },
+      { en: "Chinese, Japanese and Korean pages load only the font slices their own script needs.", zh: "中文、日文和韩文页面只加载各自文字所需的字体切片。" },
+    ],
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },
