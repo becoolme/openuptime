@@ -89,6 +89,26 @@ describe.skipIf(!url)("Idempotency-Key on create endpoints", () => {
     expect((await b.json() as { id: string }).id).not.toBe((await a.json() as { id: string }).id);
   });
 
+  it("scopes the key to the project: the same key in another project creates a record there", async () => {
+    const cookie = await signup();
+    const project = await raw("/api/projects", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Second" }) });
+    expect(project.status).toBe(201);
+    const { id: second } = await project.json() as { id: string };
+    const key = `proj-${crypto.randomUUID()}`;
+    const a = await createMonitor(cookie, key, "Twin");
+    const b = await raw("/api/monitors", {
+      method: "POST",
+      headers: { cookie, "content-type": "application/json", "idempotency-key": key, "x-project-id": second },
+      body: JSON.stringify({ name: "Twin", type: "heartbeat" }),
+    });
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    expect(b.headers.get("idempotency-replayed")).toBeNull();
+    const created = await b.json() as { id: string; projectId: string };
+    expect(created.id).not.toBe((await a.json() as { id: string }).id);
+    expect(created.projectId).toBe(second);
+  });
+
   it("rejects a malformed key, and leaves keyless creates alone", async () => {
     const cookie = await signup();
     const bad = await createMonitor(cookie, "not a key!");

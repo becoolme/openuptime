@@ -66,7 +66,10 @@ export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
   const principal = c.get("requestPrincipal");
   if (!principal) return next(); // behind requireOrg this is unreachable; never scope a claim to an unverified caller
   if (Number(c.req.header("content-length") ?? 0) > MAX_BODY_BYTES) return next();
-  const scope = principal.kind === "session" ? `session:${principal.userId}` : principal.kind === "api-key" ? `api-key:${principal.credentialId}` : `oauth:${principal.clientId}:${principal.userId}`;
+  const caller = principal.kind === "session" ? `session:${principal.userId}` : principal.kind === "api-key" ? `api-key:${principal.credentialId}` : `oauth:${principal.clientId}:${principal.userId}`;
+  // the project is part of the scope: the same key sent to another project is a different create, never a replay of
+  // a record that lives (and may not even be visible) there
+  const scope = `${caller}|project:${principal.projectId}`;
   const input = { scope, organizationId: principal.orgId, method: c.req.method, path: c.req.path, key, requestHash: "" };
   const rawBody = await readBounded(c.req.raw, MAX_BODY_BYTES);
   if (rawBody === null) return next(); // too large to hash and store: run the request without a claim, as if no key was sent
