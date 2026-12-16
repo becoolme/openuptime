@@ -154,11 +154,13 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   app.route("/api/public/status", publicStatus);
   app.on(["GET", "POST"], "/api/heartbeat/:token", async (c) => {
     const repo = c.get("repo");
-    // a heartbeat is due at most once a minute, so a flood of pings (or guesses at a token) is refused before any lookup.
+    // a flood of pings (or guesses at a token) is refused before any lookup. The limits sit well above any real cadence
+    // (a job pinging every few seconds, or sending start and finish pings, from a host that runs many jobs), so a
+    // healthy monitor is never refused; the address is checked first so guesses do not each leave a token row.
     // the token is hashed into the limit key, so the limit table never holds a usable token of its own.
     const digest = [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(c.req.param("token"))))].map((b) => b.toString(16).padStart(2, "0")).join("");
     const ip = clientIp(c);
-    if (!(await allow(repo, `hb:${digest}`, 30, 600)) || (ip && !(await allow(repo, `hbip:${ip}`, 120, 60)))) {
+    if ((ip && !(await allow(repo, `hbip:${ip}`, 1200, 60))) || !(await allow(repo, `hb:${digest}`, 300, 600))) {
       return c.json({ error: "Too many heartbeat pings, try again later" }, 429);
     }
     const m = await repo.monitorByHeartbeatToken(c.req.param("token"));

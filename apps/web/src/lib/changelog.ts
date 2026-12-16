@@ -38,6 +38,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "A manual check from a probe region that cannot be reached no longer spends credits, because no check was attempted.", zh: "手动检测所选区域的探针无法连接时不再扣积分，因为那次没有真正执行检测。" },
       { en: "Creating, editing, importing or bulk-assigning a monitor with an alert channel from another project is refused, and existing monitors no longer alert through such channels.", zh: "新建、编辑、导入或批量设置监控时引用其他项目的通知渠道会被拒绝，已有监控也不会再通过这类渠道报警。" },
     ],
+    upgrade: { en: "A monitor that was linked to an alert channel in another project stops alerting through it after the upgrade; open the monitor and choose channels from its own project.", zh: "升级后，关联了其他项目告警渠道的监控项将不再通过该渠道告警；请打开该监控项，改选本项目内的渠道。" },
   },
   {
     id: "project-data-integrity", date: "2026-12-15", edition: "community",

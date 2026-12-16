@@ -123,7 +123,7 @@ describe.skipIf(!url)("monitor security", () => {
     const { call } = await signedIn();
     const hb = (await call("POST", "/monitors", { name: "Flooded cron", type: "heartbeat", intervalSec: 3600 })).body;
     const statuses: number[] = [];
-    for (let i = 0; i < 40 && !statuses.includes(429); i++) {
+    for (let i = 0; i < 320 && !statuses.includes(429); i++) {
       statuses.push((await raw(`/api/heartbeat/${hb.heartbeatToken}`)).status);
     }
     expect(statuses[0]).toBe(200);
