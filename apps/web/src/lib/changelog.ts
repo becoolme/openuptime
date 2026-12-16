@@ -35,7 +35,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "The Resolve button, the Investigating status and example names such as the CI deploy hook placeholder now show in Chinese; icon-only buttons such as the theme toggle and the component move buttons are read out in the interface language too.", zh: "“解决”按钮、“排查中”状态和 CI 部署回调等示例名称现在都显示中文，主题切换和组件上移/下移等图标按钮的读屏标签也跟随界面语言。" },
       { en: "The Chinese API reference now includes the import preview, MCP server monitors and domain registration expiry sections, and the English page no longer shows Chinese paragraphs mixed into it.", zh: "中文 API 参考补上了导入预览、MCP 服务监控和域名注册到期三个章节，英文页面也不再混入中文段落。" },
-      { en: "Docs, changelog and comparison pages carry canonical links, language alternates and a share image, so search results and link previews point at the right language version instead of a duplicate.", zh: "文档、更新日志和对比页面带上了 canonical 链接、语言 alternates 和分享图，搜索结果与链接预览会指向正确的语言版本，不再出现重复内容。" },
+      { en: "Docs, changelog and comparison pages now carry a canonical address and a share image for each language, so search results and link previews point at the right version instead of a duplicate.", zh: "文档、更新日志和对比页面现在为每个语言带上 canonical 地址和分享图，搜索结果与链接预览会指向正确的版本，不再出现重复内容。" },
       { en: "The 404 page no longer links to a page that does not exist.", zh: "404 页面不再链接到不存在的页面。" },
     ],
     link: { href: "/docs/api", label: { en: "Read the API docs", zh: "阅读 API 文档" } },

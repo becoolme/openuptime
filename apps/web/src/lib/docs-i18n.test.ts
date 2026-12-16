@@ -100,7 +100,7 @@ describe("docs freshness dates", () => {
     const run = promisify(execFile);
     const git = async (args: string[]): Promise<string | null> => {
       try {
-        return (await run("git", ["-C", repoRoot, ...args], { timeout: 30_000 })).stdout;
+        return (await run("git", ["-C", repoRoot, ...args], { timeout: 30_000, maxBuffer: 16 * 1024 * 1024 })).stdout;
       } catch {
         return null;
       }
