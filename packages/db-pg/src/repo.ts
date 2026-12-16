@@ -806,6 +806,16 @@ export function createRepo(db: DbExecutor): Repo {
         await db.delete(t).where(and(eq(t.monitorId, snapshot.id), eq(t.leaseToken, leaseToken)));
       }
     },
+    async withMonitorResult(snapshot, apply) {
+      return db.transaction(async (tx) => {
+        const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
+          eq(schema.monitor.organizationId, snapshot.organizationId))).for("update");
+        if (!current) return null;
+        // Every result/state/incident write in apply uses this same transaction and row lock.
+        // The caller performs external notifications only after this promise commits.
+        return apply(createRepo(tx), current);
+      });
+    },
     async withMcpResult(snapshot, apply) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
@@ -1053,6 +1063,24 @@ export function createRepo(db: DbExecutor): Repo {
       // a phone that has not opened the app (which re-registers on launch) for half a year is gone or has a stale token
       await db.delete(schema.pushDevice).where(lte(schema.pushDevice.lastSeenAt, new Date(Date.now() - PUSH_DEVICE_STALE_DAYS * 864e5)));
       await purgeServerMetrics(db);
+    },
+    async claimPeriodicWork(key, o) {
+      // rate_limit doubles as a tiny lease table here: count 1 means leased, with window_start holding the lease
+      // deadline; count 0 means idle, with window_start holding the last successful finish. The conflict UPDATE's
+      // WHERE is what makes concurrent workers disagree without overwriting one another.
+      const rows = await db.execute(sql`
+        insert into rate_limit (key, window_start, count)
+        values (${key}, now() + make_interval(secs => ${o.leaseSec}), 1)
+        on conflict (key) do update set
+          window_start = now() + make_interval(secs => ${o.leaseSec}),
+          count = 1
+        where (rate_limit.count = 0 and rate_limit.window_start <= now() - make_interval(secs => ${o.windowSec}))
+           or (rate_limit.count = 1 and rate_limit.window_start <= now())
+        returning key`);
+      return rows.length > 0;
+    },
+    async finishPeriodicWork(key, ok) {
+      await db.execute(sql`update rate_limit set count = 0, window_start = case when ${ok} then now() else 'epoch'::timestamptz end where key = ${key}`);
     },
     async withinLimit(key, limit, windowSec) {
       const t = schema.rateLimit;

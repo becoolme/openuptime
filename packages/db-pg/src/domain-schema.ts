@@ -418,7 +418,7 @@ export const statusPage = pgTable(
   (t) => [uniqueIndex("status_page_slug_idx").on(t.slug)],
 );
 
-/** Fixed-window counters for public endpoints; shared across Worker isolates via Postgres. */
+/** Fixed-window counters for public endpoints and tiny named leases, shared across Worker isolates via Postgres. */
 export const rateLimit = pgTable("rate_limit", {
   key: text("key").primaryKey(),
   windowStart: timestamp("window_start", { withTimezone: true }).notNull().defaultNow(),
