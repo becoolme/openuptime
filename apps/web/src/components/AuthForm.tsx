@@ -1,4 +1,4 @@
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { authClient } from "../lib/auth-client";
 import { AuthShell } from "./AuthShell";
@@ -26,7 +26,11 @@ const loadTurnstile = () =>
     document.head.append(s);
   }));
 
-export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
+export default function AuthForm({ mode, lang }: { mode: "login" | "signup"; lang?: Locale }) {
+  const t = useT(lang);
+  // the query string is browser-only: appended to the sign-in/sign-up cross-links after mount
+  const [search, setSearch] = useState("");
+  useEffect(() => setSearch(location.search), []);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [name, setName] = useState("");
@@ -155,7 +159,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
 
   if (twoStep) {
     return (
-      <AuthShell side={mode}>
+      <AuthShell side={mode} lang={lang}>
         <h1 className="serif">{t("Two-step verification")}</h1>
         <p className="muted auth-sub">{t(backup ? "Enter one of your backup codes." : "Enter the 6-digit code from your authenticator app.")}</p>
         <form className="auth-fields" onSubmit={verify}>
@@ -169,7 +173,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   }
 
   return (
-    <AuthShell side={mode}>
+    <AuthShell side={mode} lang={lang}>
       <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
       <p className="muted auth-sub">{t(login ? "Sign in to see what’s up — and what isn’t." : "Free and open source. Your first monitor in two minutes.")}</p>
 
@@ -217,7 +221,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
         </p>
       )}
       <p className="muted auth-foot">
-        {login ? (open || location.search ? <>{t("New here?")} <a href={`/signup${location.search}`} className="auth-link">{t("Create an account")}</a></> : null) : <>{t("Have an account?")} <a href={`/login${location.search}`} className="auth-link">{t("Sign in")}</a></>}
+        {login ? (open || search ? <>{t("New here?")} <a href={`/signup${search}`} className="auth-link">{t("Create an account")}</a></> : null) : <>{t("Have an account?")} <a href={`/login${search}`} className="auth-link">{t("Sign in")}</a></>}
       </p>
     </AuthShell>
   );

@@ -1,15 +1,15 @@
 <!doctype html>
-<html lang="ja" data-theme="light">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <link rel="apple-touch-icon" href="/favicon.svg" />
-    <title>OpenUptime — 手頃な価格のUptime監視とステータスページ</title>
-<meta name="description" content="モニター数による課金のない、オープンソースのUptime監視。HTTP・TCP・DNS・ハートビート監視、Slack・Lark・Telegram・メール通知、公開ステータスページに対応します。">
+    <title>OpenUptime — Affordable uptime monitoring &amp; status pages</title>
+<meta name="description" content="Open-source uptime monitoring with no per-monitor fees. HTTP, TCP, DNS and heartbeat checks, alerts to Slack, Lark, Telegram and email, and public status pages.">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script>
 // Resolve theme + language before first paint. The URL decides (/ = English, /zh-Hans, /ja, /es); a visit is
 // remembered in the ou_lang cookie, and an unprefixed visit goes to the remembered language (English when nothing is remembered).
@@ -389,11 +389,11 @@ html,body{overflow-x:clip}
 <script defer src="/ou-analytics.js"></script>
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="OpenUptime">
-<meta property="og:title" content="OpenUptime — 手頃な価格のUptime監視とステータスページ">
-<meta property="og:description" content="モニター数による課金のない、オープンソースのUptime監視。HTTP・TCP・DNS・ハートビート監視、Slack・Lark・Telegram・メール通知、公開ステータスページに対応します。">
+<meta property="og:title" content="OpenUptime — Affordable uptime monitoring &amp; status pages">
+<meta property="og:description" content="Open-source uptime monitoring with no per-monitor fees. HTTP, TCP, DNS and heartbeat checks, alerts to Slack, Lark, Telegram and email, and public status pages.">
 <meta name="twitter:card" content="summary">
-<meta name="twitter:title" content="OpenUptime — 手頃な価格のUptime監視とステータスページ">
-<meta name="twitter:description" content="モニター数による課金のない、オープンソースのUptime監視。HTTP・TCP・DNS・ハートビート監視、Slack・Lark・Telegram・メール通知、公開ステータスページに対応します。">
+<meta name="twitter:title" content="OpenUptime — Affordable uptime monitoring &amp; status pages">
+<meta name="twitter:description" content="Open-source uptime monitoring with no per-monitor fees. HTTP, TCP, DNS and heartbeat checks, alerts to Slack, Lark, Telegram and email, and public status pages.">
 </head>
 <body>
 
@@ -404,15 +404,15 @@ html,body{overflow-x:clip}
       OpenUptime
     </a>
     <div class="nav-links">
-      <a href="/docs" data-i18n="ft.docs">ドキュメント</a>
+      <a href="/docs" data-i18n="ft.docs">Docs</a>
     </div>
     <div class="nav-r">
       <button class="icon-btn" id="theme" aria-label="Toggle theme" title="Toggle theme">
         <svg class="sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
         <svg class="moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4 8 8 0 1 0 20 14.5z"/></svg>
       </button>
-      <a class="btn sm" id="signin" href="/login" data-i18n="nav.signin">ログイン</a>
-      <a class="btn sm primary" id="go-app" href="/app" data-i18n="nav.app" hidden>ダッシュボード</a>
+      <a class="btn sm" id="signin" href="/login" data-i18n="nav.signin">Sign in</a>
+      <a class="btn sm primary" id="go-app" href="/app" data-i18n="nav.app" hidden>Dashboard</a>
     </div>
   </div>
 </nav>
@@ -427,30 +427,30 @@ html,body{overflow-x:clip}
     <circle cx="1600" cy="80" r="12" opacity=".15"/><circle cx="1600" cy="80" r="5"/>
   </svg>
   <div class="wrap">
-    <div class="badge"><b data-i18n="hero.tag">オープンソース</b><span data-i18n="hero.agents">エージェント対応</span></div>
-    <h1><span data-i18n="hero.h1a">手頃な価格のUptime監視、</span><span><span data-i18n="hero.h1b">あなたの</span><span class="ai" data-i18n="hero.h1c">AIエージェント</span><span data-i18n="hero.h1d">に任せられる。</span></span></h1>
-    <p class="lead" data-i18n="hero.lead">監視もアラートもステータスページも、ClaudeやCursor、任意のMCPクライアントから操作できます。オープンソースで、モニター数による課金はありません。</p>
+    <div class="badge"><b data-i18n="hero.tag">Open source</b><span data-i18n="hero.agents">Built for agents</span></div>
+    <h1><span data-i18n="hero.h1a">Affordable uptime monitoring</span><span><span data-i18n="hero.h1b">your</span><span class="ai" data-i18n="hero.h1c">AI agent</span><span data-i18n="hero.h1d">can manage.</span></span></h1>
+    <p class="lead" data-i18n="hero.lead">Checks, alerts and status pages you can manage from Claude, Cursor or any MCP client. Open source, no per-monitor fees.</p>
     <div class="cta-row">
-      <a class="btn primary" href="/app"><span data-i18n="hero.cta1">今すぐ試す</span><span aria-hidden="true">→</span></a>
-      <a class="btn" id="cta-status" href="/status/openuptime" hidden><span class="live"></span><span data-i18n="hero.cta2">ライブデモを見る</span></a>
+      <a class="btn primary" href="/app"><span data-i18n="hero.cta1">Try it now</span><span aria-hidden="true">→</span></a>
+      <a class="btn" id="cta-status" href="/status/openuptime" hidden><span class="live"></span><span data-i18n="hero.cta2">View live demo</span></a>
     </div>
-    <p class="hero-note" data-i18n="hero.note">オープンソース（MIT）。ソフトウェア自体はテレメトリを送信しません。</p>
+    <p class="hero-note" data-i18n="hero.note">Open source (MIT). The software sends no telemetry.</p>
 
     <div class="stage" aria-label="Status page preview">
       <div class="float toast">
         <span class="av"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5h.01"/></svg></span>
         <div>
-          <b><span class="mono">api.acme.dev</span> <span data-i18n="toast.t">がダウン中</span></b>
-          <p data-i18n="toast.d">3回連続でチェックに失敗</p>
-          <em>Slack · #incidents · <span data-i18n="toast.time">たった今</span></em>
+          <b><span class="mono">api.acme.dev</span> <span data-i18n="toast.t">is down</span></b>
+          <p data-i18n="toast.d">After 3 consecutive failed checks</p>
+          <em>Slack · #incidents · <span data-i18n="toast.time">just now</span></em>
         </div>
       </div>
       <div class="float inc" aria-hidden="true">
-        <h4 data-i18n="inc.t">インシデント</h4>
+        <h4 data-i18n="inc.t">Incident</h4>
         <div>
-          <p><i></i><span data-i18n="inc.1">調査中</span><em>14:02</em></p>
-          <p><i></i><span data-i18n="inc.2">原因特定</span><em>14:09</em></p>
-          <p><i></i><span data-i18n="inc.3">解決済み</span><em>14:21</em></p>
+          <p><i></i><span data-i18n="inc.1">Investigating</span><em>14:02</em></p>
+          <p><i></i><span data-i18n="inc.2">Identified</span><em>14:09</em></p>
+          <p><i></i><span data-i18n="inc.3">Resolved</span><em>14:21</em></p>
         </div>
       </div>
       <div class="frame">
@@ -463,23 +463,23 @@ html,body{overflow-x:clip}
           <div class="dash-body">
             <div class="dash-head">
               <div class="brand"><i></i>Acme Status</div>
-              <div class="pill-ok"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span data-i18n="dash.ok">全システム正常稼働中</span></div>
+              <div class="pill-ok"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span data-i18n="dash.ok">All systems operational</span></div>
             </div>
             <div class="kpis">
-              <div class="kpi"><b>99.98%</b><span data-i18n="dash.uptime">30日間の稼働率</span></div>
-              <div class="kpi"><b>148 ms</b><span data-i18n="dash.resp">平均応答時間</span></div>
-              <div class="kpi"><b>3</b><span data-i18n="dash.regions">コンポーネント</span></div>
+              <div class="kpi"><b>99.98%</b><span data-i18n="dash.uptime">30-day uptime</span></div>
+              <div class="kpi"><b>148 ms</b><span data-i18n="dash.resp">Avg. response</span></div>
+              <div class="kpi"><b>3</b><span data-i18n="dash.regions">Components</span></div>
             </div>
             <div class="mons" id="mons"></div>
-            <div class="axis"><span data-i18n="dash.ago">90日前</span><span data-i18n="dash.today">今日</span></div>
-            <p class="sample" data-i18n="dash.sample">表示はサンプルデータです。</p>
+            <div class="axis"><span data-i18n="dash.ago">90 days ago</span><span data-i18n="dash.today">Today</span></div>
+            <p class="sample" data-i18n="dash.sample">Sample data for illustration.</p>
           </div>
         </div>
       </div>
     </div>
 
     <div class="int">
-      <p class="cap" data-i18n="int.t">アラートと自動化を、既存のスタックに</p>
+      <p class="cap" data-i18n="int.t">ALERTS AND AUTOMATION THAT FIT YOUR STACK</p>
       <div class="int-row">
         <span class="ch"><svg viewBox="0 0 256 256" width="16" height="16" aria-hidden="true"><path fill="#e01e5a" d="M53.841 161.32c0 14.832-11.987 26.82-26.819 26.82S.203 176.152.203 161.32c0-14.831 11.987-26.818 26.82-26.818H53.84zm13.41 0c0-14.831 11.987-26.818 26.819-26.818s26.819 11.987 26.819 26.819v67.047c0 14.832-11.987 26.82-26.82 26.82c-14.83 0-26.818-11.988-26.818-26.82z"/><path fill="#36c5f0" d="M94.07 53.638c-14.832 0-26.82-11.987-26.82-26.819S79.239 0 94.07 0s26.819 11.987 26.819 26.819v26.82zm0 13.613c14.832 0 26.819 11.987 26.819 26.819s-11.987 26.819-26.82 26.819H26.82C11.987 120.889 0 108.902 0 94.069c0-14.83 11.987-26.818 26.819-26.818z"/><path fill="#2eb67d" d="M201.55 94.07c0-14.832 11.987-26.82 26.818-26.82s26.82 11.988 26.82 26.82s-11.988 26.819-26.82 26.819H201.55zm-13.41 0c0 14.832-11.988 26.819-26.82 26.819c-14.831 0-26.818-11.987-26.818-26.82V26.82C134.502 11.987 146.489 0 161.32 0s26.819 11.987 26.819 26.819z"/><path fill="#ecb22e" d="M161.32 201.55c14.832 0 26.82 11.987 26.82 26.818s-11.988 26.82-26.82 26.82c-14.831 0-26.818-11.988-26.818-26.82V201.55zm0-13.41c-14.831 0-26.818-11.988-26.818-26.82c0-14.831 11.987-26.818 26.819-26.818h67.25c14.832 0 26.82 11.987 26.82 26.819s-11.988 26.819-26.82 26.819z"/></svg>Slack</span><span class="ch"><img src="/icons/lark.png" width="18" height="18" alt="" loading="lazy">Lark</span><span class="ch"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#229ED9" d="M11.944 0A12 12 0 0 0 0 12a12 12 0 0 0 12 12 12 12 0 0 0 12-12A12 12 0 0 0 12 0a12 12 0 0 0-.056 0zm4.962 7.224c.1-.002.321.023.465.14a.506.506 0 0 1 .171.325c.016.093.036.306.02.472-.18 1.898-.962 6.502-1.36 8.627-.168.9-.499 1.201-.82 1.23-.696.065-1.225-.46-1.9-.902-1.056-.693-1.653-1.124-2.678-1.8-1.185-.78-.417-1.21.258-1.91.177-.184 3.247-2.977 3.307-3.23.007-.032.014-.15-.056-.212s-.174-.041-.249-.024c-.106.024-1.793 1.14-5.061 3.345-.48.33-.913.49-1.302.48-.428-.008-1.252-.241-1.865-.44-.752-.245-1.349-.374-1.297-.789.027-.216.325-.437.893-.663 3.498-1.524 5.83-2.529 6.998-3.014 3.332-1.386 4.025-1.627 4.476-1.635z"/></svg>Telegram</span><span class="ch"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="#06AC38" d="M16.965 1.18C15.085.164 13.769 0 10.683 0H3.73v14.55h6.926c2.743 0 4.8-.164 6.61-1.37 1.975-1.303 3.004-3.484 3.004-6.007 0-2.716-1.262-4.896-3.305-5.994zm-5.5 10.326h-4.21V3.113l3.977-.027c3.62-.028 5.43 1.234 5.43 4.128 0 3.113-2.248 4.292-5.197 4.292zM3.73 17.61h3.525V24H3.73Z"/></svg>PagerDuty</span><span class="ch"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-10 6L2 7"/></svg>Email</span><span class="ch"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 16.98h-5.99c-1.1 0-1.95.94-2.48 1.9A4 4 0 0 1 2 17c.01-.7.2-1.4.57-2"/><path d="m6 17 3.13-5.78c.53-.97.1-2.18-.5-3.1a4 4 0 1 1 6.89-4.06"/><path d="m12 6 3.13 5.73C15.66 12.7 16.9 13 18 13a4 4 0 0 1 0 8"/></svg>Webhook</span><span class="ch"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M8 3H7a2 2 0 0 0-2 2v5a2 2 0 0 1-2 2 2 2 0 0 1 2 2v5a2 2 0 0 0 2 2h1"/><path d="M16 21h1a2 2 0 0 0 2-2v-5c0-1.1.9-2 2-2a2 2 0 0 1-2-2V5a2 2 0 0 0-2-2h-1"/></svg>REST API</span>
       </div>
@@ -492,28 +492,28 @@ html,body{overflow-x:clip}
   <div class="wrap mcp">
     <div class="rv">
       <span class="eyebrow g" data-i18n="mcp.eyebrow">MCP</span>
-      <h2 data-i18n="mcp.title">監視の運用をAIエージェントに任せる</h2>
-      <p class="lead" data-i18n="mcp.lead">OpenUptimeにはMCPサーバーが付属しています。ClaudeやCursorなどのMCPクライアントをつなぎ、普通の言葉で頼めます。</p>
+      <h2 data-i18n="mcp.title">Let your AI agent run your monitoring</h2>
+      <p class="lead" data-i18n="mcp.lead">OpenUptime ships an MCP server. Connect Claude, Cursor or any MCP client and ask in plain words.</p>
       <ol class="steps">
-        <li><span>1</span><div><h3 data-i18n="mcp.s1t">クライアントを接続</h3><p data-i18n="mcp.s1d">リモートサーバーに対応したMCPクライアントに、OpenUptimeのアドレスと /api/mcp を追加します。</p></div></li>
-        <li><span>2</span><div><h3 data-i18n="mcp.s2t">OAuthで承認</h3><p data-i18n="mcp.s2d">ログインして、エージェントが触れる範囲（すべてのワークスペース、選んだワークスペース、選んだプロジェクトのみ）を選びます。いつでも取り消せます。</p></div></li>
-        <li><span>3</span><div><h3 data-i18n="mcp.s3t">やりたいことを頼む</h3><p data-i18n="mcp.s3d">モニターの作成・一時停止、即時チェック、インシデントの作成と更新。許可した範囲ではプロジェクトやワークスペースの作成もできます。</p><a class="more" href="/docs/mcp" data-i18n="mcp.cta">MCPガイドを読む →</a></div></li>
+        <li><span>1</span><div><h3 data-i18n="mcp.s1t">Connect your client</h3><p data-i18n="mcp.s1d">Add your OpenUptime address with /api/mcp to any MCP client that supports remote servers.</p></div></li>
+        <li><span>2</span><div><h3 data-i18n="mcp.s2t">Approve with OAuth</h3><p data-i18n="mcp.s2d">Sign in and choose what the agent may reach: every workspace, selected workspaces or only selected projects. Revoke it any time.</p></div></li>
+        <li><span>3</span><div><h3 data-i18n="mcp.s3t">Ask for what you need</h3><p data-i18n="mcp.s3d">Create monitors, pause them, run a check, open or update incidents. The agent can also create projects and workspaces where you allow it.</p><a class="more" href="/docs/mcp" data-i18n="mcp.cta">Read the MCP guide →</a></div></li>
       </ol>
     </div>
     <div class="agent rv" aria-hidden="true">
       <div class="agent-top"><div class="dots"><i></i><i></i><i></i></div><b>Claude</b><em>openuptime · connected</em></div>
       <div class="chat">
-        <div class="msg" data-i18n="chat.u1">acme.dev/health のモニターを追加して。1分ごとにチェックして、#incidents に通知。</div>
+        <div class="msg" data-i18n="chat.u1">Add a monitor for acme.dev/health, check every minute, alert #incidents.</div>
         <div class="tool">
           <div><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.7 6.3a4 4 0 0 0-5.4 5.4L3 18l3 3 6.3-6.3a4 4 0 0 0 5.4-5.4l-2.5 2.5-2.4-.6-.6-2.4z"/></svg>create_monitor<em>done</em></div>
           <pre>{ "type": "http",
   "target": "https://acme.dev/health",
   "interval": 60 }</pre>
         </div>
-        <div class="ok"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3ddc84" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span data-i18n="chat.up">モニターは正常</span><em>200 · 92 ms</em></div>
-        <div class="msg" data-i18n="chat.u2">今夜のデプロイ中は一時停止して。</div>
+        <div class="ok"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3ddc84" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg><span data-i18n="chat.up">Monitor is up</span><em>200 · 92 ms</em></div>
+        <div class="msg" data-i18n="chat.u2">Pause it during tonight's deploy.</div>
         <div class="tool solo"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#e0a325" stroke-width="2.4" stroke-linecap="round"><path d="M9 6v12M15 6v12"/></svg>pause_monitor<em>done</em></div>
-        <small data-i18n="chat.ill">イメージ</small>
+        <small data-i18n="chat.ill">Illustration</small>
       </div>
     </div>
   </div>
@@ -523,22 +523,22 @@ html,body{overflow-x:clip}
 <section id="why">
   <div class="wrap">
     <div class="head rv">
-      <span class="eyebrow" data-i18n="why.eyebrow">現状</span>
-      <h2 data-i18n="why.title">どの選択肢にも、どこかに妥協がある</h2>
-      <p class="lead" data-i18n="why.lead">多くのチームが求めるのはシンプルです。信頼できるアラート、顧客に見せられるステータスページ、そしてベンダーロックインのなさ。</p>
+      <span class="eyebrow" data-i18n="why.eyebrow">The status quo</span>
+      <h2 data-i18n="why.title">Every option makes you compromise somewhere</h2>
+      <p class="lead" data-i18n="why.lead">What most teams want is simple: reliable alerts, a status page worth showing customers, and no vendor lock-in.</p>
     </div>
     <div class="three rv">
       <div class="pain">
         <div class="pain-v"><span class="tag">$ / mo</span><div class="rise"><i></i><i></i><i></i><i></i><i></i><i></i><i></i></div></div>
-        <div class="pain-b"><h3 data-i18n="why.p1t">事業より速く膨らむ請求</h3><p data-i18n="why.p1d">SaaSの監視ツールは、監視数・チェック間隔・席数・ステータスページごとに課金されます。サービスが増えるほど、監視自体が大きなコストになります。</p></div>
+        <div class="pain-b"><h3 data-i18n="why.p1t">Bills that scale faster than you do</h3><p data-i18n="why.p1d">SaaS monitors charge per monitor, check interval, seat and status page. Add services and monitoring becomes a line item of its own.</p></div>
       </div>
       <div class="pain">
         <div class="pain-v"><span class="tag">1 box</span><div class="box"><span>app</span><span>monitor</span></div></div>
-        <div class="pain-b"><h3 data-i18n="why.p2t">監視がサーバーと運命を共にする</h3><p data-i18n="why.p2d">セルフホスト型は、監視対象と同じインフラの上で動きます。そのマシンやネットワークが不調なら、アラートも一緒に止まります。</p></div>
+        <div class="pain-b"><h3 data-i18n="why.p2t">A monitor that shares its fate with your servers</h3><p data-i18n="why.p2d">Self-hosted tools run on the same infrastructure they watch. When that machine or network has a bad day, the alerts go down with it.</p></div>
       </div>
       <div class="pain">
-        <div class="pain-v"><span class="tag">no API</span><div class="clicks"><span data-i18n="why.new">+ 新しいモニター</span><span data-i18n="why.new">+ 新しいモニター</span><span data-i18n="why.new">+ 新しいモニター</span><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 1.5L10 19z" fill="var(--ink)" stroke="var(--surface)" stroke-width="1.5" stroke-linejoin="round"/></svg></div></div>
-        <div class="pain-b"><h3 data-i18n="why.p3t">自動化したいのにAPIがない</h3><p data-i18n="why.p3d">新しいサービスのたびに、手作業で監視を追加。完全なAPIがなければ、TerraformやCIに組み込めません。</p></div>
+        <div class="pain-v"><span class="tag">no API</span><div class="clicks"><span data-i18n="why.new">+ New monitor</span><span data-i18n="why.new">+ New monitor</span><span data-i18n="why.new">+ New monitor</span><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 3l14 8-6 1.5L10 19z" fill="var(--ink)" stroke="var(--surface)" stroke-width="1.5" stroke-linejoin="round"/></svg></div></div>
+        <div class="pain-b"><h3 data-i18n="why.p3t">Automation without an API</h3><p data-i18n="why.p3d">New service, new monitor, more clicking. Without a complete API you can’t fold monitoring into Terraform or CI.</p></div>
       </div>
     </div>
   </div>
@@ -549,10 +549,10 @@ html,body{overflow-x:clip}
   <div class="wrap">
     <div class="head-row rv">
       <div>
-        <span class="eyebrow g" data-i18n="feat.eyebrow">得られるもの</span>
-        <h2 data-i18n="feat.title">監視、アラート、ステータスページを、ひとつに</h2>
+        <span class="eyebrow g" data-i18n="feat.eyebrow">What you get</span>
+        <h2 data-i18n="feat.title">Monitoring, alerting and status pages in one box</h2>
       </div>
-      <p class="lead" data-i18n="feat.lead">オープンソース（MIT）。Cloudflare 上でも、Docker コンテナ 1 つでも動かせます。</p>
+      <p class="lead" data-i18n="feat.lead">Open source and MIT licensed. Run it on Cloudflare or in one Docker container.</p>
     </div>
     <div class="bento rv">
       <div class="cell w4">
@@ -564,89 +564,89 @@ html,body{overflow-x:clip}
             <div><span class="t">12:06:00</span><span>JSON $.status == "ok"</span><span class="g">pass</span><span class="e">✓</span></div>
           </div>
         </div>
-        <div class="cell-b"><h3 data-i18n="feat.f1t">ステータスコードだけで終わらない</h3><p data-i18n="feat.f1d">HTTP・TCP・DNS・ハートビートを最短1分間隔で。キーワード（またはその不在）での検証にも対応し、200 OKだけに頼りません。</p></div>
+        <div class="cell-b"><h3 data-i18n="feat.f1t">Checks that go beyond a status code</h3><p data-i18n="feat.f1d">HTTP, TCP, DNS and heartbeats, as often as every minute. Assert on a keyword — or its absence — not just a 200.</p></div>
       </div>
       <div class="cell">
         <div class="cell-v"><div class="wcard tline">
-          <i></i><b data-i18n="inc.1">調査中</b><em>14:02</em><s></s>
-          <i class="b"></i><b data-i18n="inc.2">原因特定</b><em>14:09</em><s></s>
-          <i class="g"></i><b data-i18n="inc.3">解決済み</b><em>14:21</em>
+          <i></i><b data-i18n="inc.1">Investigating</b><em>14:02</em><s></s>
+          <i class="b"></i><b data-i18n="inc.2">Identified</b><em>14:09</em><s></s>
+          <i class="g"></i><b data-i18n="inc.3">Resolved</b><em>14:21</em>
         </div></div>
-        <div class="cell-b"><h3 data-i18n="feat.f2t">状況を自ら説明するインシデント</h3><p data-i18n="feat.f2d">連続失敗で自動的にインシデントを作成。調査中から解決済みまでの更新が、購読者へメールで届きます。</p></div>
+        <div class="cell-b"><h3 data-i18n="feat.f2t">Incidents that explain themselves</h3><p data-i18n="feat.f2d">Incidents open automatically after consecutive failures. Post updates from investigating to resolved and subscribers get an email.</p></div>
       </div>
       <div class="cell">
         <div class="cell-v"><div class="wcard slist">
-          <div><b data-i18n="mon.api">API</b><em data-i18n="st.op">正常稼働</em></div>
-          <div><b data-i18n="mon.web">ウェブサイト</b><em data-i18n="st.op">正常稼働</em></div>
-          <div><b data-i18n="mon.pay">決済Webhook</b><em class="w" data-i18n="st.deg">性能低下</em></div>
+          <div><b data-i18n="mon.api">API</b><em data-i18n="st.op">Operational</em></div>
+          <div><b data-i18n="mon.web">Website</b><em data-i18n="st.op">Operational</em></div>
+          <div><b data-i18n="mon.pay">Payments</b><em class="w" data-i18n="st.deg">Degraded</em></div>
         </div></div>
-        <div class="cell-b"><h3 data-i18n="feat.f3t">信頼されるステータスページ</h3><p data-i18n="feat.f3d">コンポーネントのグループ表示、90日間の履歴、インシデントのタイムライン、メール購読。</p></div>
+        <div class="cell-b"><h3 data-i18n="feat.f3t">Status pages people trust</h3><p data-i18n="feat.f3d">Grouped components, 90-day history, incident timeline and email subscribers.</p></div>
       </div>
       <div class="cell">
         <div class="cell-v"><div class="bell">
           <span><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></svg></span>
           <div><span style="--c:#611f69">Slack<small>#incidents</small></span><span style="--c:#2aabee">Telegram<small>@oncall</small></span><span style="--c:var(--ink)">Webhook<small>POST</small></span></div>
         </div></div>
-        <div class="cell-b"><h3 data-i18n="feat.f4t">いつもの場所にアラートを</h3><p data-i18n="feat.f4d">Slack・Lark・Telegram・PagerDuty・メール・Webhook。監視ごとに通知先を選べます。</p></div>
+        <div class="cell-b"><h3 data-i18n="feat.f4t">Alerts where you already are</h3><p data-i18n="feat.f4d">Slack, Lark, Telegram, PagerDuty, email and webhooks. Choose which channels each monitor alerts.</p></div>
       </div>
       <div class="cell">
         <div class="cell-v"><pre class="curl"><b>curl</b> -X POST /api/monitors \
   -H "Authorization: Bearer $TOKEN" \
   -d '{"name":"Acme","type":"http",
        "target":"https://acme.dev"}'</pre></div>
-        <div class="cell-b"><h3 data-i18n="feat.f5t">APIファーストの設計</h3><p data-i18n="feat.f5d">画面でできることは、すべてAPIからも可能。APIキーで監視・通知先・ステータスページを作成できます。</p></div>
+        <div class="cell-b"><h3 data-i18n="feat.f5t">API-first by design</h3><p data-i18n="feat.f5d">Everything the UI does, the API does. Create monitors, channels and status pages with API keys.</p></div>
       </div>
     </div>
 
     <div class="all rv">
-      <div class="all-h"><p class="cap" data-i18n="fl.t">OpenUptime が対応するすべての機能</p></div>
+      <div class="all-h"><p class="cap" data-i18n="fl.t">EVERYTHING OPENUPTIME SUPPORTS</p></div>
       <div class="all-b">
         <div class="tabs" role="tablist">
-          <button type="button" role="tab" aria-selected="true" data-g="1"><span data-i18n="fl.g1">監視</span><small>7</small></button>
-          <button type="button" role="tab" aria-selected="false" data-g="2"><span data-i18n="fl.g2">インシデント</span><small>5</small></button>
-          <button type="button" role="tab" aria-selected="false" data-g="3"><span data-i18n="fl.g3">アラート通知先</span><small>2</small></button>
-          <button type="button" role="tab" aria-selected="false" data-g="4"><span data-i18n="fl.g4">ステータスページ</span><small>5</small></button>
-          <button type="button" role="tab" aria-selected="false" data-g="5"><span data-i18n="fl.g5">自動化</span><small>3</small></button>
-          <button type="button" role="tab" aria-selected="false" data-g="6"><span data-i18n="fl.g6">チームとアカウント</span><small>4</small></button>
+          <button type="button" role="tab" aria-selected="true" data-g="1"><span data-i18n="fl.g1">Monitoring</span><small>7</small></button>
+          <button type="button" role="tab" aria-selected="false" data-g="2"><span data-i18n="fl.g2">Incidents</span><small>5</small></button>
+          <button type="button" role="tab" aria-selected="false" data-g="3"><span data-i18n="fl.g3">Alert channels</span><small>2</small></button>
+          <button type="button" role="tab" aria-selected="false" data-g="4"><span data-i18n="fl.g4">Status pages</span><small>5</small></button>
+          <button type="button" role="tab" aria-selected="false" data-g="5"><span data-i18n="fl.g5">Automation</span><small>3</small></button>
+          <button type="button" role="tab" aria-selected="false" data-g="6"><span data-i18n="fl.g6">Teams and account</span><small>4</small></button>
         </div>
         <div>
           <ul class="panel on" role="tabpanel" data-g="1">
-            <li data-i18n="fl.g1i1">HTTP / HTTPS チェック</li>
-            <li data-i18n="fl.g1i2">TCP ポート、DNS、PostgreSQL、MySQL、Redis</li>
-            <li data-i18n="fl.g1i3">cron ジョブやワーカー向けのハートビート監視</li>
-            <li data-i18n="fl.g1i4">キーワードの有無、期待ステータス、メソッドとヘッダーの指定</li>
-            <li data-i18n="fl.g1i5">応答遅延のしきい値アラート</li>
-            <li data-i18n="fl.g1i6">最短 1 分間隔、連続失敗しきい値の設定</li>
-            <li data-i18n="fl.g1i7">一時停止と再開、JSON のインポート／エクスポート</li>
+            <li data-i18n="fl.g1i1">HTTP and HTTPS checks</li>
+            <li data-i18n="fl.g1i2">TCP port, DNS, PostgreSQL, MySQL and Redis</li>
+            <li data-i18n="fl.g1i3">Heartbeat monitors for cron jobs and workers</li>
+            <li data-i18n="fl.g1i4">Keyword present or absent, expected status, custom method and headers</li>
+            <li data-i18n="fl.g1i5">Slow-response threshold alerts</li>
+            <li data-i18n="fl.g1i6">Checks as often as every minute, with a failure threshold</li>
+            <li data-i18n="fl.g1i7">Pause and resume, JSON import and export</li>
           </ul>
           <ul class="panel" role="tabpanel" data-g="2">
-            <li data-i18n="fl.g2i1">インシデントを自動で作成・解決</li>
-            <li data-i18n="fl.g2i2">手動のインシデントと進捗更新（調査中から解決まで）</li>
-            <li data-i18n="fl.g2i3">インシデントを確認し、対応者を記録</li>
-            <li data-i18n="fl.g2i4">アラートを止める計画メンテナンス枠</li>
-            <li data-i18n="fl.g2i5">送信に失敗したアラートは再試行され、履歴も保存</li>
+            <li data-i18n="fl.g2i1">Incidents open and resolve automatically</li>
+            <li data-i18n="fl.g2i2">Manual incidents with status updates, from investigating to resolved</li>
+            <li data-i18n="fl.g2i3">Acknowledge incidents; the responder is recorded</li>
+            <li data-i18n="fl.g2i4">Scheduled maintenance windows that silence alerts</li>
+            <li data-i18n="fl.g2i5">Failed alert deliveries are retried; full alert log</li>
           </ul>
           <ul class="panel" role="tabpanel" data-g="3">
-            <li data-i18n="fl.g3i1">Slack、Lark、Telegram、PagerDuty、メール、Webhook</li>
-            <li data-i18n="fl.g3i2">監視ごとに通知先を選択</li>
+            <li data-i18n="fl.g3i1">Slack, Lark, Telegram, PagerDuty, email and webhooks</li>
+            <li data-i18n="fl.g3i2">Choose which channels each monitor alerts</li>
           </ul>
           <ul class="panel" role="tabpanel" data-g="4">
-            <li data-i18n="fl.g4i1">グループ化されたコンポーネントと 90 日間の履歴</li>
-            <li data-i18n="fl.g4i2">インシデントのタイムラインとメール購読</li>
-            <li data-i18n="fl.g4i3">ライト／ダーク／自動テーマ、応答時間の表示は任意</li>
-            <li data-i18n="fl.g4i4">RSS フィード、SVG ステータスバッジ、埋め込み用サマリー</li>
-            <li data-i18n="fl.g4i5">ヘッダーに自社サイトへのリンクを任意で追加</li>
+            <li data-i18n="fl.g4i1">Grouped components with 90-day history</li>
+            <li data-i18n="fl.g4i2">Incident timeline and email subscribers</li>
+            <li data-i18n="fl.g4i3">Light, dark or automatic theme; optional response times</li>
+            <li data-i18n="fl.g4i4">RSS feed, SVG status badge and embeddable summary</li>
+            <li data-i18n="fl.g4i5">Optional link to your own website in the header</li>
           </ul>
           <ul class="panel" role="tabpanel" data-g="5">
-            <li data-i18n="fl.g5i1">アプリの操作はすべて REST API から</li>
-            <li data-i18n="fl.g5i2">スクリプト、Terraform、CI 向けの API キー</li>
-            <li data-i18n="fl.g5i3">OAuth 対応の MCP サーバー。ワークスペースやプロジェクト単位で範囲指定</li>
+            <li data-i18n="fl.g5i1">REST API for everything the app does</li>
+            <li data-i18n="fl.g5i2">API keys for scripts, Terraform and CI</li>
+            <li data-i18n="fl.g5i3">MCP server with OAuth, scoped to workspaces or projects</li>
           </ul>
           <ul class="panel" role="tabpanel" data-g="6">
-            <li data-i18n="fl.g6i1">ワークスペースとプロジェクト。オーナー・管理者・メンバーの権限</li>
-            <li data-i18n="fl.g6i2">メール招待、GitHub ログイン、2 段階認証</li>
-            <li data-i18n="fl.g6i3">英語・中国語の UI、アカウントデータのエクスポート</li>
-            <li data-i18n="fl.g6i4">Cloudflare Workers と Postgres でセルフホスト可能、MIT ライセンス</li>
+            <li data-i18n="fl.g6i1">Workspaces and projects, with owner, admin and member roles</li>
+            <li data-i18n="fl.g6i2">Email invitations, GitHub sign-in and two-step verification</li>
+            <li data-i18n="fl.g6i3">English and Chinese app, account data export</li>
+            <li data-i18n="fl.g6i4">Self-host on Cloudflare Workers and Postgres, MIT licensed</li>
           </ul>
         </div>
       </div>
@@ -658,17 +658,17 @@ html,body{overflow-x:clip}
 <section>
   <div class="wrap">
     <div class="center rv">
-      <span class="eyebrow" data-i18n="cmp.eyebrow">比較</span>
-      <h2 data-i18n="cmp.title">チームが乗り換える理由</h2>
+      <span class="eyebrow" data-i18n="cmp.eyebrow">Side by side</span>
+      <h2 data-i18n="cmp.title">Why teams switch</h2>
     </div>
     <div class="tbl-w rv"><div class="tbl">
-      <div class="tr h"><div></div><div data-i18n="cmp.c1">ホスト型SaaS</div><div data-i18n="cmp.c2">一般的なセルフホスト</div><div class="us">OpenUptime</div></div>
-      <div class="tr"><div data-i18n="cmp.r1">サーバー運用が不要</div><div><span class="m y" aria-label="yes"></span></div><div><span class="m n" aria-label="no"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
-      <div class="tr"><div data-i18n="cmp.r2">公開ステータスページを標準搭載</div><div><span class="m y" aria-label="yes"></span></div><div><span class="m p" aria-label="partly"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
-      <div class="tr"><div data-i18n="cmp.r3">完全なREST API</div><div><span class="m y" aria-label="yes"></span></div><div><span class="m p" aria-label="partly"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
-      <div class="tr"><div data-i18n="cmp.r4">データは手元に残る</div><div><span class="m n" aria-label="no"></span></div><div><span class="m y" aria-label="yes"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
-      <div class="tr"><div data-i18n="cmp.r5">セルフホストは無料</div><div><span class="m n" aria-label="no"></span></div><div><span class="m y" aria-label="yes"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
-      <div class="tr"><div data-i18n="cmp.r6">AIエージェント向けMCPサーバーを内蔵</div><div><span class="m p" aria-label="partly"></span></div><div><span class="m n" aria-label="no"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
+      <div class="tr h"><div></div><div data-i18n="cmp.c1">Hosted SaaS</div><div data-i18n="cmp.c2">Typical self-hosted</div><div class="us">OpenUptime</div></div>
+      <div class="tr"><div data-i18n="cmp.r1">No servers to maintain</div><div><span class="m y" aria-label="yes"></span></div><div><span class="m n" aria-label="no"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
+      <div class="tr"><div data-i18n="cmp.r2">Public status pages included</div><div><span class="m y" aria-label="yes"></span></div><div><span class="m p" aria-label="partly"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
+      <div class="tr"><div data-i18n="cmp.r3">Complete REST API</div><div><span class="m y" aria-label="yes"></span></div><div><span class="m p" aria-label="partly"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
+      <div class="tr"><div data-i18n="cmp.r4">Your data stays with you</div><div><span class="m n" aria-label="no"></span></div><div><span class="m y" aria-label="yes"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
+      <div class="tr"><div data-i18n="cmp.r5">Free to self-host</div><div><span class="m n" aria-label="no"></span></div><div><span class="m y" aria-label="yes"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
+      <div class="tr"><div data-i18n="cmp.r6">Built-in MCP server for AI agents</div><div><span class="m p" aria-label="partly"></span></div><div><span class="m n" aria-label="no"></span></div><div class="us"><span class="m y" aria-label="yes"></span></div></div>
     </div></div>
   </div>
 </section>
@@ -677,26 +677,26 @@ html,body{overflow-x:clip}
 <section class="alt">
   <div class="wrap">
     <div class="head rv">
-      <span class="eyebrow" data-i18n="ba.eyebrow">朝の景色が変わる</span>
-      <h2 data-i18n="ba.title">「知らされる」から「先に知る」へ</h2>
+      <span class="eyebrow" data-i18n="ba.eyebrow">A different morning</span>
+      <h2 data-i18n="ba.title">From being told by users to knowing first</h2>
     </div>
     <div class="two rv">
       <div class="ba">
-        <h3 data-i18n="ba.before">これまで</h3>
+        <h3 data-i18n="ba.before">Before</h3>
         <ul>
-          <li data-i18n="ba.b1">深夜2時、顧客からの連絡で初めて障害に気づく</li>
-          <li data-i18n="ba.b2">ステータスページは手動更新で、更新されないことも</li>
-          <li data-i18n="ba.b3">自前の監視がサーバーごと落ちて、障害に気づけない</li>
-          <li data-i18n="ba.b4">月末の請求を見て、初めて監視のコストを知る</li>
+          <li data-i18n="ba.b1">You find out at 2 a.m. because a customer pings you</li>
+          <li data-i18n="ba.b2">The status page is updated by hand, if at all</li>
+          <li data-i18n="ba.b3">Your self-hosted monitor goes down with the server it runs on</li>
+          <li data-i18n="ba.b4">The monitoring bill arrives at month end</li>
         </ul>
       </div>
       <div class="ba after">
-        <h3 data-i18n="ba.after">OpenUptimeなら</h3>
+        <h3 data-i18n="ba.after">With OpenUptime</h3>
         <ul>
-          <li data-i18n="ba.a1">失敗のしきい値に達した瞬間にSlackが鳴る</li>
-          <li data-i18n="ba.a2">ステータスページが自動で切り替わり、時系列も残る</li>
-          <li data-i18n="ba.a3">監視をコードで管理し、サービスと一緒にリリース</li>
-          <li data-i18n="ba.a4">WorkerとPostgresだけ。コストは自分で決められる</li>
+          <li data-i18n="ba.a1">Slack lights up the moment the failure threshold is hit</li>
+          <li data-i18n="ba.a2">The status page flips on its own, with a timeline</li>
+          <li data-i18n="ba.a3">Monitors as code, shipped with the service</li>
+          <li data-i18n="ba.a4">Workers plus a Postgres you own. You decide what it costs.</li>
         </ul>
       </div>
     </div>
@@ -708,15 +708,15 @@ html,body{overflow-x:clip}
   <div class="wrap">
     <div class="open-h rv">
       <div>
-        <span class="eyebrow g" data-i18n="open.eyebrow">オープンに開発</span>
-        <h2 data-i18n="open.title">コードもロードマップも議論も、すべて公開</h2>
+        <span class="eyebrow g" data-i18n="open.eyebrow">Built in the open</span>
+        <h2 data-i18n="open.title">Code, roadmap and discussions are all public</h2>
       </div>
-      <p class="lead" data-i18n="open.lead">監視ツールは、最悪の日にこそ信頼できなければなりません。だから、あらゆる判断を見える場所で行います。</p>
+      <p class="lead" data-i18n="open.lead">A monitoring tool has to be trustworthy on your worst day. So every decision happens where you can see it.</p>
     </div>
     <div class="three rv">
-      <div class="fact"><b>MIT</b><span data-i18n="open.f1">ライセンス。商用利用、改変、再配布が自由です。</span></div>
-      <div class="fact"><b class="g">0</b><span data-i18n="open.f2">ソフトウェアに組み込まれたテレメトリ。外部への送信はありません。ページ解析は有効にした場合のみ動作します。</span></div>
-      <div class="fact"><b data-i18n="open.f3b">無料</b><span data-i18n="open.f3">でセルフホストできます。ご自身の Cloudflare アカウントと Postgres、または Docker で動かせます。</span></div>
+      <div class="fact"><b>MIT</b><span data-i18n="open.f1">Licensed for commercial use, modification and redistribution.</span></div>
+      <div class="fact"><b class="g">0</b><span data-i18n="open.f2">Telemetry in the software. Nothing phones home; page analytics are off unless you turn them on.</span></div>
+      <div class="fact"><b data-i18n="open.f3b">Free</b><span data-i18n="open.f3">to self-host. Bring your own Cloudflare account and Postgres, or run it in Docker.</span></div>
     </div>
     <a class="clone rv" href="https://github.com/becoolme/openuptime"><svg width="20" height="20" viewBox="0 0 24 24" fill="#fff" aria-hidden="true"><path d="M12 .5a11.5 11.5 0 0 0-3.64 22.41c.58.1.79-.25.79-.56v-2c-3.2.7-3.88-1.37-3.88-1.37-.52-1.33-1.28-1.69-1.28-1.69-1.05-.71.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.25 5.68.41.36.78 1.06.78 2.14v3.17c0 .31.21.67.8.56A11.5 11.5 0 0 0 12 .5z"/></svg><span><span class="p">$</span> git clone github.com/becoolme/openuptime</span><em>GitHub →</em></a>
   </div>
@@ -726,11 +726,11 @@ html,body{overflow-x:clip}
 <section class="final">
   <div class="final-bars" aria-hidden="true"><i style="height:30%"></i><i style="height:67%"></i><i style="height:34%"></i><i style="height:71%"></i><i style="height:38%"></i><i style="height:75%"></i><i style="height:42%"></i><i style="height:79%"></i><i style="height:46%"></i><i style="height:83%"></i><i style="height:50%"></i><i style="height:87%"></i><i style="height:54%"></i><i style="height:91%"></i><i style="height:58%"></i><i style="height:95%"></i><i style="height:62%"></i><i style="height:99%"></i><i style="height:66%"></i><i style="height:33%"></i><i style="height:70%"></i><i style="height:37%"></i><i style="height:74%"></i><i style="height:41%;background:#e0a325"></i><i style="height:78%"></i><i style="height:45%"></i><i style="height:82%"></i><i style="height:49%"></i><i style="height:86%"></i><i style="height:53%"></i><i style="height:90%"></i><i style="height:57%"></i><i style="height:94%"></i><i style="height:61%"></i><i style="height:98%"></i><i style="height:65%"></i><i style="height:32%"></i><i style="height:69%"></i><i style="height:36%"></i><i style="height:73%"></i><i style="height:40%"></i><i style="height:77%;background:#d93a3a"></i><i style="height:44%"></i><i style="height:81%"></i><i style="height:48%"></i><i style="height:85%"></i><i style="height:52%"></i><i style="height:89%"></i><i style="height:56%"></i><i style="height:93%"></i><i style="height:60%"></i><i style="height:97%"></i><i style="height:64%"></i><i style="height:31%"></i><i style="height:68%"></i><i style="height:35%"></i><i style="height:72%"></i><i style="height:39%"></i><i style="height:76%"></i><i style="height:43%"></i></div>
   <div class="wrap rv">
-    <h2 data-i18n="fin.title">サーバーが落ちても、監視は落ちない</h2>
-    <p class="lead" data-i18n="fin.lead">Cloudflare にデプロイ、または Docker でどこでも動かせます。</p>
+    <h2 data-i18n="fin.title">Monitoring that stays up when your servers don’t</h2>
+    <p class="lead" data-i18n="fin.lead">Deploy to Cloudflare, or run anywhere with Docker.</p>
     <div class="cta-row">
-      <a class="btn go" href="/app"><span data-i18n="fin.cta1">今すぐ試す</span><span aria-hidden="true">→</span></a>
-      <a class="btn" href="/docs" data-i18n="fin.cta2">ドキュメントを読む</a>
+      <a class="btn go" href="/app"><span data-i18n="fin.cta1">Try it now</span><span aria-hidden="true">→</span></a>
+      <a class="btn" href="/docs" data-i18n="fin.cta2">Read the docs</a>
     </div>
   </div>
 </section>
@@ -741,14 +741,14 @@ html,body{overflow-x:clip}
     <div class="f-grid">
       <div>
         <a class="logo" href="#top"><span class="logo-mark"><svg viewBox="0 0 24 24" fill="none"><path d="M3 12h4l2.5-6 4 12 2.5-6H21" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>OpenUptime</a>
-        <p data-i18n="ft.tag">Cloudflare WorkersとPostgres、またはDocker向けの、オープンソースのUptime監視とステータスページ。</p>
+        <p data-i18n="ft.tag">Open source uptime monitor and status pages for Cloudflare Workers and Postgres, or Docker.</p>
         <a class="f-status" id="f-status" href="/status/openuptime" hidden><i></i><span id="f-status-t"></span></a>
       </div>
-      <div><h4 data-i18n="ft.product">プロダクト</h4><a href="#features" data-i18n="nav.features">機能</a><a href="/ios" data-i18n="ft.ios">iOS アプリ</a><a href="/alternatives" data-i18n="ft.alt">代替ツールとの比較</a><a href="/for" data-i18n="ft.for">ユースケース</a><a href="/status/openuptime" id="ft-status" data-i18n="ft.status" hidden>システム状況</a></div>
-      <div><h4 data-i18n="ft.dev">開発者</h4><a href="/docs" data-i18n="ft.docs">ドキュメント</a><a href="/docs/api" data-i18n="ft.api">APIリファレンス</a><a href="/docs/mcp">MCP</a><a href="/docs/self-host" data-i18n="ft.selfhost">セルフホスト</a><a href="/docs/embed" data-i18n="ft.embed">ステータスを埋め込む</a><a href="/changelog" data-i18n="ft.changelog">更新履歴</a><a href="https://github.com/becoolme/openuptime">GitHub</a><a href="https://github.com/becoolme/openuptime/blob/main/CONTRIBUTING.md" data-i18n="ft.contrib">コントリビュート</a></div>
-      <div><h4 data-i18n="ft.comm">コミュニティ</h4><a href="https://github.com/becoolme/openuptime/blob/main/SECURITY.md" data-i18n="ft.sec">セキュリティ</a><a href="/privacy" data-i18n="ft.priv">プライバシー</a><a href="/terms" data-i18n="ft.terms">利用規約</a></div>
+      <div><h4 data-i18n="ft.product">Product</h4><a href="#features" data-i18n="nav.features">Features</a><a href="/ios" data-i18n="ft.ios">iOS app</a><a href="/alternatives" data-i18n="ft.alt">Alternatives</a><a href="/for" data-i18n="ft.for">Use cases</a><a href="/status/openuptime" id="ft-status" data-i18n="ft.status" hidden>System status</a></div>
+      <div><h4 data-i18n="ft.dev">Developers</h4><a href="/docs" data-i18n="ft.docs">Docs</a><a href="/docs/api" data-i18n="ft.api">API reference</a><a href="/docs/mcp">MCP</a><a href="/docs/self-host" data-i18n="ft.selfhost">Self-host</a><a href="/docs/embed" data-i18n="ft.embed">Embed status</a><a href="/changelog" data-i18n="ft.changelog">Changelog</a><a href="https://github.com/becoolme/openuptime">GitHub</a><a href="https://github.com/becoolme/openuptime/blob/main/CONTRIBUTING.md" data-i18n="ft.contrib">Contributing</a></div>
+      <div><h4 data-i18n="ft.comm">Community</h4><a href="https://github.com/becoolme/openuptime/blob/main/SECURITY.md" data-i18n="ft.sec">Security</a><a href="/privacy" data-i18n="ft.priv">Privacy</a><a href="/terms" data-i18n="ft.terms">Terms</a></div>
     </div>
-    <div class="f-bot"><span data-i18n="ft.legal">© 2026 OpenUptime contributors · MITライセンス</span><span data-i18n="ft.built">オープンに開発中。</span>
+    <div class="f-bot"><span data-i18n="ft.legal">© 2026 OpenUptime contributors · MIT License</span><span data-i18n="ft.built">Built in the open.</span>
   <div class="lang" id="lang-wrap">
     <button type="button" class="lang-btn" id="lang" aria-label="Language" aria-haspopup="menu" aria-expanded="false">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></svg>

@@ -1,4 +1,4 @@
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
 import { AuthShell } from "./AuthShell";
@@ -45,7 +45,8 @@ const SCOPE_TEXT: Record<string, string> = {
 };
 
 /** Consent screen an agent (MCP client) sends the user to, and the workspace picker that can come before it. */
-export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }) {
+export default function OAuthConsent({ mode, lang }: { mode: "consent" | "workspace"; lang?: Locale }) {
+  const t = useT(lang);
   const [client, setClient] = useState<Client | null>(null);
   const [scopes, setScopes] = useState<string[]>([]);
   const [spaces, setSpaces] = useState<Workspace[]>([]);
@@ -129,7 +130,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
   const name = client?.name ?? client?.client_name ?? t("An application");
 
   return (
-    <AuthShell side="login">
+    <AuthShell side="login" lang={lang}>
       {mode === "workspace" ? (
         <>
           <h1 className="serif consent-h">{t("Choose what {app} can access").replace("{app}", name)}</h1>

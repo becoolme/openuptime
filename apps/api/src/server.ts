@@ -117,8 +117,13 @@ try {
 const honoListener = getRequestListener((req) => app.fetch(req, env));
 const isApi = (url = "") => /^\/(api|internal|health|\.well-known)(\/|\?|$)/.test(url);
 
+// report-only CSP on every web response, static or rendered: same policy the Cloudflare deployment serves
+// (apps/web/src/lib/csp.ts, apps/web/public/_headers — the guard test keeps the copies identical)
+const CSP_REPORT_ONLY = "default-src 'self'; script-src 'self' 'unsafe-inline' https://challenges.cloudflare.com https://plausible.io; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' data: https://fonts.gstatic.com; img-src 'self' data: https:; connect-src 'self' https://challenges.cloudflare.com https://plausible.io; frame-src 'self' https://challenges.cloudflare.com; worker-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; report-uri /api/csp-report";
+
 const server = createServer((req, res) => {
   if (isApi(req.url) || !astro || !assets) return void honoListener(req, res);
+  res.setHeader("content-security-policy-report-only", CSP_REPORT_ONLY);
   // hashed /_astro files are immutable; sirv answers other static files and falls through for SSR routes
   assets(req, res, () => astro!(req, res, (err) => {
     res.statusCode = err ? 500 : 404;

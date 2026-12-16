@@ -42,6 +42,13 @@ const { title = "OpenUptime", router = true, noindex = false, description = "" }
           if (lg !== "zh-CN") lg = "en";
         }
         document.documentElement.lang = lg;
+        if (lg === "zh-CN") {
+          // Chinese pages need Noto Sans SC; English pages never pay for the CJK font stack
+          var fl = document.createElement("link");
+          fl.rel = "stylesheet";
+          fl.href = "https://fonts.googleapis.com/css2?family=Noto+Sans+SC:wght@400;500;600;700&display=swap";
+          document.head.appendChild(fl);
+        }
         if (pm && pm[1] === "zh-Hans") {
           // links written as /app, /login ... keep the visitor inside their language; a link with hreflang (the language
           // menu) already names its language
@@ -78,7 +85,8 @@ const { title = "OpenUptime", router = true, noindex = false, description = "" }
       });
     </script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif&family=Noto+Sans+SC:wght@400;500;600;700&display=swap" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&family=Instrument+Serif&display=swap" />
   </head>
   <body><slot /></body>
 </html>

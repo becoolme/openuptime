@@ -150,6 +150,26 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   });
   app.on(["GET", "POST"], "/api/auth/*", (c) => c.get("auth").handler(c.req.raw));
 
+  // CSP violation reports from the report-only policy the web pages carry. Answers fast and never stores or logs
+  // query strings: page URLs can carry tokens (password reset, OAuth).
+  app.post("/api/csp-report", async (c) => {
+    if (Number(c.req.header("content-length") ?? 0) > 8192) return c.json({ error: "Report too large" }, 413);
+    const body = (await c.req.json().catch(() => null)) as { "csp-report"?: Record<string, unknown> } | null;
+    const report = body?.["csp-report"];
+    if (!report) return c.body(null, 204);
+    const safe = (u: unknown) => {
+      if (typeof u !== "string" || !u) return "";
+      try {
+        const x = new URL(u);
+        return `${x.host}${x.pathname}`.slice(0, 120);
+      } catch {
+        return u.replace(/\?.*$/, "").slice(0, 120);
+      }
+    };
+    console.log(`csp-report: ${String(report["violated-directive"] ?? "?").slice(0, 60)} on ${safe(report["document-uri"])} blocked ${safe(report["blocked-uri"]) || "(inline)"}`);
+    return c.body(null, 204);
+  });
+
   // public
   app.route("/api/public/status", publicStatus);
   app.on(["GET", "POST"], "/api/heartbeat/:token", async (c) => {

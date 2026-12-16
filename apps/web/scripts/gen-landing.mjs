@@ -1,12 +1,14 @@
-// Builds one landing page per language from public/index.html (English, with the dictionaries in its inline script):
-// public/zh-Hans.html, public/ja.html, public/es.html. Real files per language so crawlers get the translated text,
-// <html lang>, canonical and hreflang without running JavaScript. Run by `predev` / `prebuild`.
+// Builds one landing page per language from landing/index.html (the English template, with the dictionaries in its
+// inline script): public/index.html, public/zh-Hans.html, public/ja.html, public/es.html. Real files per language so
+// crawlers get the translated text, <html lang>, canonical and hreflang without running JavaScript. Run by
+// `predev` / `prebuild`. Everything written into public/ is a generated artifact and gitignored — the template
+// is never rewritten, so the working tree stays clean.
 import { readFileSync, writeFileSync, rmSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..", "public");
-const src = readFileSync(join(root, "index.html"), "utf8");
+const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "landing", "index.html"), "utf8");
 // The public origin of the site, set when building a deployment that has one (the hosted build sets
 // SITE_ORIGIN=https://openuptime.app). Without it the pages carry no canonical / hreflang / og:image / sitemap,
 // so a self-hosted copy never claims to be a duplicate of someone else's domain.
@@ -58,10 +60,15 @@ function headTags(html, loc) {
   return tags.filter(Boolean).join("\n");
 }
 
+// the template loads only the latin font stack; pages with CJK text swap in the full font URL
+const FONT_LATIN = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&display=swap";
+const FONT_CJK = "https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&family=Geist+Mono:wght@400;500&family=Noto+Sans+SC:wght@400;500;600;700&display=swap";
+
 function build(loc) {
   const d = T[loc.code];
   // the source already carries the English canonical + alternates: drop them so each page ends with exactly its own
   let html = src.replace(STRIP, "");
+  if (loc.code === "zh-CN" || loc.code === "ja") html = html.replace(FONT_LATIN, FONT_CJK);
   html = html.replace(/<html lang="[^"]*"/, `<html lang="${loc.code}"`);
   if (d.title) html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${esc(d.title)}</title>`);
   if (d.desc) html = html.replace(/(<meta name="description" content=")[^"]*(")/, `$1${esc(d.desc)}$2`);
@@ -76,10 +83,10 @@ function build(loc) {
   return html;
 }
 
-// the English page gets canonical + alternates too (it is the source file, so patch it once, idempotently)
+// the English page gets canonical + alternates too, generated into public/ like the localized outputs
 let en = src.replace(STRIP, "");
 en = en.replace("</head>", `${headTags(en, { path: "/" })}\n</head>`);
-if (en !== src) writeFileSync(join(root, "index.html"), en);
+writeFileSync(join(root, "index.html"), en);
 
 for (const loc of LOCALES) writeFileSync(join(root, `${loc.file}.html`), build(loc));
 // sitemap.xml and the Sitemap line of robots.txt need absolute URLs, so they exist only when the origin is known

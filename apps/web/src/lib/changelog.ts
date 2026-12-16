@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "web-platform-hardening", date: "2026-12-15", edition: "community",
+    title: { en: "Faster, harder web pages", zh: "更快、更安全的网页" },
+    summary: { en: "Sign-in pages render on the server in your language, English pages skip the Chinese font download, and pages carry a report-only content security policy.", zh: "登录类页面改由服务器按你的语言直接渲染，英文页面不再下载中文字体，全站页面带上了仅报告模式的内容安全策略。" },
+    points: [
+      { en: "Sign in, sign up, password reset and invitations open with real server-rendered content instead of a blank page, and their titles come in the page's language.", zh: "登录、注册、找回密码和邀请页面现在直接渲染出真实内容，不再先白屏等待脚本，页面标题也会随语言显示。" },
+      { en: "The theme switch no longer reloads the page, so a half-filled form keeps what you typed.", zh: "切换深浅色不再刷新页面，填了一半的表单内容不会丢失。" },
+      { en: "English and Spanish pages no longer download the Chinese font stack; only Chinese and Japanese pages load it.", zh: "英文和西班牙文页面不再下载中文字体，只有中文和日文页面才会加载。" },
+      { en: "Pages carry a report-only content security policy and reports go to /api/csp-report, preparing an enforcing policy without breaking anything.", zh: "全站页面带上了仅报告模式的内容安全策略，报告发送到 /api/csp-report，为将来正式启用做准备，期间不影响任何功能。" },
+      { en: "The status embed badge only ever links to http(s) addresses.", zh: "状态嵌入徽章只会链接到 http(s) 地址。" },
+    ],
+  },
+  {
     id: "status-pages-all-projects", date: "2026-12-11", edition: "community",
     title: { en: "Status pages and hourly uptime in one request", zh: "一次请求读取状态页和每小时可用率" },
     summary: { en: "The status page list works across all projects, and the monitor list carries uptime for each of the last 24 hours.", zh: "状态页列表现在可以跨所有项目读取，监控列表也带上了最近 24 小时每小时的可用率。" },

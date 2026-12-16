@@ -14,7 +14,9 @@ if (!locale) return new Response("Not found", { status: 404 });
 const assets = import.meta.env.PROD ? (env as { ASSETS?: { fetch: typeof fetch } }).ASSETS : undefined;
 // Docker: the public origin is not reachable from inside the container, the same process answers on loopback
 const loopback = typeof process !== "undefined" ? process.env.API_ORIGIN : undefined;
-const get = (path: string) => (assets ? assets.fetch(new URL(path, Astro.url)) : fetch(new URL(path, loopback && !import.meta.env.DEV ? loopback : Astro.url)));
+// the language travels in a header so server-rendered pages (login, status, ...) render in it directly
+const langHeaders = locale === "zh-Hans" ? { "x-ou-lang": "zh-CN" } : undefined;
+const get = (path: string) => (assets ? assets.fetch(new URL(path, Astro.url)) : fetch(new URL(path, loopback && !import.meta.env.DEV ? loopback : Astro.url), { headers: langHeaders }));
 
 if (!known.includes(locale)) {
   // not a language prefix: any unknown address ends up here, so answer with the 404 page
