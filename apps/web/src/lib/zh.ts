@@ -159,6 +159,7 @@ export const zh: Record<string, string> = {
   "Stay connected without asking you again": "保持连接，无需再次询问",
   "Know which account this is": "识别这是哪个账号",
   Allow: "允许", Deny: "拒绝", "You can revoke access at any time from your account settings.": "你可以随时在账户设置中撤销访问。",
+  "The authorization server returned an unexpected redirect": "授权服务器返回了意外的重定向地址",
   "Authorized agents": "已授权的 Agent", "Apps you let manage OpenUptime on your behalf (MCP / OAuth).": "你授权代为管理 OpenUptime 的应用（MCP / OAuth）。",
   "DNS record type": "DNS 记录类型", "Expected DNS value (optional)": "期望 DNS 值（可选）", "DNS value match": "DNS 值匹配方式", "Exact value": "完全匹配", "Contains text": "包含文本",
   "Leave empty to accept any record of this type. TXT includes quotes; MX includes priority, e.g. 10 mail.example.com.": "留空时接受此类型的任意记录。TXT 包含引号；MX 包含优先级，例如 10 mail.example.com。",

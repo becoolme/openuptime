@@ -41,13 +41,15 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
       userId = grant.userId;
       fromKey = true;
       // an agent may be given several workspaces (or all of them): it says which one it works in per request
-      const asked = c.req.header("x-workspace-id");
+      const workspaceHeader = c.req.header("x-workspace-id");
+      const asked = workspaceHeader?.trim() || undefined;
       if (grant.all) {
+        if (!asked) throw new HTTPException(403, { message: "This authorization covers every workspace; send the x-workspace-id header" });
         granted = "all";
         orgId = asked;
       } else {
         granted = new Map(grant.workspaces.map((w) => [w.id, w.projects?.length ? w.projects.filter((p) => UUID.test(p)) : null]));
-        orgId = asked ?? grant.workspaces[0]?.id;
+        orgId = workspaceHeader === undefined ? grant.workspaces[0]?.id : asked;
         if (!orgId || !granted.has(orgId)) throw new HTTPException(403, { message: "This authorization does not include that workspace" });
         scope = granted.get(orgId) ?? null;
         if (scope && !scope.length) throw new HTTPException(403, { message: "This authorization has no valid projects" });

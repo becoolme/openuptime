@@ -1,7 +1,8 @@
 import { Hono } from "hono";
+import { exportJWK, generateKeyPair, SignJWT } from "jose";
 import { describe, expect, it } from "vitest";
 import type { AppEnv } from "./env";
-import { rejectInAllProjects, requireManager, uuidParams } from "./middleware";
+import { rejectInAllProjects, requireManager, requireOrg, uuidParams } from "./middleware";
 
 const call = async (role: string | null) => {
   const app = new Hono<AppEnv>();
@@ -57,5 +58,77 @@ describe("rejectInAllProjects", () => {
     for (const m of ["POST", "PUT", "PATCH", "DELETE"]) expect(await run(true, m)).toEqual([400, "Choose a project"]);
     expect((await run(true, "GET"))[0]).toBe(204);
     for (const m of ["GET", "POST", "PATCH", "DELETE"]) expect((await run(false, m))[0]).toBe(204);
+  });
+});
+
+describe("requireOrg with OAuth workspace grants", () => {
+  const ORIGIN = "http://localhost:8787";
+
+  async function fixture(claims: Record<string, unknown> = { scope: "mcp:read", all_workspaces: true, azp: "client-1" }) {
+    const { publicKey, privateKey } = await generateKeyPair("RS256");
+    const jwk = await exportJWK(publicKey);
+    jwk.kid = "middleware-test";
+    jwk.alg = "RS256";
+    const token = await new SignJWT(claims)
+      .setProtectedHeader({ alg: "RS256", kid: "middleware-test" })
+      .setSubject("user-1")
+      .setIssuer(`${ORIGIN}/api/auth`)
+      .setAudience(`${ORIGIN}/api/mcp`)
+      .setIssuedAt()
+      .setExpirationTime("5m")
+      .sign(privateKey);
+    const repoCalls: string[] = [];
+    const repo = {
+      hasOAuthConsent: async () => true,
+      isMember: async () => true,
+      anyWorkspaceOf: async () => {
+        repoCalls.push("anyWorkspaceOf");
+        return "fallback-workspace";
+      },
+      resolveProject: async () => "project-1",
+    };
+    const auth = { api: { getSession: async () => null, getJwks: async () => ({ keys: [jwk] }) } };
+    const app = new Hono<AppEnv>();
+    app.use("*", async (c, next) => {
+      c.set("repo", repo as never);
+      c.set("auth", auth as never);
+      await next();
+    });
+    app.get("/x", requireOrg, (c) => c.json({ orgId: c.get("orgId"), grant: c.get("workspaceGrant") }));
+    app.onError((e, c) => {
+      const status = (e as { status?: number }).status;
+      return c.json({ error: e.message }, status === 401 || status === 403 ? status : 500);
+    });
+    const request = (headers: Record<string, string>) =>
+      app.fetch(new Request(`${ORIGIN}/x`, { headers: { ...headers, authorization: `Bearer ${token}` } }), { BETTER_AUTH_URL: ORIGIN } as never);
+    return { request, repoCalls };
+  }
+
+  it("refuses to fall back to an arbitrary workspace when none is named", async () => {
+    const { request, repoCalls } = await fixture();
+    const res = await request({});
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: "This authorization covers every workspace; send the x-workspace-id header" });
+    expect(repoCalls).toEqual([]);
+  });
+
+  it("treats a blank workspace header as no choice", async () => {
+    const { request } = await fixture();
+    expect((await request({ "x-workspace-id": "  " })).status).toBe(403);
+  });
+
+  it("does not turn a blank explicit workspace into the fallback of a limited grant", async () => {
+    const { request } = await fixture({ scope: "mcp:read", azp: "client-1", workspaces: [{ id: "workspace-1" }] });
+    expect((await request({ "x-workspace-id": "  " })).status).toBe(403);
+    const implicit = await request({});
+    expect(implicit.status).toBe(200);
+    expect(await implicit.json()).toMatchObject({ orgId: "workspace-1" });
+  });
+
+  it("uses the explicitly named workspace", async () => {
+    const { request } = await fixture();
+    const res = await request({ "x-workspace-id": "workspace-1" });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toMatchObject({ orgId: "workspace-1", grant: "all" });
   });
 });

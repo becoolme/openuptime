@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "oauth-consent-hardening", date: "2026-12-15", edition: "community",
+    title: { en: "Safer agent authorization", zh: "更安全的 Agent 授权" },
+    summary: { en: "Agent authorization now starts with the narrowest access and checks where the browser is sent afterwards.", zh: "Agent 授权现在默认从最窄的访问范围开始，并会检查授权后浏览器被送往的地址。" },
+    points: [
+      { en: "The access picker starts on Selected projects; whole workspaces and all workspaces remain available only when you choose them.", zh: "访问范围选择器现在默认选中“选定的项目”；只有主动选择时，才会授权整个工作区或所有工作区。" },
+      { en: "After consent, the browser only follows the redirect target requested for that client; an unexpected answer shows an error instead of navigating.", zh: "同意授权后，浏览器只会前往该客户端请求的回调地址；如果应答不符，会显示错误而不是继续跳转。" },
+      { en: "An authorization covering every workspace no longer acts in an arbitrary one: the workspace must be chosen explicitly for API and MCP calls.", zh: "覆盖所有工作区的授权不再在任意一个工作区中操作：API 和 MCP 调用必须明确选择工作区。" },
+    ],
+    link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },
+  },
+  {
     id: "workspace-role-matrix", date: "2026-12-15", edition: "community",
     title: { en: "Clear workspace role boundaries", zh: "明确的工作区角色边界" },
     summary: { en: "Creating projects, status pages and maintenance windows now consistently requires the owner or admin role.", zh: "创建项目、状态页和维护窗口现在统一要求所有者或管理员角色。" },
