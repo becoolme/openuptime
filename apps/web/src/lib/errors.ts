@@ -45,6 +45,7 @@ export function errorMessage(error: unknown, fallback = "Something went wrong"):
   const code = typeof e?.code === "string" ? e.code : "";
   const known = code ? (BY_CODE[code] ?? BY_CODE[code.toUpperCase()]) : undefined;
   if (known) return t(known);
+  if ((e as { name?: unknown } | null | undefined)?.name === "TypeError") return t("Could not reach the server. Check your connection and try again.");
   const message = typeof error === "string" ? error : typeof e?.message === "string" ? e.message : "";
   return message ? t(message) : t(fallback);
 }

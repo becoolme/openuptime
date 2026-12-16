@@ -81,11 +81,11 @@ export default function Maintenance() {
           <option value="none">{t("Does not repeat")}</option><option value="daily">{t("Daily")}</option><option value="weekly">{t("Weekly")}</option>
         </select></label>
         {f.frequency !== "none" && <>
-          <label className="fld">{t("Recurrence time zone")}<input className="in" required list="maintenance-time-zones" value={f.timeZone} onChange={(e) => { setF({ ...f, timeZone: e.target.value }); setTimeZoneErr(""); }} placeholder="America/Toronto" aria-invalid={!!timeZoneErr} aria-describedby={`maintenance-time-zone-preview${timeZoneErr ? " maintenance-time-zone-error" : ""}`} /></label>
+          <label className="fld">{t("Recurrence time zone")}<input className="in" required list="maintenance-time-zones" value={f.timeZone} onChange={(e) => { setF({ ...f, timeZone: e.target.value }); setTimeZoneErr(""); }} placeholder="America/Toronto" aria-invalid={!!timeZoneErr} aria-describedby={`maintenance-time-zone-help${timeZoneErr ? " maintenance-time-zone-error" : ""}`} /></label>
           <datalist id="maintenance-time-zones">{timeZones().map((zone) => <option key={zone} value={zone} />)}</datalist>
           {timeZoneErr && <p id="maintenance-time-zone-error" className="err" role="alert">{timeZoneErr}</p>}
-          <p className="muted">{t("Repeats at the first start's local clock time in this zone. Duration stays fixed; skipped spring times move forward and repeated autumn times use the later occurrence.")}</p>
-          <p id="maintenance-time-zone-preview" className="mono">{(() => { try { return fmtDateTime(f.startsAt, { timeZone: f.timeZone }); } catch { return "—"; } })()}</p>
+          <p id="maintenance-time-zone-help" className="muted">{t("Repeats at the first start's local clock time in this zone. Duration stays fixed; skipped spring times move forward and repeated autumn times use the later occurrence.")}</p>
+          <p className="mono">{(() => { try { return fmtDateTime(f.startsAt, { timeZone: f.timeZone }); } catch { return "—"; } })()}</p>
           <label className="fld">{t("Repeat until")}<input className="in" type="datetime-local" required value={f.until} onChange={(e) => setF({ ...f, until: e.target.value })} /></label>
           <p className="muted">{t("Choose an end within 366 days; each window may last up to 24 hours. Skip individual occurrences or cancel the series below.")}</p>
         </>}

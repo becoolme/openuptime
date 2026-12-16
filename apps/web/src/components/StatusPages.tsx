@@ -38,12 +38,12 @@ export default function StatusPages() {
           {[0, 1, 2].map((i) => <div className="card" key={i} aria-hidden="true" style={{ padding: 18 }}><i className="sk" style={{ width: "55%", height: 18 }} /><i className="sk" style={{ width: "80%", marginTop: 12 }} /><i className="sk" style={{ width: "35%", marginTop: 8 }} /></div>)}
         </div>
       )}
-      {pages?.length === 0 ? (
+      {pages !== null && (pages.length === 0 ? (
         <EmptyState title={t("No status pages")} description={t("Publish one in a minute.")}
           action={<button className="btn primary" onClick={() => setOpen(true)}>{t("+ Create a status page")}</button>} />
       ) : (
         <div className="sp-grid">
-          {pages?.map((p) => (
+          {pages.map((p) => (
             <div className="card sp-card" key={p.id}>
               <div className="sp-h">
                 <h3>{p.title}</h3>
@@ -58,7 +58,7 @@ export default function StatusPages() {
             </div>
           ))}
         </div>
-      )}
+      ))}
       {open && <Create onClose={() => setOpen(false)} />}
     </>
   );

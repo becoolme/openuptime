@@ -1036,6 +1036,7 @@ export const zh: Record<string, string> = {
   "Could not load the sign-in options. Check your connection and try again.": "无法加载登录选项。请检查连接后重试。",
   "Try again": "重试",
   "The verification could not load. Check your connection and try again.": "无法加载验证。请检查连接后重试。",
+  "Could not reach the server. Check your connection and try again.": "无法连接服务器。请检查连接后重试。",
   "Verification": "验证",
   "Loading verification…": "正在加载验证…",
   "Monitor not found": "找不到监控",

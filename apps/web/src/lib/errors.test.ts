@@ -7,6 +7,10 @@ describe("API error messages", () => {
     expect(errorMessage({ code: "INVALID_EMAIL_OR_PASSWORD", message: "invalid credentials" })).toBe("Invalid email or password.");
   });
 
+  it("explains a network failure without exposing the browser's English TypeError", () => {
+    expect(errorMessage(new TypeError("Failed to fetch"))).toBe("Could not reach the server. Check your connection and try again.");
+  });
+
   it("keeps an unknown server's words and falls back when there are none", () => {
     expect(errorMessage({ code: "unknown_code", message: "A specific server message." })).toBe("A specific server message.");
     expect(errorMessage(null)).toBe("Something went wrong");

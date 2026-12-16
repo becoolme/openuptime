@@ -142,8 +142,10 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     setCaptchaProblem("");
     loadTurnstile().then(() => {
       const api = turnstileApi();
-      if (gone || !api || !widget.current) return;
+      if (gone || !widget.current) return;
+      if (!api) { setCaptchaState("error"); return; }
       try {
+        widget.current.replaceChildren();
         widgetId.current = api.render(widget.current, {
           sitekey: siteKey,
           callback: (v: string) => { setToken(v); setCaptchaProblem(""); },
@@ -213,7 +215,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
       </AuthShell>
     );
   }
-  if (providersState === "error") {
+  if (providersState === "error" && !login) {
     return (
       <AuthShell side={mode}>
         <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
@@ -224,7 +226,7 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
   }
 
   const github = providers?.github ?? false;
-  const open = providers?.open ?? true;
+  const open = providers?.open ?? providersState !== "error";
   const legal = providers?.legal ?? false;
   const captchaError = captchaProblem || (captchaState === "error" ? t("The verification could not load. Check your connection and try again.") : "");
   const captchaRequired = !login && !!siteKey;
@@ -250,6 +252,9 @@ export default function AuthForm({ mode }: { mode: "login" | "signup" }) {
     <AuthShell side={mode}>
       <h1 className="serif">{t(login ? "Welcome back." : "Start watching.")}</h1>
       <p className="muted auth-sub">{t(login ? "Sign in to see what’s up — and what isn’t." : "Free and open source. Your first monitor in two minutes.")}</p>
+      {providersState === "error" && (
+        <p className="err" role="alert">{t("Could not load the sign-in options. Check your connection and try again.")} <button type="button" className="btn sm" onClick={() => void loadProviders()}>{t("Try again")}</button></p>
+      )}
 
       {login && passkeys && (
         <button type="button" className="btn full auth-oauth" disabled={busy} onClick={withPasskey} style={github ? { marginBottom: 10 } : undefined}>

@@ -73,6 +73,7 @@ export default function MonitorDetail({ id }: { id: string }) {
     }
   };
   useEffect(() => {
+    let active = true;
     loaded.current = false;
     setM(null);
     setProblem(null);
@@ -82,8 +83,9 @@ export default function MonitorDetail({ id }: { id: string }) {
     channelsFor.current = "";
     channelsRequest.current++;
     void load();
-    api.regions().then((r) => setNames(Object.fromEntries(r.regions.map((x) => [x.id, x.name])))).catch((e) => setLoadErr(errorMessage(e)));
-    return pollWhileVisible(() => { void load(); }, 10000);
+    api.regions().then((r) => { if (active) setNames(Object.fromEntries(r.regions.map((x) => [x.id, x.name]))); }).catch((e) => { if (active) setLoadErr(errorMessage(e)); });
+    const stop = pollWhileVisible(() => { void load(); }, 10000);
+    return () => { active = false; request.current++; channelsRequest.current++; stop(); };
   }, [id]);
   if (!m) {
     if (problem) return (

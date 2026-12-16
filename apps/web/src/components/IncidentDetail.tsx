@@ -64,6 +64,7 @@ export default function IncidentDetail({ id }: { id: string }) {
     setProblem(null);
     setErr("");
     void load();
+    return () => { request.current++; };
   }, [id]);
   if (!inc) {
     if (problem) return (
