@@ -18,11 +18,7 @@ const CJK_BY_LANG: Record<string, string | undefined> = {
 
 describe("self-hosted fonts", () => {
   it("has no Google Fonts references in the web app", () => {
-    const files = [
-      ...walk("apps/web/src", (f) => TEXT.test(f)),
-      ...walk("apps/web/public", (f) => TEXT.test(f)),
-      ...walk("apps/web/design", (f) => TEXT.test(f)),
-    ];
+    const files = walk("apps/web", (f) => TEXT.test(f));
     expect(files.length).toBeGreaterThan(20);
     const offenders = files.filter((f) => GOOGLE_FONTS.test(read(f)));
     expect(offenders).toEqual([]);
