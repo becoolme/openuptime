@@ -1026,7 +1026,12 @@ export interface Database {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<T[]>;
   close(timeoutSec?: number): Promise<void>;
 }
-export type OpenDatabase = (connectionString: string, opts?: { max?: number }) => Database;
+export interface OpenDatabaseOptions {
+  max?: number;
+  /** Use named prepared statements. On only where everything between us and the database supports them. */
+  prepare?: boolean;
+}
+export type OpenDatabase = (connectionString: string, opts?: OpenDatabaseOptions) => Database;
 
 /** Time inferred from bounded observations, not exact outage duration or a contractual SLA. */
 export interface TimeCoverage {

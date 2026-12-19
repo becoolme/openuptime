@@ -35,13 +35,24 @@ export function newRequestId(): string {
 
 const MAX_TEXT = 8000;
 
-/** An error becomes name, message and a trimmed stack: enough to diagnose, bounded so one log line cannot balloon. */
-export function errorInfo(e: unknown): Record<string, unknown> {
+/** A failed query's message ends with its parameter values, which include keys, tokens and addresses. */
+const withoutParams = (message: string) => (message.includes("Failed query: ") ? message.replace(/\nparams: [\s\S]*$/, "\nparams: [redacted]") : message);
+
+/**
+ * An error becomes name, message and a trimmed stack: enough to diagnose, bounded so one log line cannot balloon.
+ * Query parameters are left out, and the cause (the driver's own error, which says why a query failed) is kept.
+ */
+export function errorInfo(e: unknown, depth = 0): Record<string, unknown> {
   if (e instanceof Error) {
+    const message = withoutParams(e.message);
+    const code = (e as { code?: unknown }).code;
     return {
       name: e.name,
-      message: e.message.slice(0, 1000),
-      ...(e.stack ? { stack: e.stack.slice(0, MAX_TEXT) } : {}),
+      message: message.slice(0, 1000),
+      ...(typeof code === "string" ? { code } : {}),
+      // a function replacement: the message may hold `$1`, which a plain string replacement would expand
+      ...(e.stack ? { stack: e.stack.replace(e.message, () => message).slice(0, MAX_TEXT) } : {}),
+      ...(e.cause instanceof Error && depth < 2 ? { cause: errorInfo(e.cause, depth + 1) } : {}),
     };
   }
   return { name: "ThrownValue", message: String(e).slice(0, 1000) };

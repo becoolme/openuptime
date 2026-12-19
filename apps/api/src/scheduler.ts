@@ -125,7 +125,7 @@ async function runPurge(repo: Repo) {
   try {
     await repo.purgeExpired();
   } catch (e) {
-    await repo.finishPeriodicWork(PURGE_WORK, false).catch((finishError) => console.error("could not make housekeeping purge due again", finishError));
+    await repo.finishPeriodicWork(PURGE_WORK, false).catch((finishError) => log.error("could not make housekeeping purge due again", { err: finishError }));
     throw e;
   }
   await repo.finishPeriodicWork(PURGE_WORK, true);
@@ -148,7 +148,7 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
   }
   // cheap housekeeping once an hour, on a database lease rather than on one particular minute of the hour
   const purge = await repo.claimPeriodicWork(PURGE_WORK, { windowSec: PURGE_WINDOW_SEC, leaseSec: PURGE_LEASE_SEC })
-    .catch((e) => (console.error("housekeeping purge lease failed", e), false));
+    .catch((e) => (log.error("housekeeping purge lease failed", { err: e }), false));
   if (purge) {
     // the edition first brings stored settings inside its plans, so what a plan no longer keeps goes in this purge
     await step("edition hourly work", async () => void (await entitlements.hourly?.()));

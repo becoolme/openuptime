@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import { createMiddleware } from "hono/factory";
 import type { AppEnv } from "./env";
 
@@ -116,5 +117,5 @@ export const idempotency = createMiddleware<AppEnv>(async (c, next) => {
     return;
   }
   // the stored response lives in this same database for a day, like the record it describes; it is never served to anyone but the claiming credential
-  await repo.completeIdempotencyKey(input, claimId, { status, body, contentType: c.res.headers.get("content-type") }).catch((e) => console.error("could not store idempotency response", e));
+  await repo.completeIdempotencyKey(input, claimId, { status, body, contentType: c.res.headers.get("content-type") }).catch((e) => log.error("could not store idempotency response", { err: e }));
 });

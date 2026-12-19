@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "fewer-missed-server-reports", date: "2026-12-19", edition: "community",
+    title: { en: "Fewer false server offline alerts", zh: "减少服务器离线误报" },
+    summary: { en: "Server reports and heartbeats no longer wait for a free database connection when the API runs on Cloudflare Workers.", zh: "API 运行在 Cloudflare Workers 上时，服务器上报和心跳不再因等待空闲数据库连接而丢失。" },
+    points: [
+      { en: "Database connections are released as soon as a query ends, so a healthy server is less likely to be shown as offline.", zh: "查询结束后会立即释放数据库连接，正常运行的服务器更不容易被误判为离线。" },
+      { en: "Error logs no longer contain query values such as agent keys, and now include the underlying database error.", zh: "错误日志不再包含 Agent 密钥等查询参数，并会记录底层的数据库错误。" },
+    ],
+    upgrade: { en: "If you deploy to Cloudflare Workers with Hyperdrive, turn off query caching on its configuration before upgrading: queries become cacheable with this change, and cached results would be out of date.", zh: "如果你使用 Hyperdrive 部署到 Cloudflare Workers，请在升级前关闭该配置的查询缓存：此次改动后查询会变为可缓存，缓存结果可能过期。" },
+  },
+  {
     id: "accessible-app-controls", date: "2026-12-16", edition: "community",
     title: { en: "More accessible app controls", zh: "应用控件更易访问" },
     summary: { en: "Dialogs, switches, pickers and status-page uptime bars now work better with keyboards and screen readers.", zh: "对话框、开关、选择器和状态页可用率条现在更适合键盘和屏幕阅读器使用。" },
