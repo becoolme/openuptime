@@ -6,7 +6,9 @@ const maxListed = 64
 
 // report is the body of POST /api/agent/report. Byte counts are bytes, rates are bytes per second, cpu is a percentage.
 type report struct {
-	Version   string `json:"version"`
+	Version string `json:"version"`
+	// the same on every try of one report, so the server stores it once
+	ReportID  string `json:"reportId,omitempty"`
 	MachineID string `json:"machineId"`
 	Hostname  string `json:"hostname"`
 	// used only when the server registers: the dashboard owns its name and tags after that

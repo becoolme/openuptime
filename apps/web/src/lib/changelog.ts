@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "server-report-retry", date: "2026-12-19", edition: "community",
+    title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
+    summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },
+    points: [
+      { en: "A report that gets no answer or a server error is tried up to two more times; one that is refused, such as for a wrong key, is not.", zh: "没有得到响应或遇到服务端错误的上报最多再试两次；被拒绝的上报（例如密钥错误）不会重试。" },
+      { en: "A report is stored in full or not at all, and a retry of a stored report is not counted twice.", zh: "一次上报要么完整存储，要么完全不存储；已存储的上报重试时不会重复计算。" },
+    ],
+    upgrade: { en: "Upgrade OpenUptime first, then run the install command again on each server to get agent 0.1.9. Older agents keep working without retries.", zh: "请先升级 OpenUptime，再在每台服务器上重新运行安装命令以更新到 agent 0.1.9。旧版 agent 可以继续使用，但不会重试。" },
+  },
+  {
     id: "fewer-missed-server-reports", date: "2026-12-19", edition: "community",
     title: { en: "Fewer false server offline alerts", zh: "减少服务器离线误报" },
     summary: { en: "Server reports and heartbeats no longer wait for a free database connection when the API runs on Cloudflare Workers.", zh: "API 运行在 Cloudflare Workers 上时，服务器上报和心跳不再因等待空闲数据库连接而丢失。" },

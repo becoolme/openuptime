@@ -601,6 +601,8 @@ export interface ServerInterface { name: string; mac: string; ipv4: string[]; ip
 /** What the latest report said, kept whole on the server row. */
 export interface ServerSnapshot {
   at: string;
+  /** names the report, so a retry of it is recognised; agents before 0.1.9 send none */
+  reportId?: string;
   platformVersion?: string;
   uptimeSec?: number;
   metrics: ServerMetrics;
@@ -980,8 +982,11 @@ export interface Repo {
   serverByMachine(projectId: string, machineId: string): Promise<Server | null>;
   /** Registers a machine; when another report won the race, returns that row and `created: false`. */
   createServer(orgId: string, projectId: string, s: { machineId: string; name: string; tags?: string[]; intervalSec: number; monitorId: string | null; host: ServerHost }): Promise<{ server: Server; created: boolean }>;
-  /** Stores a report: host details and snapshot on the row, one metric row for the charts. */
-  recordServerReport(serverId: string, host: ServerHost, snapshot: ServerSnapshot, diskUsed: number, diskTotal: number): Promise<void>;
+  /**
+   * Stores a report: host details and snapshot on the row, one metric row for the charts, both or neither.
+   * False when the row already holds the report with this `reportId`; nothing is written then.
+   */
+  recordServerReport(serverId: string, host: ServerHost, snapshot: ServerSnapshot, diskUsed: number, diskTotal: number): Promise<boolean>;
   /** Servers of one project, or of several for the "All projects" view. */
   listServers(orgId: string, projectId: string | string[]): Promise<Server[]>;
   /** Servers registered in the workspace, across its projects. */

@@ -7,12 +7,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"log"
+	mathrand "math/rand"
 	"net/http"
 	"os"
 	"strings"
@@ -28,6 +31,10 @@ const (
 	// a rotated or deleted key is not retried every minute
 	invalidKeyBackoff = 5 * time.Minute
 )
+
+// retryDelays are the waits before a failed report is sent again, each spread by half either way so servers that failed
+// together do not come back together. The same report is sent each time; the next one replaces it after that.
+var retryDelays = []time.Duration{3 * time.Second, 8 * time.Second}
 
 type config struct {
 	key      string
@@ -143,14 +150,17 @@ func run(cfg config) error {
 			continue
 		}
 		r.Name, r.Tags = cfg.name, cfg.tags
-		next, err := send(client, cfg, r)
+		r.ReportID = newReportID()
+		started := time.Now()
+		next, err := sendWithRetry(client, cfg, r, interval, time.Sleep)
 		switch {
 		case errors.Is(err, errInvalidKey):
 			log.Printf("the agent key was rejected (rotated or deleted?); trying again in %s", invalidKeyBackoff)
 			wait = invalidKeyBackoff
 		case err != nil:
 			log.Printf("report: %v", err)
-			wait = interval
+			// the time the tries took counts toward the interval, or a run of timeouts would look like an offline server
+			wait = clamp(interval - time.Since(started))
 		default:
 			if next > 0 {
 				interval = clamp(next)
@@ -171,6 +181,51 @@ func clamp(d time.Duration) time.Duration {
 }
 
 var errInvalidKey = errors.New("invalid agent key")
+
+// statusError is an answer other than 2xx or 401.
+type statusError struct {
+	code int
+	body string
+}
+
+func (e *statusError) Error() string { return fmt.Sprintf("HTTP %d: %s", e.code, e.body) }
+
+// retryable tells a failure that may pass by itself (no answer, or a server error) from a report that was refused.
+func retryable(err error) bool {
+	if err == nil || errors.Is(err, errInvalidKey) {
+		return false
+	}
+	var status *statusError
+	return !errors.As(err, &status) || status.code >= 500
+}
+
+// newReportID names one report, so the server can tell a retry of it from the next one. Without it the report still counts.
+func newReportID() string {
+	b := make([]byte, 16)
+	if _, err := rand.Read(b); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(b)
+}
+
+// sendWithRetry sends a report and tries again after a passing failure, but starts no try once the next report is due.
+func sendWithRetry(client *http.Client, cfg config, r *report, interval time.Duration, sleep func(time.Duration)) (time.Duration, error) {
+	started := time.Now()
+	next, err := send(client, cfg, r)
+	for _, delay := range retryDelays {
+		if !retryable(err) {
+			break
+		}
+		delay = delay/2 + time.Duration(mathrand.Int63n(int64(delay)))
+		if time.Since(started)+delay >= interval {
+			break
+		}
+		log.Printf("report: %v; trying again in %s", err, delay.Round(100*time.Millisecond))
+		sleep(delay)
+		next, err = send(client, cfg, r)
+	}
+	return next, err
+}
 
 func send(client *http.Client, cfg config, r *report) (time.Duration, error) {
 	body, err := json.Marshal(r)
@@ -194,7 +249,7 @@ func send(client *http.Client, cfg config, r *report) (time.Duration, error) {
 		return 0, errInvalidKey
 	}
 	if res.StatusCode/100 != 2 {
-		return 0, fmt.Errorf("HTTP %d: %s", res.StatusCode, strings.TrimSpace(string(data)))
+		return 0, &statusError{res.StatusCode, strings.TrimSpace(string(data))}
 	}
 	var ack struct {
 		Interval int `json:"interval"`

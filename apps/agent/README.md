@@ -5,7 +5,8 @@ included), disk I/O and network interfaces (all IPv4 and IPv6 addresses) to Open
 requests; nothing listens on the server. It uses the Go standard library and reads `/proc`, nothing else.
 
 It is report-only: it never runs commands, scripts or updates sent to it. The only field it reads from the server's
-answer is `interval`, how often to report. It runs as an unprivileged systemd `DynamicUser` with a read-only view of the
+answer is `interval`, how often to report. A report that gets no answer or a server error is sent again up to two times
+within seconds, under the same random `reportId`, so the server stores it once. It runs as an unprivileged systemd `DynamicUser` with a read-only view of the
 file system.
 
 ## Install
