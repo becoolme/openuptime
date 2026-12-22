@@ -16,7 +16,7 @@
   "dependencies": {
     "@openuptime/kit": "workspace:*",
     "@openuptime/repo": "workspace:*",
-    "better-auth": "^1.7.7",
+    "better-auth": "^1.7.30",
     "drizzle-orm": "^0.45.4",
     "postgres": "^3.4.9"
   },
