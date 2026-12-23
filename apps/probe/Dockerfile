@@ -3,14 +3,14 @@
 #   docker build -f apps/probe/Dockerfile -t openuptime-probe .
 #   docker run -d -p 8787:8787 -e PROBE_SECRET=… openuptime-probe
 
-FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202 AS build
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
 RUN corepack enable
 WORKDIR /src
 COPY . .
 RUN pnpm install --frozen-lockfile --filter @openuptime/probe...
 RUN pnpm --filter @openuptime/probe build:node
 
-FROM node:22.23.4-alpine@sha256:0e1754758c2df4cfa3e68d59e2e1b7374bb7fd9ea6328eaaacf15cc934af8202
+FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33
 ENV NODE_ENV=production PORT=8787
 WORKDIR /app
 COPY --from=build /src/apps/probe/dist/server.mjs ./server.mjs
