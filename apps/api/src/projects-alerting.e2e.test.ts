@@ -45,7 +45,13 @@ describe.skipIf(!url)("project alerting: escalation channels", () => {
     // the second project has no rules of its own and follows the default; the first keeps its own until it opts back in
     expect((await call("GET", `/projects/${second}/alerting`)).body).toMatchObject({ custom: false, reminderIntervalMin: 30 });
     expect((await call("GET", `/projects/${first}/alerting`)).body).toMatchObject({ custom: true, reminderIntervalMin: null });
+    const grouped = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: null, reminderEmail: false, escalation: [], groupingMode: "tag", groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 });
+    expect(grouped.status).toBe(200);
+    expect(grouped.body).toMatchObject({ groupingMode: "tag", groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 });
+    expect((await call("GET", `/projects/${first}/alerting`)).body).toMatchObject({ groupingMode: "tag", groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 });
+    const badTag = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: null, reminderEmail: false, escalation: [], groupingMode: "tag", groupingTag: null });
+    expect(badTag.status).toBe(400);
     const back = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: null, reminderEmail: false, escalation: [], custom: false });
-    expect(back.body).toMatchObject({ custom: false, reminderIntervalMin: 30 });
+    expect(back.body).toMatchObject({ custom: false, reminderIntervalMin: 30, groupingMode: "off" });
   });
 });

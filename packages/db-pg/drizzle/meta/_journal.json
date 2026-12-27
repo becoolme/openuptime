@@ -449,6 +449,13 @@
       "when": 1797456608399,
       "tag": "0063_thankful_lily_hollister",
       "breakpoints": true
+    },
+    {
+      "idx": 64,
+      "version": "7",
+      "when": 1798411858730,
+      "tag": "0064_solid_vector",
+      "breakpoints": true
     }
   ]
 }

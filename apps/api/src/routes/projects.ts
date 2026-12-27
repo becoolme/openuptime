@@ -3,7 +3,7 @@ import { zValidator } from "@hono/zod-validator";
 import type { MiddlewareHandler } from "hono";
 import { Hono } from "hono";
 import { z } from "zod";
-import { REMINDER_INTERVALS } from "@openuptime/repo";
+import { ALERT_GROUPING_MODES, DEFAULT_GROUP_UPDATE_MIN, REMINDER_INTERVALS } from "@openuptime/repo";
 import type { AppEnv } from "../env";
 
 const body = z.object({ name: z.string().trim().min(1).max(60) });
@@ -14,7 +14,12 @@ export const alerting = z.object({
   reminderEmail: z.boolean(),
   /** ordered levels; each notifies its channels when the incident is still unacknowledged that many minutes after it started */
   escalation: z.array(z.object({ channelIds: z.array(z.string().uuid()).min(1).max(5), escalateAfterMin: z.number().int().min(1).max(1440) })).max(3),
-});
+  /** optional chat alert grouping: off, by project, or by one monitor tag */
+  groupingMode: z.enum(ALERT_GROUPING_MODES).default("off"),
+  groupingTag: z.string().trim().min(1).max(32).nullable().default(null),
+  groupingUpdateMin: z.number().int().min(1).max(1440).default(DEFAULT_GROUP_UPDATE_MIN),
+  groupingRepeatMin: z.number().int().min(1).max(1440).nullable().default(null),
+}).refine((v) => v.groupingMode !== "tag" || !!v.groupingTag, { message: "Choose a monitor tag to group alerts by", path: ["groupingTag"] });
 
 /** Creating, renaming and deleting projects is for sessions and unlimited keys, not project-limited ones. */
 const unlimited: MiddlewareHandler<AppEnv> = async (c, next) => {

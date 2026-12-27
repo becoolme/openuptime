@@ -6,6 +6,13 @@ import {
   MAX_REMINDERS,
   NO_FOLLOW_UPS,
   type ProjectAlerting,
+  type AlertGroup,
+  type AlertGroupClaim,
+  type AlertGroupEventInput,
+  type AlertGroupEventResult,
+  type AlertGroupFlushPlan,
+  type AlertGroupMember,
+  type AlertChannel,
   ROLLUP_RETENTION_DAYS,
   type AlertDelivery,
   type FalseAlarmResult,
@@ -35,8 +42,14 @@ import { purgeServerMetrics, serverRepo } from "./servers";
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `col in (scope)` for a limited API key, nothing otherwise; spread into `and(...)`. */
-type AlertingRow = { reminderIntervalMin: number | null; reminderEmail: boolean; escalation: { channelIds: string[]; escalateAfterMin: number }[] };
-const pickAlerting = (r: AlertingRow): ProjectAlerting => ({ reminderIntervalMin: r.reminderIntervalMin, reminderEmail: r.reminderEmail, escalation: r.escalation });
+type AlertingRow = {
+  reminderIntervalMin: number | null; reminderEmail: boolean; escalation: { channelIds: string[]; escalateAfterMin: number }[];
+  groupingMode: ProjectAlerting["groupingMode"]; groupingTag: string | null; groupingUpdateMin: number; groupingRepeatMin: number | null;
+};
+const pickAlerting = (r: AlertingRow): ProjectAlerting => ({
+  reminderIntervalMin: r.reminderIntervalMin, reminderEmail: r.reminderEmail, escalation: r.escalation,
+  groupingMode: r.groupingMode, groupingTag: r.groupingTag, groupingUpdateMin: r.groupingUpdateMin, groupingRepeatMin: r.groupingRepeatMin,
+});
 /** The repeat and escalation rules in force for a project: its own, or else the workspace default (no row = none). */
 const alertingOf = (p: AlertingRow & { alertingCustom: boolean }, ws: AlertingRow | null | undefined): ProjectAlerting =>
   p.alertingCustom ? pickAlerting(p) : ws ? pickAlerting(ws) : NO_FOLLOW_UPS;
@@ -1635,10 +1648,19 @@ export function createRepo(db: DbExecutor): Repo {
         .where(inArray(t.id, sql`(select id from alert_delivery where ${due} order by next_attempt_at limit ${limit} for update skip locked)`))
         .returning();
       const out: DeliveryRetry[] = [];
+      const groupedKind = (kind: string) => kind === "incident.group" || kind === "incident.group.recovered";
       for (const delivery of claimed as AlertDelivery[]) {
+        const [channel] = delivery.channelId ? await db.select().from(schema.alertChannel).where(eq(schema.alertChannel.id, delivery.channelId)) : [];
+        if (groupedKind(delivery.kind)) {
+          if (channel?.enabled) out.push({ delivery, incident: null, monitor: null, channel });
+          else {
+            const why = !channel ? "skipped: the channel was removed" : "skipped: channel disabled";
+            await db.update(t).set({ status: "skipped", ok: false, statusMessage: why, error: why }).where(and(eq(t.id, delivery.id), eq(t.status, "sending")));
+          }
+          continue;
+        }
         const [incident] = delivery.incidentId ? await db.select().from(schema.incident).where(eq(schema.incident.id, delivery.incidentId)) : [];
         const [monitor] = incident?.monitorId ? await db.select().from(schema.monitor).where(eq(schema.monitor.id, incident.monitorId)) : [];
-        const [channel] = delivery.channelId ? await db.select().from(schema.alertChannel).where(eq(schema.alertChannel.id, delivery.channelId)) : [];
         if (incident && monitor && channel?.enabled) out.push({ delivery, incident, monitor, channel });
         else {
           // nothing left to deliver: say why instead of leaving the row hanging
@@ -1650,13 +1672,15 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async pendingHousekeeping() {
       // Supersets of what the claim queries below select, each answered from an index, so an idle tick costs one round trip.
-      const [row] = await db.execute<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean }>(sql`select
+      const [row] = await db.execute<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; alert_groups: boolean }>(sql`select
         exists (select 1 from mcp_alert_outbox where status in ('pending', 'leased')) as mcp_alerts,
         exists (select 1 from alert_delivery where status in ('pending', 'sending'))
           or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= now()) as deliveries,
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
-          and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups`);
-      return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups };
+          and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups,
+        exists (select 1 from alert_group where status = 'active'
+          and (next_update_at <= now() or next_repeat_at <= now())) as alert_groups`);
+      return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, alertGroups: row.alert_groups };
     },
     async endStuckWork(o) {
       // Only sessions of this role, database and application name; pg_terminate_backend runs on the filtered rows alone.
@@ -1798,6 +1822,163 @@ export function createRepo(db: DbExecutor): Repo {
         if (won && step) out.push({ incident: won, monitor: c.monitor, step, level: won.escalationLevel });
       }
       return out;
+    },
+    async recordAlertGroupEvent(input: AlertGroupEventInput): Promise<AlertGroupEventResult> {
+      return db.transaction(async (tx) => {
+        // Serialize concurrent events for the same destination group without blocking other groups.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`alert-group:${input.organizationId}:${input.projectId}:${input.channelId}:${input.groupKey}`}))`);
+        const g = schema.alertGroup;
+        const m = schema.alertGroupMember;
+        const now = new Date();
+        let [group] = await tx.select().from(g).where(and(
+          eq(g.organizationId, input.organizationId), eq(g.projectId, input.projectId),
+          eq(g.channelId, input.channelId), eq(g.groupKey, input.groupKey),
+        ));
+        const channelRow = async () => {
+          const [channel] = await tx.select().from(schema.alertChannel).where(and(
+            eq(schema.alertChannel.id, input.channelId), eq(schema.alertChannel.organizationId, input.organizationId),
+          ));
+          return channel;
+        };
+        const queueFirst = async (cycle: number, memberId?: string): Promise<AlertDelivery | null> => {
+          if (input.firstDeliveryId) return null;
+          const channel = await channelRow();
+          const [row] = await tx.insert(schema.alertDelivery).values({
+            organizationId: input.organizationId, projectId: input.projectId, channelId: input.channelId,
+            channelName: channel?.name ?? "Alert channel", channelType: channel?.type ?? "slack",
+            kind: "incident.opened", incidentId: input.incidentId, monitorName: input.monitorName,
+            ok: false, status: "pending", attempts: 0,
+          }).returning();
+          if (memberId) await tx.update(m).set({ firstDeliveryId: row.id, updatedAt: now }).where(eq(m.id, memberId));
+          void cycle;
+          return row as AlertDelivery;
+        };
+        const startCycle = async (existing: typeof g.$inferSelect | undefined): Promise<AlertGroupEventResult> => {
+          const cycle = existing ? existing.cycle + 1 : 1;
+          if (!existing) {
+            [group] = await tx.insert(g).values({
+              organizationId: input.organizationId, projectId: input.projectId, channelId: input.channelId,
+              groupKey: input.groupKey, label: input.label, status: "active", cycle,
+              updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin,
+              startedAt: now, lastSentAt: now, nextUpdateAt: null,
+              nextRepeatAt: input.repeatIntervalMin ? new Date(now.getTime() + input.repeatIntervalMin * 60_000) : null,
+            }).returning();
+          } else {
+            [group] = await tx.update(g).set({
+              label: input.label, status: "active", cycle, startedAt: now, lastSentAt: now,
+              nextUpdateAt: null, nextRepeatAt: input.repeatIntervalMin ? new Date(now.getTime() + input.repeatIntervalMin * 60_000) : null,
+              closedAt: null, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now,
+            }).where(eq(g.id, existing.id)).returning();
+          }
+          const [existingMember] = await tx.select().from(m).where(and(eq(m.groupId, group.id), eq(m.incidentId, input.incidentId)));
+          let memberId: string;
+          if (existingMember) {
+            await tx.update(m).set({
+              cycle, monitorId: input.monitorId ?? null, monitorName: input.monitorName, incidentTitle: input.incidentTitle,
+              active: true, notifiedActive: true, firstDeliveryId: input.firstDeliveryId ?? null, updatedAt: now,
+            }).where(eq(m.id, existingMember.id));
+            memberId = existingMember.id;
+          } else {
+            const [created] = await tx.insert(m).values({
+              groupId: group.id, incidentId: input.incidentId, monitorId: input.monitorId ?? null,
+              monitorName: input.monitorName, incidentTitle: input.incidentTitle, cycle,
+              active: true, notifiedActive: true, firstDeliveryId: input.firstDeliveryId ?? null, updatedAt: now,
+            }).returning({ id: m.id });
+            memberId = created.id;
+          }
+          const queued = await queueFirst(cycle, memberId);
+          const [current] = await tx.select({ firstDeliveryId: m.firstDeliveryId }).from(m).where(eq(m.id, memberId));
+          return { action: "first", groupId: group.id, firstDeliveryId: current?.firstDeliveryId ?? null, ...(queued ? { queued } : {}) };
+        };
+        if (!group) {
+          if (input.kind !== "incident.opened") return { action: "unmanaged", groupId: "", firstDeliveryId: null };
+          return startCycle(undefined);
+        }
+        if (input.kind === "incident.opened" && group.status !== "active") return startCycle(group);
+        const [member] = await tx.select().from(m).where(and(eq(m.groupId, group.id), eq(m.incidentId, input.incidentId)));
+        if (input.kind === "incident.resolved") {
+          if (!member) return { action: "unmanaged", groupId: group.id, firstDeliveryId: null };
+          if (member.cycle !== group.cycle || !member.active) {
+            if (member.active) {
+              await tx.update(m).set({ active: false, updatedAt: now }).where(eq(m.id, member.id));
+            }
+            return { action: "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
+          }
+          await tx.update(m).set({ active: false, updatedAt: now }).where(eq(m.id, member.id));
+          if (member.notifiedActive) {
+            const base = (group.lastSentAt ?? group.startedAt).getTime() + input.updateIntervalMin * 60_000;
+            const candidate = new Date(Math.max(now.getTime(), base));
+            const nextUpdateAt = group.nextUpdateAt && group.nextUpdateAt.getTime() < candidate.getTime() ? group.nextUpdateAt : candidate;
+            await tx.update(g).set({ nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
+          }
+          return { action: "recovered", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
+        }
+        // incident.opened on an active group
+        if (member && member.cycle === group.cycle && member.active) {
+          return { action: "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
+        }
+        if (member) {
+          await tx.update(m).set({
+            cycle: group.cycle, monitorId: input.monitorId ?? null, monitorName: input.monitorName,
+            incidentTitle: input.incidentTitle, active: true, notifiedActive: false, updatedAt: now,
+          }).where(eq(m.id, member.id));
+        } else {
+          await tx.insert(m).values({
+            groupId: group.id, incidentId: input.incidentId, monitorId: input.monitorId ?? null,
+            monitorName: input.monitorName, incidentTitle: input.incidentTitle, cycle: group.cycle,
+            active: true, notifiedActive: false, updatedAt: now,
+          });
+        }
+        const base = (group.lastSentAt ?? group.startedAt).getTime() + input.updateIntervalMin * 60_000;
+        const candidate = new Date(Math.max(now.getTime(), base));
+        const nextUpdateAt = group.nextUpdateAt && group.nextUpdateAt.getTime() < candidate.getTime() ? group.nextUpdateAt : candidate;
+        await tx.update(g).set({ nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
+        return { action: "added", groupId: group.id, firstDeliveryId: member?.firstDeliveryId ?? null };
+      });
+    },
+    async flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan): Promise<AlertDelivery[]> {
+      return db.transaction(async (tx) => {
+        const now = new Date();
+        const g = schema.alertGroup;
+        const m = schema.alertGroupMember;
+        const due = await tx.select({ group: g, channel: schema.alertChannel })
+          .from(g)
+          .leftJoin(schema.alertChannel, eq(schema.alertChannel.id, g.channelId))
+          .where(and(eq(g.status, "active"), or(lte(g.nextUpdateAt, now), lte(g.nextRepeatAt, now))))
+          .orderBy(asc(g.nextUpdateAt), asc(g.nextRepeatAt))
+          .limit(limit)
+          .for("update", { of: g, skipLocked: true });
+        const out: AlertDelivery[] = [];
+        for (const row of due) {
+          const channel = row.channel && row.channel.organizationId === row.group.organizationId ? row.channel as AlertChannel : null;
+          const members = (await tx.select().from(m)
+            .where(and(eq(m.groupId, row.group.id), eq(m.cycle, row.group.cycle)))
+            .orderBy(asc(m.createdAt))) as AlertGroupMember[];
+          const decision = plan({ group: row.group as AlertGroup, members, channel, now });
+          for (const n of decision.notify ?? []) {
+            await tx.update(m).set({ notifiedActive: n.notifiedActive, updatedAt: now }).where(and(eq(m.id, n.id), eq(m.cycle, row.group.cycle)));
+          }
+          if (decision.deliveries.length) {
+            const rows = await tx.insert(schema.alertDelivery).values(decision.deliveries.map((r) => ({
+              ...r, ok: false, status: "pending" as const, attempts: 0, nextAttemptAt: null,
+            }))).returning();
+            out.push(...(rows as AlertDelivery[]));
+          }
+          for (const finished of decision.finished ?? []) {
+            await tx.insert(schema.alertDelivery).values({
+              ...finished, status: finished.status ?? (finished.ok ? "sent" : "failed"), nextAttemptAt: null,
+            });
+          }
+          await tx.update(g).set({
+            lastSentAt: decision.lastSentAt !== undefined ? decision.lastSentAt : row.group.lastSentAt,
+            nextUpdateAt: decision.close ? null : decision.nextUpdateAt,
+            nextRepeatAt: decision.close ? null : decision.nextRepeatAt,
+            ...(decision.close ? { status: "resolved" as const, closedAt: now } : {}),
+            updatedAt: now,
+          }).where(eq(g.id, row.group.id));
+        }
+        return out;
+      });
     },
     async getProjectAlerting(orgId, projectId) {
       const [row] = await db.select({ p: schema.project, ws: schema.workspaceSetting }).from(schema.project)

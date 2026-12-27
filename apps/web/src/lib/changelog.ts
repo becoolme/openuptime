@@ -29,6 +29,17 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "alert-grouping", date: "2026-12-27", edition: "community",
+    title: { en: "Group related chat alerts", zh: "相关聊天告警分组汇总" },
+    summary: { en: "Project alert settings can group alerts by project or by a chosen monitor tag, send the first failure immediately, and summarize later failures and recoveries in chat channels.", zh: "项目告警设置可以按项目或选定的监控标签对告警分组，第一条故障立即发送，后续故障与恢复在聊天渠道中汇总。" },
+    points: [
+      { en: "Grouped chat destinations get the first failure right away, then one summary with the failing count and incident links at the update interval; a new failure appears at the next update even while unchanged groups wait for a longer repeat interval.", zh: "开启分组后，聊天渠道会立即收到第一条故障，之后按更新间隔收到一条含故障数量和事件链接的汇总；即使没有变化的组在等待更长的重复间隔，新故障也会在下一次更新中出现。" },
+      { en: "Recoveries are summarized with the members still failing, and full recovery is announced once after the final active incident resolves.", zh: "恢复情况会与仍在故障的成员一起汇总，直到最后一个活动事件恢复后才发送一次完全恢复通知。" },
+      { en: "Maintenance, dependencies, flapping suppression and alert routing decide membership before grouping, groups are computed per destination and never cross projects, and delivery log summaries list the incidents they covered.", zh: "维护窗口、依赖关系、抖动抑制和告警路由会先于分组生效，分组按目标渠道分别计算且不会跨项目合并，投递日志中的汇总会列出所包含的事件。" },
+      { en: "Webhooks, PagerDuty, email and push still deliver each incident separately, and incident ownership, acknowledgement, reminders, escalation and uptime stay per monitor.", zh: "Webhook、PagerDuty、邮件和推送仍逐个事件发送；事件归属、确认、提醒、升级和可用率仍按监控项计算。" },
+    ],
+  },
+  {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
     title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
     summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },

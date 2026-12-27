@@ -1,7 +1,7 @@
 import { log } from "@openuptime/kit/logger";
 import { inc, noteSchedulerTickFinished, noteSchedulerTickStarted } from "./metrics";
 import type { IncidentDiagnostics, Monitor, RegionResult, Repo, McpCheckDiagnostics } from "@openuptime/repo";
-import { dispatchAlert, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
+import { dispatchAlert, flushAlertGroups, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
 import type { CheckOutcome } from "./checker";
 import { enqueueMcpAlert, drainMcpAlerts } from "./mcp-outbox";
 import { acceptFieldValues, fieldValuesUnchanged } from "./field-change-alerts";
@@ -135,6 +135,12 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
   // most ticks have nothing to deliver: one read decides which steps run, and a failed read runs them all
   const pending = await repo.pendingHousekeeping?.().catch((e) => (log.error("housekeeping check failed, running every step", e), undefined));
   if (!pending || pending.mcpAlerts) await step("MCP alert outbox", () => drainMcpAlerts(repo, entitlements, queue ? 20 : 5));
+  if (!pending || pending.alertGroups) {
+    // due grouped chat summaries: state changes and summary rows are committed together, then sent like other alerts
+    await step("alert group updates", () => typeof repo.flushAlertGroups === "function"
+      ? drainBatch((limit) => flushAlertGroups(repo, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2)
+      : Promise.resolve(0));
+  }
   if (!pending || pending.deliveries) {
     // alerts a dead worker left half-sent go back in line before the retries are picked up
     await step("delivery sweep", () => sweepDeliveries(repo));

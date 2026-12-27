@@ -1,0 +1,314 @@
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { and, createDb, createRepo, eq, migrate, schema, inArray } from "@openuptime/db-pg";
+import type { Monitor } from "@openuptime/repo";
+import { GROUP_RECOVERY_KIND, GROUP_UPDATE_KIND, dispatchAlert, flushAlertGroups, planAlertGroupFlush, retryDeliveries } from "./alerts";
+import { configureEmail } from "./email";
+import { unmetered, type Entitlements } from "./entitlements";
+
+vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }));
+vi.mock("@openuptime/kit/pinnedfetch", () => ({ pinnedFetch: (url: string, init: RequestInit) => globalThis.fetch(url, init), outboundProxy: () => null, useOutboundProxy: () => {} }));
+
+const url = process.env.TEST_DATABASE_URL;
+const db = url ? createDb(url, { max: 4 }) : undefined!;
+const repo = url ? createRepo(db) : undefined!;
+const orgIds: string[] = [];
+let sent: { url: string; text: string }[] = [];
+
+beforeAll(async () => {
+  if (url) await migrate(db);
+  configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
+});
+afterAll(async () => { if (url) await db.$client.end(); });
+beforeEach(() => {
+  sent = [];
+  vi.stubGlobal("fetch", vi.fn(async (requestUrl: string, init: RequestInit) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { text?: string };
+    sent.push({ url: String(requestUrl), text: body.text ?? "" });
+    return new Response("ok", { status: 200 });
+  }));
+});
+afterEach(async () => {
+  vi.unstubAllGlobals();
+  if (url && orgIds.length) await db.delete(schema.organization).where(inArray(schema.organization.id, orgIds.splice(0)));
+});
+
+type Setup = { orgId: string; projectId: string; channelIds: string[] };
+
+async function setup(o: { mode?: "off" | "project" | "tag"; tag?: string | null; update?: number; repeat?: number | null; channels?: string[] } = {}): Promise<Setup> {
+  const orgId = `grouping-${crypto.randomUUID()}`;
+  orgIds.push(orgId);
+  await db.insert(schema.organization).values({ id: orgId, name: "Grouping", slug: orgId, createdAt: new Date() });
+  const [project] = await db.insert(schema.project).values({
+    organizationId: orgId, name: "Shop", alertingCustom: true,
+    groupingMode: o.mode ?? "project", groupingTag: o.tag ?? null,
+    groupingUpdateMin: o.update ?? 5, groupingRepeatMin: o.repeat === undefined ? 60 : o.repeat,
+  }).returning();
+  const channelIds: string[] = [];
+  for (const name of o.channels ?? ["A"]) {
+    const [channel] = await db.insert(schema.alertChannel).values({
+      organizationId: orgId, projectId: project.id, type: "slack", name: `Chat ${name}`,
+      config: { url: `https://hooks.example.test/${name.toLowerCase()}` },
+    }).returning();
+    channelIds.push(channel.id);
+  }
+  return { orgId, projectId: project.id, channelIds };
+}
+
+type Failure = { monitor: Monitor; incident: { id: string; title: string; startedAt: Date; resolvedAt: Date | null }; ev: Parameters<typeof dispatchAlert>[2] };
+
+async function openFailure(orgId: string, projectId: string, name: string, tags: string[] = []): Promise<Failure> {
+  const [monitor] = await db.insert(schema.monitor).values({
+    organizationId: orgId, projectId, name, target: `https://${name}.example.test`, type: "http", tags,
+  }).returning();
+  const [incident] = await db.insert(schema.incident).values({
+    organizationId: orgId, projectId, monitorId: monitor.id, title: `${name} is down`, auto: true, severity: "major",
+  }).returning();
+  const ev = {
+    kind: "incident.opened" as const,
+    incident: { id: incident.id, title: incident.title, startedAt: incident.startedAt, resolvedAt: incident.resolvedAt },
+    monitor: { id: monitor.id, projectId, name: monitor.name, target: monitor.target, type: monitor.type, tags: monitor.tags },
+    reason: "Connection refused",
+  };
+  return { monitor, incident, ev };
+}
+
+function resolvedEvent(f: Failure): Parameters<typeof dispatchAlert>[2] {
+  return {
+    kind: "incident.resolved",
+    incident: { ...f.incident, resolvedAt: new Date() },
+    monitor: { id: f.monitor.id, projectId: f.monitor.projectId, name: f.monitor.name, target: f.monitor.target, type: f.monitor.type, tags: f.monitor.tags },
+  };
+}
+
+async function resolve(orgId: string, f: Failure) {
+  const resolvedAt = new Date();
+  await db.update(schema.incident).set({ resolvedAt, status: "resolved" }).where(eq(schema.incident.id, f.incident.id));
+  await dispatchAlert(repo, orgId, { ...resolvedEvent(f), incident: { ...f.incident, resolvedAt } });
+}
+
+async function makeDue(orgId: string) {
+  await db.update(schema.alertGroup).set({ nextUpdateAt: new Date(Date.now() - 1000) })
+    .where(and(eq(schema.alertGroup.organizationId, orgId), eq(schema.alertGroup.status, "active")));
+}
+const groupsOf = (orgId: string) =>
+  db.select().from(schema.alertGroup).where(eq(schema.alertGroup.organizationId, orgId));
+const deliveriesOf = (orgId: string) =>
+  db.select().from(schema.alertDelivery).where(eq(schema.alertDelivery.organizationId, orgId));
+
+describe.skipIf(!url)("grouped chat alerts", () => {
+  it("leaves delivery unchanged when grouping is disabled", async () => {
+    const { orgId, projectId } = await setup({ mode: "off" });
+    const a = await openFailure(orgId, projectId, "API");
+    const b = await openFailure(orgId, projectId, "Web");
+    await dispatchAlert(repo, orgId, a.ev);
+    await dispatchAlert(repo, orgId, b.ev);
+    expect(sent).toHaveLength(2);
+    expect(await groupsOf(orgId)).toHaveLength(0);
+  });
+
+  it("sends the first of twelve concurrent failures immediately and one summary with the count and every incident link", async () => {
+    const { orgId, projectId } = await setup();
+    const failures = await Promise.all(Array.from({ length: 12 }, (_, i) => openFailure(orgId, projectId, `API ${i + 1}`)));
+    await Promise.all(failures.map((f) => dispatchAlert(repo, orgId, f.ev)));
+    expect(sent).toHaveLength(1);
+    expect(sent[0].text).toContain("is down");
+    const opened = (await deliveriesOf(orgId)).filter((d) => d.kind === "incident.opened");
+    expect(opened).toHaveLength(1);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    expect(sent).toHaveLength(2);
+    const summary = sent[1].text;
+    expect(summary).toContain("12 still failing");
+    for (const f of failures) expect(summary).toContain(`https://app.example.test/app/incidents/${f.incident.id}`);
+    const summaryRows = (await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_UPDATE_KIND);
+    expect(summaryRows).toHaveLength(1);
+    expect(summaryRows[0].groupedIncidents?.map((x) => x.id).sort()).toEqual(failures.map((f) => f.incident.id).sort());
+    expect(summaryRows[0].status).toBe("sent");
+  });
+
+  it("shows how many are still failing after a recovery and announces full recovery once after the last clears", async () => {
+    const { orgId, projectId } = await setup();
+    const failures = await Promise.all(Array.from({ length: 3 }, (_, i) => openFailure(orgId, projectId, `Service ${i + 1}`)));
+    for (const f of failures) await dispatchAlert(repo, orgId, f.ev);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    expect(sent.at(-1)!.text).toContain("3 still failing");
+
+    await resolve(orgId, failures[0]);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    const two = sent.at(-1)!.text;
+    expect(two).toContain("2 still failing");
+    expect(two).toContain("Recovered: Service 1");
+    expect(two).not.toContain(failures[0].incident.id);
+    expect(two).toContain(failures[1].incident.id);
+    expect(two).toContain(failures[2].incident.id);
+
+    await resolve(orgId, failures[1]);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    expect(sent.at(-1)!.text).toContain("1 still failing");
+    expect(sent.at(-1)!.text).not.toContain("all incidents recovered");
+
+    await resolve(orgId, failures[2]);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    const recoveryText = sent.at(-1)!.text;
+    expect(recoveryText).toContain("all incidents recovered");
+    const before = sent.length;
+    await flushAlertGroups(repo, 10);
+    expect(sent.length).toBe(before);
+    // redelivering the recovery does not announce it again
+    await dispatchAlert(repo, orgId, resolvedEvent(failures[2]));
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    expect(sent.length).toBe(before);
+    expect((await groupsOf(orgId))[0].status).toBe("resolved");
+    const recoveries = (await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_RECOVERY_KIND);
+    expect(recoveries).toHaveLength(1);
+    expect(recoveries[0].groupedIncidents?.map((x) => x.id).sort()).toEqual(failures.map((f) => f.incident.id).sort());
+  });
+
+  it("shows a newly failing member at the next update even while the unchanged group waits for a longer repeat", async () => {
+    const { orgId, projectId } = await setup({ update: 5, repeat: 60 });
+    const first = await openFailure(orgId, projectId, "First");
+    await dispatchAlert(repo, orgId, first.ev);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    expect((await groupsOf(orgId))[0].nextRepeatAt!.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
+
+    const second = await openFailure(orgId, projectId, "Second");
+    await dispatchAlert(repo, orgId, second.ev);
+    const group = (await groupsOf(orgId))[0];
+    expect(group.nextUpdateAt).not.toBeNull();
+    expect(group.nextUpdateAt!.getTime()).toBeLessThan(group.nextRepeatAt!.getTime());
+    expect(group.nextUpdateAt!.getTime()).toBeLessThanOrEqual(Date.now() + 6 * 60_000);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    expect(sent.at(-1)!.text).toContain("2 still failing");
+    expect(sent.at(-1)!.text).toContain(second.incident.id);
+  });
+
+  it("never combines failures from different projects on a shared workspace channel", async () => {
+    const { orgId, projectId: firstProject, channelIds: [firstChannel] } = await setup();
+    const [secondProject] = await db.insert(schema.project).values({
+      organizationId: orgId, name: "Other", alertingCustom: true,
+      groupingMode: "project", groupingUpdateMin: 5, groupingRepeatMin: 60,
+    }).returning();
+    await db.insert(schema.alertChannel).values({
+      organizationId: orgId, projectId: null, type: "slack", name: "Workspace chat",
+      config: { url: "https://hooks.example.test/workspace" },
+    });
+    await db.update(schema.alertChannel).set({ enabled: false }).where(eq(schema.alertChannel.id, firstChannel));
+    const shop = await Promise.all([openFailure(orgId, firstProject, "Shop API"), openFailure(orgId, firstProject, "Shop Web")]);
+    const other = await Promise.all([openFailure(orgId, secondProject.id, "Other API"), openFailure(orgId, secondProject.id, "Other Web")]);
+    for (const f of [...shop, ...other]) await dispatchAlert(repo, orgId, f.ev);
+    expect(sent).toHaveLength(2);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    const groups = await groupsOf(orgId);
+    expect(groups).toHaveLength(2);
+    expect(new Set(groups.map((g) => g.projectId))).toEqual(new Set([firstProject, secondProject.id]));
+    const updates = sent.filter((s) => s.text.includes("still failing"));
+    expect(updates).toHaveLength(2);
+    expect(updates.every((u) => u.text.includes("2 still failing"))).toBe(true);
+    expect(updates.some((u) => shop.every((f) => u.text.includes(f.incident.id)) && other.every((f) => !u.text.includes(f.incident.id)))).toBe(true);
+    expect(updates.some((u) => other.every((f) => u.text.includes(f.incident.id)) && shop.every((f) => !u.text.includes(f.incident.id)))).toBe(true);
+  });
+
+  it("groups only monitors carrying the selected tag", async () => {
+    const { orgId, projectId } = await setup({ mode: "tag", tag: "api" });
+    const one = await openFailure(orgId, projectId, "Tagged one", ["api"]);
+    const two = await openFailure(orgId, projectId, "Tagged two", ["api", "prod"]);
+    const loose = await openFailure(orgId, projectId, "Untagged", ["web"]);
+    await dispatchAlert(repo, orgId, one.ev);
+    await dispatchAlert(repo, orgId, two.ev);
+    expect(sent).toHaveLength(1);
+    await dispatchAlert(repo, orgId, loose.ev);
+    expect(sent).toHaveLength(2);
+    expect(sent.some((s) => s.text.includes(loose.incident.id))).toBe(true);
+    const groups = await groupsOf(orgId);
+    expect(groups).toHaveLength(1);
+    expect(groups[0].groupKey).toBe("tag:api");
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    const summary = sent.at(-1)!.text;
+    expect(summary).toContain("2 still failing");
+    expect(summary).toContain(one.incident.id);
+    expect(summary).toContain(two.incident.id);
+    expect(summary).not.toContain(loose.incident.id);
+  });
+
+  it("computes groups per authorized destination and never reveals an incident to a destination routing denied", async () => {
+    const { orgId, projectId, channelIds: [a, b] } = await setup({ channels: ["A", "B"] });
+    const one = await openFailure(orgId, projectId, "One");
+    const two = await openFailure(orgId, projectId, "Two");
+    // channel B may only receive monitor Two; channel A receives both
+    const entitlements: Entitlements = {
+      ...unmetered,
+      allowAlertChannel: async (_orgId, input) => input.channelId === a || (input.channelId === b && input.monitorId === two.monitor.id),
+    };
+    await dispatchAlert(repo, orgId, one.ev, [], entitlements);
+    expect(sent).toHaveLength(1);
+    expect(sent[0].url).toContain("/a");
+    const skipped = (await deliveriesOf(orgId)).filter((d) => d.channelId === b);
+    expect(skipped).toHaveLength(1);
+    expect(skipped[0]).toMatchObject({ status: "skipped", error: "skipped: not selected by alert routing policy" });
+
+    await dispatchAlert(repo, orgId, two.ev, [], entitlements);
+    // A adds Two to its active group; B has no group yet so Two's alert is its immediate first failure
+    expect(sent).toHaveLength(2);
+    expect(sent[1].url).toContain("/b");
+    expect(sent[1].text).toContain(two.incident.id);
+    expect(sent[1].text).not.toContain(one.incident.id);
+    const groups = await groupsOf(orgId);
+    expect(groups.map((g) => g.channelId).sort()).toEqual([a, b].sort());
+    const bMembers = await db.select().from(schema.alertGroupMember).where(eq(schema.alertGroupMember.groupId, groups.find((g) => g.channelId === b)!.id));
+    expect(bMembers.map((m) => m.incidentId)).toEqual([two.incident.id]);
+
+    await makeDue(orgId);
+    await flushAlertGroups(repo, 10);
+    const bMessages = sent.filter((s) => s.url.endsWith("/b"));
+    expect(bMessages.every((s) => !s.text.includes(one.incident.id))).toBe(true);
+    const aSummary = sent.filter((s) => s.url.endsWith("/a")).at(-1)!.text;
+    expect(aSummary).toContain(one.incident.id);
+    expect(aSummary).toContain(two.incident.id);
+  });
+
+  it("survives concurrent workers, redelivery and a restart before a summary is sent", async () => {
+    const { orgId, projectId } = await setup();
+    const one = await openFailure(orgId, projectId, "One");
+    const two = await openFailure(orgId, projectId, "Two");
+    await dispatchAlert(repo, orgId, one.ev);
+    await dispatchAlert(repo, orgId, one.ev); // redelivery
+    await dispatchAlert(repo, orgId, two.ev);
+    expect(sent).toHaveLength(1);
+    expect((await deliveriesOf(orgId)).filter((d) => d.kind === "incident.opened")).toHaveLength(1);
+    await makeDue(orgId);
+
+    // A worker commits the summary row and disappears before sending it; another process picks it up after a restart.
+    const queued = await repo.flushAlertGroups(10, planAlertGroupFlush);
+    expect(queued).toHaveLength(1);
+    expect(sent).toHaveLength(1);
+    await db.update(schema.alertDelivery).set({ nextAttemptAt: new Date(Date.now() - 1000) }).where(eq(schema.alertDelivery.id, queued[0].id));
+
+    const db2 = createDb(url!, { max: 2 });
+    const repo2 = createRepo(db2);
+    try {
+      await retryDeliveries(repo2, 100);
+      expect(sent).toHaveLength(2);
+      expect(sent[1].text).toContain("2 still failing");
+      expect((await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_UPDATE_KIND)).toHaveLength(1);
+
+      // Concurrent flush workers on the next update send one summary, not two.
+      const three = await openFailure(orgId, projectId, "Three");
+      await dispatchAlert(repo2, orgId, three.ev);
+      await makeDue(orgId);
+      await Promise.all([flushAlertGroups(repo, 10), flushAlertGroups(repo2, 10)]);
+      expect(sent.filter((s) => s.text.includes("3 still failing"))).toHaveLength(1);
+      expect((await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_UPDATE_KIND)).toHaveLength(2);
+    } finally {
+      await db2.$client.end();
+    }
+  });
+});
