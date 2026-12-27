@@ -4,8 +4,10 @@
 #   docker run -d -p 8787:8787 -e PROBE_SECRET=… openuptime-probe
 
 FROM node:26.15.1-alpine@sha256:5f34ae846dc28d3666d2929d94301a3cf79ca946c36f467525ee869dfb171e33 AS build
-RUN corepack enable
 WORKDIR /src
+# Node 26 does not bundle Corepack. Install the workspace's pinned pnpm in the build stage.
+COPY package.json ./
+RUN npm install --global --ignore-scripts --no-audit --no-fund "$(node -p 'require("./package.json").packageManager')"
 COPY . .
 RUN pnpm install --frozen-lockfile --filter @openuptime/probe...
 RUN pnpm --filter @openuptime/probe build:node
