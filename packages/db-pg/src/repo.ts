@@ -1965,7 +1965,19 @@ export function createRepo(db: DbExecutor): Repo {
               return { action: "ignored", reason: "older than the current firing", alert: existing, incident: null, notify: null };
             }
             if (alert.startsAt.getTime() === existing.startsAt.getTime()) {
-              return { action: "duplicate", alert: existing, incident: null, notify: null };
+              // A repeat of the active alert may carry updated annotations or labels: keep the row fresh without paging again.
+              const oldLabels = existing.labels ?? {};
+              const sameLabels = Object.keys(oldLabels).length === Object.keys(alert.labels).length
+                && Object.entries(alert.labels).every(([k, v]) => oldLabels[k] === v);
+              if (alert.summary === existing.summary && sameLabels) {
+                return { action: "duplicate", alert: existing, incident: null, notify: null };
+              }
+              const [row] = await tx
+                .update(schema.inboundAlert)
+                .set({ summary: alert.summary, labels: alert.labels, lastEventAt: alert.eventAt, updatedAt: now })
+                .where(eq(schema.inboundAlert.id, existing.id))
+                .returning();
+              return { action: "duplicate", alert: row, incident: null, notify: null };
             }
             const [row] = await tx
               .update(schema.inboundAlert)

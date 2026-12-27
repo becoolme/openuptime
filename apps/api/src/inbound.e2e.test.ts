@@ -136,6 +136,12 @@ describe.skipIf(!url)("inbound alert integrations", () => {
     expect((await replay.json() as any).results[0]).toMatchObject({ action: "duplicate", identity: "payments-api-high-errors" });
     expect(sent).toHaveLength(1);
     expect((await owner.call("GET", "/incidents")).body).toHaveLength(1);
+    const annotated = JSON.parse(fixture("generic-firing"));
+    annotated.alerts[0].summary = "High 5xx rate on payments-api (updated)";
+    const annotatedRes = await postWebhook("generic", token, annotated);
+    expect((await annotatedRes.json() as any).results[0]).toMatchObject({ action: "duplicate" });
+    expect(sent).toHaveLength(1);
+    expect((await owner.call("GET", `/inbound/${id}`)).body.alerts[0]).toMatchObject({ summary: "High 5xx rate on payments-api (updated)", state: "firing" });
 
     // Recovery resolves the internal incident and sends the recovery transition.
     const resolved = await postWebhook("generic", token, fixture("generic-recovery"));

@@ -173,6 +173,7 @@ export default function Alerting() {
       try {
         const created = await api.createInboundIntegration(inboundForm);
         setInboundAdd(false);
+        setInboundNote("");
         setInboundIssued({ source: created.source, token: created.token });
         setInboundForm({ source: "alertmanager", name: "", channelIds: [] });
         await loadInbound();
@@ -198,6 +199,7 @@ export default function Alerting() {
       setInboundErr("");
       try {
         const rotated = await api.rotateInboundToken(row.id);
+        setInboundNote("");
         setInboundIssued({ source: rotated.source, token: rotated.token });
         await loadInbound();
       } catch (e) { setInboundErr((e as Error).message); }
