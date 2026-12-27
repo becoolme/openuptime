@@ -547,6 +547,8 @@ export const serverMetric = pgTable(
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
     serverId: uuid("server_id").notNull().references(() => server.id, { onDelete: "cascade" }),
+    /** Deduplicate delayed retries for as long as the metric is retained. Older agents omit this id. */
+    reportId: text("report_id"),
     ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
     cpu: doublePrecision("cpu").notNull().default(0),
     memUsed: bigint("mem_used", { mode: "number" }).notNull().default(0),
@@ -563,7 +565,11 @@ export const serverMetric = pgTable(
     load15: doublePrecision("load15").notNull().default(0),
   },
   // the second index serves the retention purge, which deletes by age across all servers
-  (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_ts_idx").on(t.ts)],
+  (t) => [
+    index("server_metric_server_ts_idx").on(t.serverId, t.ts),
+    index("server_metric_ts_idx").on(t.ts),
+    uniqueIndex("server_metric_report_idx").on(t.serverId, t.reportId).where(sql`${t.reportId} is not null`),
+  ],
 );
 
 /** Optional per-server rules that warn when CPU, memory or a disk mount stays above a threshold. */

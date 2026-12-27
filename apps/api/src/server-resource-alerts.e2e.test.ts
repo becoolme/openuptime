@@ -139,7 +139,10 @@ describe.skipIf(!url)("Server usage alerts", () => {
     const id = randomId();
     await send(variant(base, { cpu: 95, reportId: id }));
     expect((await send(variant(base, { cpu: 95, reportId: id }), false)).status).toBe(200);
-    await send(variant(base, { cpu: 95 })); // second distinct high report
+    await send(variant(base, { cpu: 96 })); // second distinct high report
+    // An older retry can arrive after a newer report. It must not replace that reading or count as the third.
+    expect((await send(variant(base, { cpu: 95, reportId: id }))).status).toBe(200);
+    expect((await call("GET", `/servers/${s.id}`)).body.resourceRules[0].current).toBe(96);
     expect(email).not.toHaveBeenCalled();
     await send(variant(base, { cpu: 95 })); // third distinct high report
     expect(email).toHaveBeenCalledTimes(1);
@@ -308,7 +311,7 @@ describe.skipIf(!url)("Server usage alerts", () => {
     const channel = (await call("POST", "/channels", { type: "email", name: "Ops", config: { to: "ops@example.com" }, autoEnable: false })).body;
     email.mockClear();
     const realNow = Date.now();
-    let clock = realNow;
+    let clock = realNow - 61_000;
     vi.useFakeTimers({ toFake: ["Date"], now: clock });
     const tick = (sec = 61) => { clock += sec * 1000; vi.setSystemTime(clock); };
     const send = async (body: Fixture, advance = true) => { if (advance) tick(); return report(key, body); };
@@ -319,6 +322,9 @@ describe.skipIf(!url)("Server usage alerts", () => {
       { metric: "cpu", threshold: 90, consecutiveReports: 2, recoveryReports: 1, channelIds: [channel.id] },
     ] });
 
+    // A partial streak before the mute must not join a fresh streak after the mute.
+    await send(variant(base, { cpu: 95 }));
+    expect(email).not.toHaveBeenCalled();
     // the server's own mute holds high readings still, so no warning is consumed by the mute
     expect((await call("POST", `/servers/${s.id}/mute`, { minutes: 60 })).status).toBe(200);
     await send(variant(base, { cpu: 95 }));
@@ -329,6 +335,7 @@ describe.skipIf(!url)("Server usage alerts", () => {
     // the ended window uses the database clock, not the test's moved clock
     await new Promise((resolve) => setTimeout(resolve, 10));
     await send(variant(base, { cpu: 95 }));
+    expect(email).not.toHaveBeenCalled();
     await send(variant(base, { cpu: 95 }));
     expect(email).toHaveBeenCalledTimes(1);
 

@@ -670,7 +670,7 @@ export interface ServerAlertTransition {
   at: Date;
 }
 export interface ServerReportResult {
-  /** false when the row already held this reportId, so nothing was written or evaluated */
+  /** false when the current snapshot or retained metric already held this reportId, so nothing was written or evaluated */
   stored: boolean;
   transitions: ServerAlertTransition[];
 }
@@ -1025,7 +1025,7 @@ export interface Repo {
   /**
    * Stores a report: host details and snapshot on the row, one metric row for the charts, both or neither, and advances
    * the server's usage rules in the same transaction. `muted` holds alert rules still while a maintenance window covers
-   * the server. False (`stored`) when the row already holds the report with this `reportId`; nothing is written then.
+   * the server. False (`stored`) when the snapshot or a retained metric already holds this `reportId`; nothing is written then.
    */
   recordServerReport(serverId: string, host: ServerHost, snapshot: ServerSnapshot, diskUsed: number, diskTotal: number, muted?: boolean): Promise<ServerReportResult>;
   /** Usage rules of one server, oldest first. */

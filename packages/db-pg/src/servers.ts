@@ -63,12 +63,19 @@ export function serverRepo(db: DbExecutor): ServerMethods {
         const previous = current.snapshot as ServerSnapshot | null;
         if (snapshot.reportId && previous?.reportId === snapshot.reportId) return { stored: false, transitions: [] };
         const previousSeen = current.lastSeenAt;
-        await tx.update(S).set({ ...host, snapshot, lastSeenAt: at }).where(eq(S.id, serverId));
-        await tx.insert(M).values({
-          serverId, ts: at, cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
+        // A delayed retry may arrive after a newer sample. Claim the id before changing the snapshot or any streak.
+        const [sample] = await tx.insert(M).values({
+          serverId, reportId: snapshot.reportId, ts: at, cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
           diskReadBps: m.diskReadBps, diskWriteBps: m.diskWriteBps, netRxBps: m.netRxBps, netTxBps: m.netTxBps, load1: m.load1, load5: m.load5, load15: m.load15,
-        });
-        if (muted) return { stored: true, transitions: [] };
+        }).onConflictDoNothing({ target: [M.serverId, M.reportId], where: sql`${M.reportId} is not null` }).returning({ id: M.id });
+        if (!sample) return { stored: false, transitions: [] };
+        await tx.update(S).set({ ...host, snapshot, lastSeenAt: at }).where(eq(S.id, serverId));
+        if (muted) {
+          // Preserve open warnings. Neither side of a maintenance window counts toward a single streak.
+          await tx.update(R).set({ aboveStreak: 0, belowStreak: 0 })
+            .where(and(eq(R.serverId, serverId), sql`(${R.aboveStreak} <> 0 or ${R.belowStreak} <> 0)`));
+          return { stored: true, transitions: [] };
+        }
         const rules = (await tx.select().from(R).where(eq(R.serverId, serverId)).for("update")) as ServerAlertRule[];
         if (!rules.length) return { stored: true, transitions: [] };
         const interval = Math.max(1, current.intervalSec);

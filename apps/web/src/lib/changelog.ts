@@ -34,7 +34,8 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     summary: { en: "Servers can warn when CPU, memory or a disk mount stays above a limit for several reports in a row.", zh: "服务器可以在 CPU、内存或某个磁盘挂载点连续多次超过上限时发出告警。" },
     points: [
       { en: "Add rules per server for CPU, memory and each disk mount with a threshold, consecutive reports, recovery reports and alert channels.", zh: "可为每台服务器的 CPU、内存和每个磁盘挂载点分别添加规则，设置阈值、连续上报次数、恢复所需上报次数和告警渠道。" },
-      { en: "A single spike does not alert, a sustained breach warns once and sends one recovery; replays, missing mounts and unknown totals do not clear an active warning.", zh: "单次尖峰不会告警，持续超过阈值只告警一次并发送一次恢复通知；重放上报、缺少挂载点或总量未知都不会清除进行中的告警。" },
+      { en: "A sustained breach sends one warning and one recovery. Missing mounts and unknown totals keep active warnings open.", zh: "持续超限只告警一次，恢复时通知一次。挂载点缺失或总量未知时保留已有告警。" },
+      { en: "While a sample is retained, a repeated report ID cannot overwrite newer readings. Muted reports break the streak.", zh: "采样记录保留期间，重复的上报 ID 不会覆盖新读数。静音期间的上报会中断连续计数。" },
       { en: "Rules honor maintenance windows, server mutes and channel permissions, and the server page shows the current reading and active warnings next to the matching charts.", zh: "规则遵守维护窗口、服务器静音和渠道权限，服务器详情页会在对应图表旁显示当前读数和进行中的告警。" },
       { en: "Existing agents keep working without an update; a server that stops reporting stays with the offline monitor.", zh: "现有 Agent 无需更新即可继续使用；服务器停止上报时仍由离线监控处理。" },
     ],
