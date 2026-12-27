@@ -114,6 +114,7 @@ describe.skipIf(!url)("probe health view", () => {
       await db.close(1);
     }
 
+    const beforeView = (await call("GET", `/monitors/${failing.id}`)).body;
     calls.length = 0;
     const view = await call("GET", "/probes");
     expect(view.status).toBe(200);
@@ -143,9 +144,12 @@ describe.skipIf(!url)("probe health view", () => {
     });
     expect(by["target-fail"].lastSuccessAt).toBeTruthy();
     expect(by["target-fail"].lastAttemptAt).toBeTruthy();
-    // The health view changes no verdict and opens no incident.
+    // The health view changes no verdict, opens no incident and records no new check.
     expect((await call("GET", "/incidents")).body).toEqual([]);
-    expect((await call("GET", `/monitors/${failing.id}`)).body.status).not.toBe("down");
+    const afterView = (await call("GET", `/monitors/${failing.id}`)).body;
+    expect(afterView.status).toBe(beforeView.status);
+    expect(afterView.lastCheckedAt).toBe(beforeView.lastCheckedAt);
+    expect(afterView.status).not.toBe("down");
 
     expect(by["unsupported"]).toMatchObject({ state: "unsupported", readiness: "ready", blockedCount: 1 });
     expect(by["unsupported"].blocked[0]).toMatchObject({
@@ -205,6 +209,24 @@ describe.skipIf(!url)("probe health view", () => {
         lastFailureAt: t3.toISOString(), lastFailureReason: "Probe answered 503",
       });
       down.delete("shared-probe");
+    } finally {
+      await db.close(1);
+    }
+  });
+
+  it("shows unknown contact history when the shared record is lost", async () => {
+    const { call } = await signedIn();
+    await call("GET", "/me");
+    const db = openDatabase(url!, { max: 1 });
+    try {
+      await db.query("delete from probe_status where region = $1", ["shared-probe"]);
+      const by = Object.fromEntries((await call("GET", "/probes")).body.probes.map((p: any) => [p.region, p]));
+      expect(by["shared-probe"]).toMatchObject({
+        state: "new", lastAttemptAt: null, lastSuccessAt: null, lastFailureAt: null, lastFailureReason: null,
+        stale: false, readiness: "ready",
+      });
+      expect(by["shared-probe"].lastSuccessAt).toBeNull();
+      expect(by["shared-probe"].lastAttemptAt).toBeNull();
     } finally {
       await db.close(1);
     }
