@@ -15,6 +15,7 @@ import { push } from "./routes/push";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
 import { monitors } from "./routes/monitors";
+import { monitorTemplates } from "./routes/monitor-templates";
 import { projects } from "./routes/projects";
 import { publicStatus, statusPages } from "./routes/status";
 import { configureEmail, emailEnabled } from "./email";
@@ -346,6 +347,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   }
   authed.route("/projects", projects);
   authed.route("/monitors", monitors);
+  authed.route("/monitor-templates", monitorTemplates);
   authed.route("/incidents", incidents);
   authed.route("/channels", channels);
   authed.route("/push", push);
