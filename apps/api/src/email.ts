@@ -1,15 +1,22 @@
+import { log } from "@openuptime/kit/logger";
 import type { Bindings } from "./env";
 import { tr, type Lang } from "./mail-i18n";
 
 type EmailBinding = NonNullable<Bindings["EMAIL"]>;
 
-let cfg: { binding?: EmailBinding; from?: string; appUrl: string } = { appUrl: "" };
+let cfg: { binding?: EmailBinding; from?: string; appUrl: string; logBody?: boolean } = { appUrl: "" };
 
-/** Whether outgoing mail is wired up here; without it messages only reach the server log. */
+/** Whether outgoing mail is wired up here; without it only a masked recipient and the subject reach the server log. */
 export const emailEnabled = () => !!cfg.from && !!(transport || cfg.binding);
 
 /** Public origin of the web app, for links in emails. */
 export const appUrl = () => cfg.appUrl;
+
+/** Enough of the recipient to correlate a log line, without writing the address itself to logs. */
+const recipientShape = (to: string) => {
+  const [local = "", domain = ""] = to.split("@");
+  return `${local.slice(0, 1) || "***"}***${domain ? `@${domain}` : ""}`;
+};
 
 type Transport = (msg: { from: string; fromName: string; to: string; subject: string; html: string; text: string; headers?: Record<string, string> }) => Promise<unknown>;
 let transport: Transport | undefined;
@@ -18,12 +25,12 @@ export const setMailTransport = (t: Transport | undefined) => { transport = t; }
 
 /** Env values are constant per deployment, so a module-level config is safe in a Worker isolate. */
 export function configureEmail(env: Bindings) {
-  cfg = { binding: env.EMAIL, from: env.EMAIL_FROM, appUrl: env.WEB_ORIGIN };
+  cfg = { binding: env.EMAIL, from: env.EMAIL_FROM, appUrl: env.WEB_ORIGIN, logBody: env.EMAIL_LOG_BODY === "true" };
 }
 
 /**
  * Sends through the Cloudflare Email Service `send_email` binding. Without the binding or
- * EMAIL_FROM (local dev) the message is logged instead.
+ * EMAIL_FROM (local dev), only a masked recipient and the subject are logged, unless EMAIL_LOG_BODY=true.
  */
 export async function sendEmail(msg: { to: string; subject: string; html: string; text: string; fromName?: string; headers?: Record<string, string> }) {
   if (transport && cfg.from) {
@@ -31,7 +38,12 @@ export async function sendEmail(msg: { to: string; subject: string; html: string
     return;
   }
   if (!cfg.binding || !cfg.from) {
-    console.log(`[email → ${msg.to}] ${msg.subject}\n${msg.text}`);
+    if (cfg.logBody) {
+      // opted in for local development: sign-in and reset links can be followed from the log
+      log.info("email logged (no mail transport configured)", { to: msg.to, subject: msg.subject, body: msg.text });
+    } else {
+      log.info("email not sent (no mail transport configured; body not logged)", { to: recipientShape(msg.to), subject: msg.subject });
+    }
     return;
   }
   // the display name is what inboxes show instead of the bare "alerts" local part
@@ -50,7 +62,7 @@ export async function sendEmail(msg: { to: string; subject: string; html: string
     // codes such as E_HEADER_NOT_ALLOWED or invalid_headers count too, so match the substring rather than a word
     const code = (e as { code?: unknown } | null)?.code;
     if (!/header/i.test(why) && !(typeof code === "string" && /header/i.test(code))) throw e;
-    console.warn("email binding refused custom headers, sending without them", why);
+    log.warn("email binding refused custom headers, sending without them", why);
     await cfg.binding.send(base);
   }
 }

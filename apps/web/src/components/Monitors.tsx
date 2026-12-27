@@ -12,6 +12,8 @@ import { regionLocked, toggleRegion } from "../lib/regions";
 import { isAllProjects } from "../lib/scope";
 import { ProjectBadge, ProjectStrip, ScopeChip, useProjects } from "./AllProjects";
 import Modal from "@openuptime/ui/modal";
+import Toggle from "@openuptime/ui/toggle";
+import { useConfirm } from "@openuptime/ui/confirm";
 import Segmented from "@openuptime/ui/segmented";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
@@ -102,7 +104,7 @@ function IntervalTag({ monitor, onChanged }: { monitor: Monitor; onChanged: (sec
               <span className="iv-acts"><button type="button" className="btn sm primary" disabled={busy} onClick={save}>{busy ? t("Saving…") : t("Confirm")}</button><button type="button" className="btn sm" disabled={busy} onClick={() => setPick(null)}>{t("Cancel")}</button></span>
             </>
           ) : null}
-          {msg && <span className={msg.ok ? "iv-ok" : "err"}>{msg.ok ? "✓ " : ""}{msg.text}</span>}
+          {msg && <span className={msg.ok ? "iv-ok" : "err"} role={msg.ok ? undefined : "alert"}>{msg.ok ? "✓ " : ""}{msg.text}</span>}
         </div>
       )}
     </span>
@@ -115,11 +117,11 @@ type BulkAction = "pause" | "resume" | "delete" | "add_channels" | "remove_chann
 function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; onClear: () => void }) {
   const [channels, setChannels] = useState<Channel[]>([]);
   const [running, setRunning] = useState<BulkAction | null>(null);
+  const [confirmUi, askConfirm] = useConfirm();
   const busy = running !== null;
   useEffect(() => { api.channels().then(setChannels).catch(() => {}); }, []);
   async function run(action: BulkAction, channelIds?: string[]) {
     if (running) return;
-    if (action === "delete" && !confirm(t("Delete {n} monitors and their history? This cannot be undone.").replace("{n}", String(ids.length)))) return;
     setRunning(action);
     try {
       const r = await api.bulkMonitors({ ids, action, ...(channelIds ? { channelIds } : {}) });
@@ -135,6 +137,7 @@ function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; 
   }
   const channelOptions = [{ value: "", label: "" }, ...channels.map((c) => ({ value: c.id, label: c.name }))];
   return (
+    <>
     <div className="bulk" role="toolbar" aria-label={t("Selected monitors")} aria-busy={busy}>
       <b>{t("{n} selected").replace("{n}", String(ids.length))}</b>
       <button className="btn sm" disabled={busy} onClick={() => run("pause")}>{running === "pause" ? t("Pausing…") : t("Pause")}</button>
@@ -143,9 +146,18 @@ function BulkBar({ ids, onDone, onClear }: { ids: string[]; onDone: () => void; 
         <Select compact className="in" value="" label={t("Add alert channel")} options={channelOptions.map((o) => (o.value ? o : { ...o, label: t("Add alert channel") }))} onChange={(v) => v && run("add_channels", [v])} />
         <Select compact className="in" value="" label={t("Remove alert channel")} options={channelOptions.map((o) => (o.value ? o : { ...o, label: t("Remove alert channel") }))} onChange={(v) => v && run("remove_channels", [v])} />
       </>}
-      <button className="btn sm danger-l" disabled={busy} onClick={() => run("delete")}>{running === "delete" ? t("Deleting…") : t("Delete")}</button>
+      <button className="btn sm danger-l" disabled={busy} onClick={() => askConfirm({
+        title: t("Delete monitors"),
+        message: t("Delete {n} monitors and their history? This cannot be undone.").replace("{n}", String(ids.length)),
+        confirmLabel: t("Delete"),
+        busyLabel: t("Deleting…"),
+        cancelLabel: t("Cancel"),
+        onConfirm: () => run("delete"),
+      })}>{running === "delete" ? t("Deleting…") : t("Delete")}</button>
       <button className="btn sm" disabled={busy} onClick={onClear}>{t("Clear selection")}</button>
     </div>
+    {confirmUi}
+    </>
   );
 }
 
@@ -275,7 +287,7 @@ export default function Monitors() {
       {everything && <p className="muted" style={{ marginTop: -10, marginBottom: 16 }}>{t("Read-only overview. Choose a project to make changes.")}</p>}
       {everything && <ProjectStrip rows={overview} />}
 
-      {note && <p className={note.ok ? "muted" : "err"} style={{ marginBottom: 12 }}>{note.text} <button className="btn sm" onClick={() => setNote(null)}>{t("Dismiss")}</button></p>}
+      {note && <p className={note.ok ? "muted" : "err"} role={note.ok ? undefined : "alert"} style={{ marginBottom: 12 }}>{note.text} <button className="btn sm" onClick={() => setNote(null)}>{t("Dismiss")}</button></p>}
 
       {openInc.length > 0 && (
         <div className="alert">
@@ -433,6 +445,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
   const [tagText, setTagText] = useState((monitor?.tags ?? []).join(", "));
   const [hdrs, setHdrs] = useState<{ k: string; v: string }[]>(Object.entries(monitor?.headers ?? {}).map(([k, v]) => ({ k, v })));
   const setHdr = (i: number, p: Partial<{ k: string; v: string }>) => setHdrs((h) => h.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const [changePaths, setChangePaths] = useState<string[]>(monitor?.changePaths ?? []);
   const [asserts, setAsserts] = useState<JsonAssertion[]>(monitor?.jsonAssertions ?? []);
   const setAssert = (i: number, p: Partial<JsonAssertion>) => setAsserts((a) => a.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const [initialFlow] = useState(() => (monitor?.apiFlow ? JSON.stringify(monitor.apiFlow, null, 2) : ""));
@@ -513,7 +526,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
       const mcpConfig = f.type === "mcp" && !monitor?.mcpConfigRedacted ? mcpConfigForSave(mcp, monitor ? initialMcp : undefined) : undefined;
       // only http, tcp and websocket checks can run from a region; leaving the field out keeps the stored value
       const probed = PROBED.includes(f.type) && places.length > 1;
-      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
+      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
         // left out when untouched, so the stored steps (and their hidden values) stay as they are
         ...(flowText !== initialFlow || (f.type !== "http" && monitor?.apiFlow) ? { apiFlow } : {}) };
       if (monitor) {
@@ -532,7 +545,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
   }
   return (
     <Modal as="form" onClose={onClose} onSubmit={submit} backdropClose={false} title={monitor ? t("Edit monitor") : t("New monitor")} closeLabel={t("Close")} footer={<>
-          {err && <p className="err">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
+          {err && <p className="err" role="alert">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
           <div className="mact">
             <div className="est"><b>≈ {Math.round((30 * 86400) / Math.max(1, f.intervalSec) * (PROBED.includes(f.type) ? Math.max(1, new Set(f.regions).size) : 1)).toLocaleString()} {t("checks / month")}</b>{PROBED.includes(f.type) && new Set(f.regions).size > 1 && <small> · {t("each region counts as a check")}</small>}</div>
             <div className="mbtns">
@@ -601,8 +614,8 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
         )}
         {f.type === "http" && !["GET", "HEAD"].includes(f.method) && (
           <label className="fld"><span>{t("Request body (optional)")} <Hint text={t("Up to 16 KiB of UTF-8 text. Set Content-Type in request headers. Bodies are masked for members and viewers. Use a safe test endpoint: this request runs repeatedly.")} /></span>
-            <textarea className="in mono" value={f.requestBody} onChange={(e) => set("requestBody", e.target.value)} rows={5} maxLength={16384} aria-invalid={bodyTooLarge} />
-            <span className={bodyTooLarge ? "err" : "muted"}>{t("{n} / 16384 UTF-8 bytes").replace("{n}", String(bodyBytes))}</span>
+            <textarea className="in mono" value={f.requestBody} onChange={(e) => set("requestBody", e.target.value)} rows={5} maxLength={16384} aria-invalid={bodyTooLarge} aria-describedby="monitor-request-body-bytes" />
+            <span id="monitor-request-body-bytes" className={bodyTooLarge ? "err" : "muted"} role={bodyTooLarge ? "alert" : undefined}>{t("{n} / 16384 UTF-8 bytes").replace("{n}", String(bodyBytes))}</span>
           </label>
         )}
         <label className="fld"><span>{t("Successes before recovery")} <Hint text={t("Consecutive successful checks or heartbeat pings before ending an outage. Each multi-region run counts once and every ping counts, even when several arrive together; slow responses may recover to degraded.")} /></span>
@@ -651,6 +664,18 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
           </div>
         )}
         {f.type === "http" && (
+          <div className="fld">
+            {t("Field change alerts")}
+            {changePaths.map((path, i) => (
+              <div key={i} style={{ display: "flex", gap: 8, marginTop: 6 }}>
+                <input className="in mono" style={{ flex: 1, minWidth: 0 }} value={path} placeholder="$.data.version" aria-label={t("JSON path")} maxLength={256} onChange={e => setChangePaths(paths => paths.map((p, j) => j === i ? e.target.value : p))} />
+                <button type="button" className="btn" onClick={() => setChangePaths(paths => paths.filter((_, j) => j !== i))}>{t("Remove")}</button>
+              </div>
+            ))}
+            {changePaths.length < 10 && <div><button type="button" className="btn" style={{ marginTop: 8 }} onClick={() => setChangePaths(paths => [...paths, ""])}>{t("Add field")}</button></div>}
+          </div>
+        )}
+        {f.type === "http" && (
           <details className="fld" open={Boolean(flowText.trim())}>
             <summary style={{ cursor: "pointer" }}>{t("API steps (optional)")} <Hint text={t("After the request above, up to 5 more requests run in order. extract reads a value from an answer (a $.path in JSON, or a header); later steps use it as {{name}} in the path, query, headers or body. The check fails at the first step that fails, and the timeout covers all steps.")} /></summary>
             <textarea className="in mono" rows={flowText.trim() ? 12 : 4} spellCheck={false} value={flowText} onChange={(e) => setFlowText(e.target.value)} placeholder={API_FLOW_EXAMPLE} aria-label={t("API steps as JSON")} style={{ marginTop: 6, fontSize: 12.5 }} />
@@ -677,7 +702,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
           <button type="button" className="btn" disabled={discovering || !f.target.trim()} onClick={discoverMcp}>{discovering ? t("Discovering…") : t("Discover tools without calling them")}</button>
           <small className="muted">{t("Preview does not create a monitor, call tools or send alerts. OAuth credentials may be refreshed; save changed OAuth settings before previewing an existing monitor.")}</small>
           {discoveryError && <p className="err" role="alert">{discoveryError}</p>}
-          {currentPreview && <p className={currentPreview.ok ? "muted" : "err"}>{currentPreview.ok ? t("Discovery completed") : currentPreview.error} · {currentPreview.mcp.tools.length} {t("tools")} · {currentPreview.latencyMs ?? "—"} ms</p>}
+          {currentPreview && <p className={currentPreview.ok ? "muted" : "err"} role={currentPreview.ok ? undefined : "alert"}>{currentPreview.ok ? t("Discovery completed") : currentPreview.error} · {currentPreview.mcp.tools.length} {t("tools")} · {currentPreview.latencyMs ?? "—"} ms</p>}
         </div>}
         {f.type === "mcp" && !monitor?.mcpConfigRedacted && <>
           <McpToolCatalog tools={discoveredTools} onSelect={(name) => setMcp((state) => ({ ...state, toolName: name }))} />
@@ -714,10 +739,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
               const locked = !monitor && !!c.autoEnable && c.enabled;
               const on = locked || f.channelIds.includes(c.id);
               return (
-                <button type="button" key={c.id} className="route tog" disabled={locked} onClick={() => set("channelIds", on ? f.channelIds.filter((x) => x !== c.id) : [...f.channelIds, c.id])}>
-                  <div><b style={{ fontWeight: 500 }}>{c.name}</b><small>{c.type}{locked ? ` · ${t("on for new monitors")}` : ""}</small></div>
-                  <span className={`tg ${on ? "on" : ""}`} />
-                </button>
+                <Toggle key={c.id} checked={on} disabled={locked} label={c.name} description={`${c.type}${locked ? ` · ${t("on for new monitors")}` : ""}`} onChange={() => set("channelIds", on ? f.channelIds.filter((x) => x !== c.id) : [...f.channelIds, c.id])} />
               );
             })}
           </div>

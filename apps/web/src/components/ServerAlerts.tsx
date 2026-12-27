@@ -3,6 +3,7 @@ import { api, type Channel, type ServerAlerts } from "../lib/api";
 import { t } from "../lib/i18n";
 import { fmtDateTime } from "../lib/time";
 import { toast } from "@openuptime/ui/toast";
+import Toggle from "@openuptime/ui/toggle";
 import { useHideIps } from "../lib/hide-ips";
 import { SkeletonLines } from "./Skeleton";
 
@@ -56,13 +57,7 @@ export function OfflineAlerts({ serverId, monitorId, alerts, onChange, footerMut
 
   return (
     <div className="srv-al">
-      <button type="button" className="route tog" disabled={busy} onClick={() => setEnabled(!alerts.enabled)} aria-pressed={alerts.enabled}>
-        <div>
-          <b style={{ fontWeight: 500 }}>{t("Alert when the server goes offline")}</b>
-          <small>{alerts.enabled ? t("Sent after three report intervals without data.") : t("Off: the server can go offline without anyone being told.")}</small>
-        </div>
-        <span className={`tg ${alerts.enabled ? "on" : ""}`} />
-      </button>
+      <Toggle checked={alerts.enabled} disabled={busy} onChange={setEnabled} label={t("Alert when the server goes offline")} description={alerts.enabled ? t("Sent after three report intervals without data.") : t("Off: the server can go offline without anyone being told.")} />
 
       {alerts.enabled && muted && (
         <div className="srv-al-mute">
@@ -89,11 +84,8 @@ export function OfflineAlerts({ serverId, monitorId, alerts, onChange, footerMut
           {enabled.map((c) => {
             const on = alerts.channelIds.includes(c.id);
             return (
-              <button type="button" key={c.id} className="route tog" disabled={busy}
-                onClick={() => setChannelIds(on ? alerts.channelIds.filter((x) => x !== c.id) : [...alerts.channelIds, c.id])}>
-                <div><b style={{ fontWeight: 500 }}>{c.name}</b><small>{c.type}</small></div>
-                <span className={`tg ${on ? "on" : ""}`} />
-              </button>
+              <Toggle key={c.id} checked={on} disabled={busy} label={c.name} description={c.type}
+                onChange={() => setChannelIds(on ? alerts.channelIds.filter((x) => x !== c.id) : [...alerts.channelIds, c.id])} />
             );
           })}
         </div>

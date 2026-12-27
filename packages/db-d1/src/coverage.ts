@@ -24,7 +24,7 @@ async function append(db: Db, snapshot: Monitor, result: Parameters<Repo["record
     if (!result.ok && last?.revision === current.coverageRevision && ["up", "degraded"].includes(last.state) && last.validUntil && last.validUntil > at) return null;
   }
   const windows = await db.all<{ end: number }>(sql`select max(ends_at) as end from maintenance_window
-    where organization_id = ${current.organizationId} and (project_id is null or project_id = ${current.projectId})
+    where organization_id = ${current.organizationId} and project_id = ${current.projectId}
       and starts_at <= ${+at} and ends_at > ${+at}
       and (json_array_length(monitor_ids) = 0 or exists (select 1 from json_each(monitor_ids) where value = ${current.id}))`);
   const maintenanceUntil = windows[0]?.end == null ? null : new Date(windows[0].end);

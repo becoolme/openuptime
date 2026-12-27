@@ -1,6 +1,6 @@
 import { SERVER_METRIC_RETENTION_DAYS, type Repo, type Server, type ServerMetricPoint } from "@openuptime/repo";
 import { and, asc, eq, sql } from "drizzle-orm";
-import { type Db, inArray } from "./client";
+import { type Db, inArray, insertWhere, batch } from "./client";
 import * as schema from "./schema";
 
 type ServerMethods = Pick<Repo,
@@ -51,14 +51,18 @@ export function serverRepo(db: Db): ServerMethods {
     },
     async recordServerReport(serverId, host, snapshot, diskUsed, diskTotal) {
       const m = snapshot.metrics;
-      await db.update(S).set({ ...host, snapshot, lastSeenAt: new Date(snapshot.at) }).where(eq(S.id, serverId));
-      await db.insert(M).values({
+      // SQLite changes() belongs to this batch's preceding update, including a duplicate that touched no rows.
+      const update = db.update(S).set({ ...host, snapshot, lastSeenAt: new Date(snapshot.at) })
+        .where(and(eq(S.id, serverId), snapshot.reportId ? sql`json_extract(${S.snapshot}, '$.reportId') is not ${snapshot.reportId}` : undefined));
+      const metric = insertWhere(M, {
         serverId, ts: new Date(snapshot.at), cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
         diskReadBps: m.diskReadBps, diskWriteBps: m.diskWriteBps, netRxBps: m.netRxBps, netTxBps: m.netTxBps, load1: m.load1, load5: m.load5, load15: m.load15,
-      });
+      }, sql`changes() = 1`);
+      const [, rows] = await batch(db, [update.getSQL(), metric]);
+      return rows.length > 0;
     },
     async listServers(orgId, projectId) {
-      const rows = await db.select().from(S).where(and(eq(S.organizationId, orgId), eq(S.projectId, projectId))).orderBy(asc(S.name));
+      const rows = await db.select().from(S).where(and(eq(S.organizationId, orgId), inArray(S.projectId, ([] as string[]).concat(projectId)))).orderBy(asc(S.name));
       return rows as Server[];
     },
     async serverCount(orgId) {

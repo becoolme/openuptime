@@ -26,6 +26,6 @@ export async function mcpTaskId(eventKey: string, recipient: string): Promise<st
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(["openuptime:mcp-alert", eventKey, recipient]))));
   hash[6] = (hash[6] & 0x0f) | 0x50;
   hash[8] = (hash[8] & 0x3f) | 0x80;
-  const h = [...hash.slice(0, 16)].map(value => value.toString(16).padStart(2, "0")).join("");
+  const h = Array.from(hash.slice(0, 16), value => value.toString(16).padStart(2, "0")).join("");
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }

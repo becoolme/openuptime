@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createDb, createRepo, eq, schema, sql } from "./index";
+import type { NewMonitor } from "@openuptime/repo";
+import { and, createDb, createRepo, eq, schema, sql } from "./index";
 
 const url = process.env.DATABASE_URL;
 const db = url ? createDb(url, { max: 4 }) : (undefined as never);
@@ -27,14 +28,49 @@ describe.skipIf(!url)("withinLimit", () => {
     await new Promise((r) => setTimeout(r, 1200));
     expect(await repo.withinLimit(k, 1, 1)).toBe(true);
   });
+
+  it("leases periodic work once, retries failures immediately and spaces successes", async () => {
+    const k = `periodic:${crypto.randomUUID()}`;
+    const lease = { windowSec: 3600, leaseSec: 60 };
+    const first = await Promise.all(Array.from({ length: 4 }, () => repo.claimPeriodicWork(k, lease)));
+    expect(first.filter(Boolean)).toHaveLength(1);
+    expect(await repo.claimPeriodicWork(k, lease)).toBe(false);
+    await repo.finishPeriodicWork(k, false);
+    expect(await repo.claimPeriodicWork(k, lease)).toBe(true);
+    await repo.finishPeriodicWork(k, true);
+    expect(await repo.claimPeriodicWork(k, lease)).toBe(false);
+  });
+});
+
+describe.skipIf(!url)("oauth resources", () => {
+  it("binds scope arrays and only rewrites them when they change", async () => {
+    const identifier = `test-resource-${crypto.randomUUID()}`;
+    try {
+      await repo.ensureOAuthResource(identifier, "Resource", ["alpha", "beta"]);
+      const first = (await db.select().from(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier)))[0];
+      expect(first.allowedScopes).toEqual(["alpha", "beta"]);
+      await new Promise((r) => setTimeout(r, 5));
+      await repo.ensureOAuthResource(identifier, "Resource", ["alpha", "beta"]);
+      const unchanged = (await db.select().from(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier)))[0];
+      expect(unchanged.updatedAt?.getTime()).toBe(first.updatedAt?.getTime());
+      await repo.ensureOAuthResource(identifier, "Resource", ["alpha", "gamma"]);
+      const changed = (await db.select().from(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier)))[0];
+      expect(changed.allowedScopes).toEqual(["alpha", "gamma"]);
+      expect(changed.updatedAt?.getTime()).not.toBe(first.updatedAt?.getTime());
+    } finally {
+      await db.delete(schema.oauthResource).where(eq(schema.oauthResource.identifier, identifier));
+    }
+  });
 });
 
 // Needs a migrated Postgres; skipped when DATABASE_URL is not set.
 describe.skipIf(!url)("monitors and maintenance", () => {
   const orgId = `test-org-${crypto.randomUUID()}`;
+  let projectId: string;
 
   beforeAll(async () => {
     await db.insert(schema.organization).values({ id: orgId, name: "Test", slug: orgId, createdAt: new Date() });
+    projectId = (await db.insert(schema.project).values({ organizationId: orgId, name: "Default" }).returning({ id: schema.project.id }))[0].id;
   });
   afterAll(async () => {
     await db.delete(schema.organization).where(eq(schema.organization.id, orgId));
@@ -43,7 +79,7 @@ describe.skipIf(!url)("monitors and maintenance", () => {
   const seed = (n: number) =>
     db
       .insert(schema.monitor)
-      .values(Array.from({ length: n }, (_, i) => ({ organizationId: orgId, name: `m${i}`, type: "tcp" as const, target: "127.0.0.1:1", intervalSec: 60 })))
+      .values(Array.from({ length: n }, (_, i) => ({ organizationId: orgId, projectId, name: `m${i}`, type: "tcp" as const, target: "127.0.0.1:1", intervalSec: 60 })))
       .returning({ id: schema.monitor.id });
 
   it("leases each due monitor exactly once under concurrent claims", async () => {
@@ -56,23 +92,23 @@ describe.skipIf(!url)("monitors and maintenance", () => {
     expect((await repo.claimDue(1000)).filter((m) => m.organizationId === orgId)).toHaveLength(0);
   });
 
-  it("honours maintenance windows scoped to a monitor or to the whole org", async () => {
+  it("honours maintenance windows scoped to a monitor or to the whole project", async () => {
     const [a, b] = await seed(2);
     const hour = 3600_000;
     await db.insert(schema.maintenanceWindow).values({
-      organizationId: orgId, name: "scoped", startsAt: new Date(Date.now() - hour), endsAt: new Date(Date.now() + hour), monitorIds: [a.id],
+      organizationId: orgId, projectId, name: "scoped", startsAt: new Date(Date.now() - hour), endsAt: new Date(Date.now() + hour), monitorIds: [a.id],
     });
-    const org = { organizationId: orgId, projectId: null };
+    const org = { organizationId: orgId, projectId };
     expect(await repo.underMaintenance({ id: a.id, ...org })).toBe(true);
     expect(await repo.underMaintenance({ id: b.id, ...org })).toBe(false);
     await db.insert(schema.maintenanceWindow).values({
-      organizationId: orgId, name: "all", startsAt: new Date(Date.now() - hour), endsAt: new Date(Date.now() + hour), monitorIds: [],
+      organizationId: orgId, projectId, name: "all", startsAt: new Date(Date.now() - hour), endsAt: new Date(Date.now() + hour), monitorIds: [],
     });
     expect(await repo.underMaintenance({ id: b.id, ...org })).toBe(true);
     // a window in the past does not count
     await db.delete(schema.maintenanceWindow).where(eq(schema.maintenanceWindow.organizationId, orgId));
     await db.insert(schema.maintenanceWindow).values({
-      organizationId: orgId, name: "past", startsAt: new Date(Date.now() - 3 * hour), endsAt: new Date(Date.now() - 2 * hour), monitorIds: [],
+      organizationId: orgId, projectId, name: "past", startsAt: new Date(Date.now() - 3 * hour), endsAt: new Date(Date.now() - 2 * hour), monitorIds: [],
     });
     expect(await repo.underMaintenance({ id: a.id, ...org })).toBe(false);
   });
@@ -176,6 +212,57 @@ describe.skipIf(!url)("monitors and maintenance", () => {
     expect(await repo.beginRuns([{ id: m.id, token: a.token }])).toEqual([]); // Legacy replay after migration.
   });
 
+  async function failIncidentUpdates() {
+    // A narrow test hook: only rows with this test's sentinel fail, so parallel fixtures are unaffected.
+    await db.execute(sql.raw(`create or replace function test_fail_incident_update() returns trigger language plpgsql as $$
+      begin
+        if new.body like 'forced-crash-%' then raise exception 'forced incident update failure'; end if;
+        return new;
+      end
+    $$`));
+    await db.execute(sql.raw(`drop trigger if exists test_fail_incident_update_trigger on incident_update`));
+    await db.execute(sql.raw(`create trigger test_fail_incident_update_trigger before insert on incident_update for each row execute function test_fail_incident_update()`));
+    return async () => {
+      await db.execute(sql.raw(`drop trigger if exists test_fail_incident_update_trigger on incident_update`));
+      await db.execute(sql.raw(`drop function if exists test_fail_incident_update()`));
+    };
+  }
+
+  it("rolls back the incident status when posting its update row fails", async () => {
+    const [m] = await seed(1);
+    const inc = await repo.createIncident({ organizationId: orgId, monitorId: m.id, title: "atomic update", auto: true });
+    const cleanup = await failIncidentUpdates();
+    try {
+      await expect(repo.postIncidentUpdate(orgId, inc.id, { status: "identified", body: `forced-crash-${crypto.randomUUID()}` })).rejects.toThrow();
+      const [row] = await db.select().from(schema.incident).where(eq(schema.incident.id, inc.id));
+      expect(row).toMatchObject({ status: "investigating", resolvedAt: null });
+      expect(await db.select().from(schema.incidentUpdate).where(eq(schema.incidentUpdate.incidentId, inc.id))).toHaveLength(0);
+    } finally {
+      await cleanup();
+    }
+  });
+
+  it("rolls back an incident resolution when its audit row fails", async () => {
+    const [m] = await seed(1);
+    const inc = await repo.createIncident({ organizationId: orgId, monitorId: m.id, title: "atomic resolve", auto: true });
+    const cleanup = await failIncidentUpdates();
+    try {
+      await expect(repo.resolveIncident(inc.id, `forced-crash-${crypto.randomUUID()}`)).rejects.toThrow();
+      const [row] = await db.select().from(schema.incident).where(eq(schema.incident.id, inc.id));
+      expect(row).toMatchObject({ status: "investigating", resolvedAt: null });
+      expect(await db.select().from(schema.incidentUpdate).where(eq(schema.incidentUpdate.incidentId, inc.id))).toHaveLength(0);
+    } finally {
+      await cleanup();
+    }
+    expect(await repo.resolveIncident(inc.id, "ok")).toBe(true);
+  });
+
+  it("skips an automatic incident when its monitor is already gone", async () => {
+    const missing = crypto.randomUUID();
+    expect(await repo.openAutoIncident({ organizationId: orgId, monitorId: missing, title: "deleted monitor", auto: true }, { status: "investigating", body: "x" })).toBeNull();
+    expect(await db.select().from(schema.incident).where(and(eq(schema.incident.organizationId, orgId), eq(schema.incident.title, "deleted monitor")))).toHaveLength(0);
+  });
+
   it("dedupes outages separately from latency incidents", async () => {
     const [m] = await seed(1);
     await repo.createIncident({ organizationId: orgId, monitorId: m.id, title: "slow", auto: true, severity: "minor" });
@@ -215,7 +302,7 @@ describe.skipIf(!url)("monitors and maintenance", () => {
     expect(again.filter(Boolean)).toHaveLength(1);
     const row = again.find(Boolean)!;
     expect(row).toMatchObject({ id: down.id, status: "investigating", resolvedAt: null, evaluationNote: "reopened" });
-    const detail = await repo.incidentDetail(orgId, down.id);
+    const detail = await repo.incidentDetail(orgId, down.id, null);
     expect(detail!.updates.map((u) => u.body)).toEqual(["x", "ok", "Failing again"]);
     // resolved before the window: not reopened
     await repo.resolveIncident(down.id, "ok");
@@ -422,6 +509,19 @@ describe.skipIf(!url)("incident numbers and update visibility", () => {
     expect(next.number).toBe(won[0]!.number! + 1);
   });
 
+  it("rejects an incident tied to another workspace's monitor", async () => {
+    const foreignOrg = `test-org-${crypto.randomUUID()}`;
+    try {
+      await db.insert(schema.organization).values({ id: foreignOrg, name: "Foreign", slug: foreignOrg, createdAt: new Date() });
+      const [foreignProject] = await db.insert(schema.project).values({ organizationId: foreignOrg, name: "Foreign" }).returning();
+      const [foreignMonitor] = await db.insert(schema.monitor).values({ organizationId: foreignOrg, projectId: foreignProject.id, name: "foreign", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+      await expect(repo.createIncident({ organizationId: orgId, monitorId: foreignMonitor.id, projectId, title: "wrong workspace" })).rejects.toThrow("incident monitor missing");
+      expect(await db.select().from(schema.incident).where(and(eq(schema.incident.organizationId, orgId), eq(schema.incident.title, "wrong workspace")))).toHaveLength(0);
+    } finally {
+      await db.delete(schema.organization).where(eq(schema.organization.id, foreignOrg));
+    }
+  });
+
   it("keeps the number and project when the monitor is deleted, and filters the list by project", async () => {
     const m = await monitorIn(projectId);
     const inc = await repo.createIncident({ organizationId: orgId, monitorId: m.id, title: "orphan" });
@@ -432,6 +532,8 @@ describe.skipIf(!url)("incident numbers and update visibility", () => {
     expect((await repo.listIncidents(orgId, otherProjectId)).some((i) => i.id === inc.id)).toBe(false);
     expect(await repo.incidentVisible(orgId, inc.id, [projectId])).toBe(true);
     expect(await repo.incidentVisible(orgId, inc.id, [otherProjectId])).toBe(false);
+    expect(await repo.incidentVisible(orgId, inc.id, null)).toBe(true);
+    expect(await repo.incidentVisible(`${orgId}-other`, inc.id, null)).toBe(false);
   });
 
   it("sets and clears the write-up without touching other fields", async () => {
@@ -454,7 +556,7 @@ describe.skipIf(!url)("incident numbers and update visibility", () => {
     const board = await repo.statusBoard(page as never);
     expect(bodies(board.incidents)).toEqual(["shown"]);
     expect(bodies(await repo.pageIncidents(page as never, { limit: 10 }))).toEqual(["shown"]);
-    const detail = await repo.incidentDetail(orgId, inc.id);
+    const detail = await repo.incidentDetail(orgId, inc.id, null);
     expect(detail!.updates.map((u) => [u.body, u.visibility])).toEqual([["first-internal", "internal"], ["shown", "public"], ["hidden-note", "internal"]]);
   });
 
@@ -464,9 +566,9 @@ describe.skipIf(!url)("incident numbers and update visibility", () => {
     const at = (min: number) => new Date(Date.now() - min * 60_000);
     // inserted newest first, without project or number, as they exist before the migration
     const rows = await db.insert(schema.incident).values([
-      { organizationId: orgId, monitorId: m.id, title: "third", startedAt: at(1) },
-      { organizationId: orgId, monitorId: m.id, title: "first", startedAt: at(30) },
-      { organizationId: orgId, monitorId: m.id, title: "second", startedAt: at(10) },
+      { organizationId: orgId, monitorId: m.id, projectId: p.id, title: "third", startedAt: at(1) },
+      { organizationId: orgId, monitorId: m.id, projectId: p.id, title: "first", startedAt: at(30) },
+      { organizationId: orgId, monitorId: m.id, projectId: p.id, title: "second", startedAt: at(10) },
     ]).returning();
     const file = (await import("node:fs")).readFileSync(new URL("../drizzle/0023_lucky_cloak.sql", import.meta.url), "utf8");
     const backfill = file.split("--> statement-breakpoint").map((x) => x.trim()).filter((x) => /UPDATE "(incident|project)"/.test(x));
@@ -497,7 +599,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
   const orgId = `test-org-${crypto.randomUUID()}`;
   let projectId: string;
   let channelId: string;
-  let monitorId: string;
+  let _monitorId: string;
   const userId = `u-${orgId}`;
 
   beforeAll(async () => {
@@ -505,7 +607,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
     await db.insert(schema.user).values({ id: userId, name: "T", email: `${userId}@example.test` });
     [{ id: projectId }] = await db.insert(schema.project).values({ organizationId: orgId, name: "P" }).returning({ id: schema.project.id });
     [{ id: channelId }] = await db.insert(schema.alertChannel).values({ organizationId: orgId, projectId, type: "webhook", name: "hook", config: { url: "https://x.example" } }).returning({ id: schema.alertChannel.id });
-    [{ id: monitorId }] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "m", type: "tcp", target: "127.0.0.1:1" }).returning({ id: schema.monitor.id });
+    [{ id: _monitorId }] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "m", type: "tcp", target: "127.0.0.1:1" }).returning({ id: schema.monitor.id });
   });
   afterAll(async () => {
     await db.delete(schema.organization).where(eq(schema.organization.id, orgId));
@@ -515,7 +617,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
   // One open automatic incident is allowed per monitor, so each incident gets its own monitor.
   const incident = async (over: Partial<typeof schema.incident.$inferInsert> = {}) => {
     const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "m", type: "tcp", target: "127.0.0.1:1" }).returning({ id: schema.monitor.id });
-    return (await db.insert(schema.incident).values({ organizationId: orgId, monitorId: m.id, title: "down", auto: true, severity: "major", ...over }).returning())[0];
+    return (await db.insert(schema.incident).values({ organizationId: orgId, monitorId: m.id, projectId, title: "down", auto: true, severity: "major", ...over }).returning())[0];
   };
   const queue = async (incidentId: string | null, over: Record<string, unknown> = {}) =>
     (await repo.queueDeliveries([{ organizationId: orgId, projectId, channelId, channelName: "hook", channelType: "webhook", kind: "incident.opened", incidentId, ok: false, ...over }]))[0];
@@ -854,9 +956,10 @@ describe.skipIf(!url)("status page reminders and monthly reports", () => {
   });
 
   async function page(reminderHours: number) {
-    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, name: "api", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
-    const p = await repo.createStatusPage(orgId, (await db.insert(schema.project).values({ organizationId: orgId, name: `P${Math.random()}` }).returning())[0].id, { slug: `s${crypto.randomUUID().slice(0, 8)}`, title: "Acme" });
-    await repo.updateStatusPage(p.id, { maintenanceReminderHours: reminderHours });
+    const [pr] = await db.insert(schema.project).values({ organizationId: orgId, name: `P${Math.random()}` }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "api", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const p = (await repo.createStatusPage(orgId, pr.id, { slug: `s${crypto.randomUUID().slice(0, 8)}`, title: "Acme" }))!;
+    await repo.updateStatusPage(orgId, p.id, null, { maintenanceReminderHours: reminderHours });
     await db.insert(schema.statusPageComponent).values({ statusPageId: p.id, monitorId: m.id });
     return { p, m };
   }
@@ -865,7 +968,7 @@ describe.skipIf(!url)("status page reminders and monthly reports", () => {
 
   it("claims each due reminder once, for confirmed subscribers who follow an affected component", async () => {
     const { p, m } = await page(24);
-    const other = (await db.insert(schema.monitor).values({ organizationId: orgId, name: "other", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning())[0];
+    const other = (await db.insert(schema.monitor).values({ organizationId: orgId, projectId: p.projectId, name: "other", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning())[0];
     await sub(p.id, "all@example.com", true);
     await sub(p.id, "api@example.com", true, [m.id]);
     await sub(p.id, "other@example.com", true, [other.id]);
@@ -920,11 +1023,12 @@ describe.skipIf(!url)("status page reminders and monthly reports", () => {
   });
 
   it("summarises a month per component: uptime, downtime and incidents", async () => {
-    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, name: "aaa-report", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const [pr] = await db.insert(schema.project).values({ organizationId: orgId, name: "Reports" }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "aaa-report", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
     const from = new Date("2026-09-01T00:00:00Z");
     const to = new Date("2026-10-01T00:00:00Z");
     await db.insert(schema.checkRollup).values({ monitorId: m.id, bucket: new Date("2026-09-10T00:00:00Z"), total: 1000, ok: 990 } as never);
-    await db.insert(schema.incident).values({ monitorId: m.id, organizationId: orgId, title: "down", status: "resolved", startedAt: new Date("2026-09-10T10:00:00Z"), resolvedAt: new Date("2026-09-10T10:30:00Z") } as never);
+    await db.insert(schema.incident).values({ monitorId: m.id, organizationId: orgId, projectId: pr.id, title: "down", status: "resolved", startedAt: new Date("2026-09-10T10:00:00Z"), resolvedAt: new Date("2026-09-10T10:30:00Z") } as never);
     const row = (await repo.monthlyReport(orgId, from, to)).find((c) => c.name === "aaa-report");
     expect(row).toEqual({ name: "aaa-report", uptime: 99, downtimeMinutes: 30, incidents: 1 });
     expect((await repo.ownerContacts(orgId)).length).toBe(0);
@@ -943,13 +1047,10 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
   it("shows a monitor-less incident only on pages and to subscribers of its own project", async () => {
     const [pa] = await db.insert(schema.project).values({ organizationId: orgId, name: "A", createdAt: new Date(Date.now() - 1000) }).returning();
     const [pb] = await db.insert(schema.project).values({ organizationId: orgId, name: "B" }).returning();
-    const pageA = await repo.createStatusPage(orgId, pa.id, { slug: `a${crypto.randomUUID().slice(0, 8)}`, title: "A" });
-    const pageB = await repo.createStatusPage(orgId, pb.id, { slug: `b${crypto.randomUUID().slice(0, 8)}`, title: "B" });
-    // a page without a project counts as the oldest project's
-    const created = await repo.createStatusPage(orgId, pa.id, { slug: `n${crypto.randomUUID().slice(0, 8)}`, title: "N" });
-    await db.update(schema.statusPage).set({ projectId: null }).where(eq(schema.statusPage.id, created.id));
-    const pageNone = { ...created, projectId: null };
-    for (const [pg, email] of [[pageA, "a@x.test"], [pageB, "b@x.test"], [pageNone, "n@x.test"]] as const) {
+    const pageA = (await repo.createStatusPage(orgId, pa.id, { slug: `a${crypto.randomUUID().slice(0, 8)}`, title: "A" }))!;
+    const pageB = (await repo.createStatusPage(orgId, pb.id, { slug: `b${crypto.randomUUID().slice(0, 8)}`, title: "B" }))!;
+    const secondPageA = (await repo.createStatusPage(orgId, pa.id, { slug: `n${crypto.randomUUID().slice(0, 8)}`, title: "N" }))!;
+    for (const [pg, email] of [[pageA, "a@x.test"], [pageB, "b@x.test"], [secondPageA, "n@x.test"]] as const) {
       await db.insert(schema.statusSubscriber).values({ statusPageId: pg.id, email, token: crypto.randomUUID(), confirmedAt: new Date() });
     }
     const inc = await repo.createIncident({ organizationId: orgId, projectId: pb.id, title: "only-b", auto: false }, { status: "investigating", body: "x", visibility: "public" });
@@ -958,18 +1059,97 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
     const titles = async (pg: typeof pageA) => [(await repo.pageIncidents(pg, { limit: 10 })).map((i) => i.title), (await repo.statusBoard(pg)).incidents.map((i) => i.title)];
     expect(await titles(pageB)).toEqual([["only-b"], ["only-b"]]);
     expect(await titles(pageA)).toEqual([[], []]);
-    expect(await titles(pageNone)).toEqual([[], []]);
+    expect(await titles(secondPageA)).toEqual([[], []]);
     expect((await repo.subscribersFor(orgId, null, pb.id)).map((s) => s.email)).toEqual(["b@x.test"]);
     expect((await repo.subscribersFor(orgId, null, pa.id)).map((s) => s.email).sort()).toEqual(["a@x.test", "n@x.test"]);
 
-    // an incident of the oldest project reaches the project-less page too
     const first = await repo.createIncident({ organizationId: orgId, projectId: pa.id, title: "only-a", auto: false });
-    expect((await repo.pageIncidents(pageNone, { limit: 10 })).map((i) => i.title)).toEqual([first.title]);
+    expect((await repo.pageIncidents(secondPageA, { limit: 10 })).map((i) => i.title)).toEqual([first.title]);
+  });
+
+  it("scopes status-page writes and detail reads to their workspace and projects", async () => {
+    const [pa] = await db.insert(schema.project).values({ organizationId: orgId, name: "Scoped A" }).returning();
+    const [pb] = await db.insert(schema.project).values({ organizationId: orgId, name: "Scoped B" }).returning();
+    const [ma] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pa.id, name: "scoped-a", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const [mb] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pb.id, name: "scoped-b", type: "tcp", target: "127.0.0.1:2", intervalSec: 60 }).returning();
+    const page = (await repo.createStatusPage(orgId, pa.id, { slug: `s${crypto.randomUUID().slice(0, 8)}`, title: "Scoped" }))!;
+    expect(await repo.createStatusPage(orgId, pb.id, { slug: page.slug, title: "Duplicate" })).toBeNull();
+
+    expect(await repo.monitorDetail(orgId, ma.id, [pb.id])).toBeNull();
+    expect(await repo.monitorDetail(orgId, ma.id, [pa.id])).not.toBeNull();
+    expect(await repo.monitorDetail(crypto.randomUUID(), ma.id, null)).toBeNull();
+    const inc = await repo.createIncident({ organizationId: orgId, projectId: pa.id, title: "scoped incident", auto: false });
+    expect(await repo.incidentDetail(orgId, inc.id, [pb.id])).toBeNull();
+    expect(await repo.incidentDetail(orgId, inc.id, [pa.id])).not.toBeNull();
+    expect(await repo.incidentDetail(crypto.randomUUID(), inc.id, null)).toBeNull();
+
+    expect(await repo.setPageComponents(page.id, orgId, [{ monitorId: ma.id }, { monitorId: mb.id }], [pa.id])).toBe(true);
+    expect((await repo.pageComponents(page.id)).map((x) => x.monitorId)).toEqual([ma.id]);
+    expect(await repo.setPageComponents(page.id, crypto.randomUUID(), [{ monitorId: mb.id }], null)).toBe(false);
+    expect((await repo.pageComponents(page.id)).map((x) => x.monitorId)).toEqual([ma.id]);
+
+    expect(await repo.updateStatusPage(crypto.randomUUID(), page.id, null, { title: "Wrong workspace" })).toBe(false);
+    expect(await repo.updateStatusPage(orgId, page.id, [pb.id], { title: "Wrong project" })).toBe(false);
+    expect((await repo.getStatusPage(orgId, page.id, null))?.title).toBe("Scoped");
+    expect(await repo.updateStatusPage(orgId, page.id, [pa.id], { title: "Updated" })).toBe(true);
+    expect((await repo.getStatusPage(orgId, page.id, null))?.title).toBe("Updated");
+    expect(await repo.deleteStatusPage(orgId, page.id, [pb.id])).toBe(false);
+    expect(await repo.deleteStatusPage(orgId, page.id, [pa.id])).toBe(true);
+    expect(await repo.getStatusPage(orgId, page.id, null)).toBeNull();
+  });
+
+
+  it("serializes concurrent status-page component replacement", async () => {
+    const [pr] = await db.insert(schema.project).values({ organizationId: orgId, name: "Concurrent page" }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "shared", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const page = (await repo.createStatusPage(orgId, pr.id, { slug: `r${crypto.randomUUID().slice(0, 8)}`, title: "Race" }))!;
+    const rows = (groupName: string) => Array.from({ length: 50 }, () => ({ monitorId: m.id, groupName }));
+    expect(await repo.setPageComponents(page.id, orgId, rows("initial"), null)).toBe(true);
+
+    expect(await Promise.all([repo.setPageComponents(page.id, orgId, rows("first"), null), repo.setPageComponents(page.id, orgId, rows("second"), null)])).toEqual([true, true]);
+    const finalRows = await repo.pageComponents(page.id);
+    expect(finalRows).toHaveLength(50);
+    expect([...new Set(finalRows.map((x) => x.groupName))]).toHaveLength(1);
+    expect(["first", "second"]).toContain(finalRows[0].groupName);
+  });
+
+  it("scopes channel usage and subscriber management to authorized projects", async () => {
+    const [pa] = await db.insert(schema.project).values({ organizationId: orgId, name: "Subscriber A" }).returning();
+    const [pb] = await db.insert(schema.project).values({ organizationId: orgId, name: "Subscriber B" }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pa.id, name: "subscriber-monitor", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const channelId = crypto.randomUUID();
+    await db.update(schema.monitor).set({ channelIds: [channelId] }).where(eq(schema.monitor.id, m.id));
+    expect(await repo.monitorsUsingChannel(orgId, channelId, [pb.id])).toEqual([]);
+    expect(await repo.monitorsUsingChannel(orgId, channelId, [pa.id])).toEqual([{ id: m.id, name: m.name }]);
+    expect(await repo.monitorsUsingChannel(orgId, channelId, null)).toEqual([{ id: m.id, name: m.name }]);
+
+    const [channel] = await db.insert(schema.alertChannel).values({ organizationId: orgId, projectId: pa.id, type: "email", name: "scoped-channel" }).returning();
+    expect(await repo.deleteChannel(crypto.randomUUID(), channel.id, null)).toBe(false);
+    expect(await repo.deleteChannel(orgId, channel.id, [pb.id])).toBe(false);
+    expect(await repo.deleteChannel(orgId, channel.id, [pa.id])).toBe(true);
+
+    const page = (await repo.createStatusPage(orgId, pa.id, { slug: `u${crypto.randomUUID().slice(0, 8)}`, title: "Subscribers" }))!;
+    const [subscriber] = await db.insert(schema.statusSubscriber).values({ statusPageId: page.id, email: "scoped@example.test", token: crypto.randomUUID(), confirmedAt: new Date() }).returning();
+    expect(await repo.listSubscribers(crypto.randomUUID(), page.id, null)).toEqual([]);
+    expect(await repo.listSubscribers(orgId, page.id, [pb.id])).toEqual([]);
+    expect((await repo.listSubscribers(orgId, page.id, [pa.id])).map((x) => x.email)).toEqual(["scoped@example.test"]);
+
+    const incident = await repo.createIncident({ organizationId: orgId, projectId: pa.id, title: "scoped-incident" }, { status: "investigating", body: "x" });
+    const [delivery] = await db.insert(schema.alertDelivery).values({ organizationId: orgId, projectId: pa.id, incidentId: incident.id, channelName: "Scoped", channelType: "email", kind: "incident.opened", ok: true }).returning();
+    expect(await repo.incidentDeliveries(crypto.randomUUID(), incident.id, null)).toEqual([]);
+    expect(await repo.incidentDeliveries(orgId, incident.id, [pb.id])).toEqual([]);
+    expect((await repo.incidentDeliveries(orgId, incident.id, [pa.id])).map((x) => x.id)).toEqual([delivery.id]);
+
+    await repo.deleteSubscriber(crypto.randomUUID(), page.id, subscriber.id, null);
+    await repo.deleteSubscriber(orgId, page.id, subscriber.id, [pb.id]);
+    expect(await db.select().from(schema.statusSubscriber).where(eq(schema.statusSubscriber.id, subscriber.id))).toHaveLength(1);
+    await repo.deleteSubscriber(orgId, page.id, subscriber.id, [pa.id]);
+    expect(await db.select().from(schema.statusSubscriber).where(eq(schema.statusSubscriber.id, subscriber.id))).toHaveLength(0);
   });
 
   it("lets a repeated sign-up update a pending subscriber but never a confirmed one", async () => {
     const pr = (await db.insert(schema.project).values({ organizationId: orgId, name: "C" }).returning())[0];
-    const pg = await repo.createStatusPage(orgId, pr.id, { slug: `c${crypto.randomUUID().slice(0, 8)}`, title: "C" });
+    const pg = (await repo.createStatusPage(orgId, pr.id, { slug: `c${crypto.randomUUID().slice(0, 8)}`, title: "C" }))!;
     const mid = crypto.randomUUID();
     const rows = () => db.select().from(schema.statusSubscriber).where(eq(schema.statusSubscriber.statusPageId, pg.id));
     await repo.addSubscriber({ pageId: pg.id, email: "p@x.test", token: "t1", locale: "zh-CN", monitorIds: [] });
@@ -986,7 +1166,7 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
 
   it("closes a deleted monitor's open incident and keeps its incidents off the project's pages", async () => {
     const pr = (await db.insert(schema.project).values({ organizationId: orgId, name: "E" }).returning())[0];
-    const pg = await repo.createStatusPage(orgId, pr.id, { slug: `e${crypto.randomUUID().slice(0, 8)}`, title: "E" });
+    const pg = (await repo.createStatusPage(orgId, pr.id, { slug: `e${crypto.randomUUID().slice(0, 8)}`, title: "E" }))!;
     const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "gone", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
     const open = await repo.createIncident({ organizationId: orgId, monitorId: m.id, projectId: pr.id, title: "auto-open", auto: true });
     await repo.createIncident({ organizationId: orgId, projectId: pr.id, title: "by-hand", auto: false });
@@ -1007,7 +1187,7 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
 
   it("gives 7-, 30- and 90-day uptime from daily history and finds the incidents open on a day", async () => {
     const pr = (await db.insert(schema.project).values({ organizationId: orgId, name: "D" }).returning())[0];
-    const pg = await repo.createStatusPage(orgId, pr.id, { slug: `d${crypto.randomUUID().slice(0, 8)}`, title: "D" });
+    const pg = (await repo.createStatusPage(orgId, pr.id, { slug: `d${crypto.randomUUID().slice(0, 8)}`, title: "D" }))!;
     const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "ranged", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
     await db.insert(schema.statusPageComponent).values({ statusPageId: pg.id, monitorId: m.id });
     const ago = (d: number) => new Date(Date.now() - d * 864e5);
@@ -1021,9 +1201,9 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
     expect(c).toMatchObject({ uptime7d: 100, uptime30d: 75, uptime90d: 50 });
 
     await db.insert(schema.incident).values([
-      { organizationId: orgId, monitorId: m.id, title: "that-day", startedAt: ago(20.5), resolvedAt: ago(20.4) },
-      { organizationId: orgId, monitorId: m.id, title: "still-open", startedAt: ago(25) },
-      { organizationId: orgId, monitorId: m.id, title: "earlier", startedAt: ago(30), resolvedAt: ago(29) },
+      { organizationId: orgId, monitorId: m.id, projectId: pr.id, title: "that-day", startedAt: ago(20.5), resolvedAt: ago(20.4) },
+      { organizationId: orgId, monitorId: m.id, projectId: pr.id, title: "still-open", startedAt: ago(25) },
+      { organizationId: orgId, monitorId: m.id, projectId: pr.id, title: "earlier", startedAt: ago(30), resolvedAt: ago(29) },
     ] as never);
     const day = ago(20.5);
     const from = new Date(Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate()));
@@ -1032,7 +1212,7 @@ describe.skipIf(!url)("manual incidents stay inside their project", () => {
   });
 });
 
-describe.skipIf(!url)("maintenance windows and pages without a project", () => {
+describe.skipIf(!url)("maintenance windows and status pages", () => {
   const orgId = `test-org-${crypto.randomUUID()}`;
   const hour = 3600_000;
   beforeAll(async () => {
@@ -1042,17 +1222,16 @@ describe.skipIf(!url)("maintenance windows and pages without a project", () => {
     await db.delete(schema.organization).where(eq(schema.organization.id, orgId));
   });
 
-  it("shows a page without a project the maintenance of the oldest project", async () => {
+  it("shows a page only the maintenance of its own project", async () => {
     const [oldest] = await db.insert(schema.project).values({ organizationId: orgId, name: "Old", createdAt: new Date(Date.now() - 5000) }).returning();
     const [newer] = await db.insert(schema.project).values({ organizationId: orgId, name: "New" }).returning();
-    const created = await repo.createStatusPage(orgId, oldest.id, { slug: `m${crypto.randomUUID().slice(0, 8)}`, title: "M" });
-    await db.update(schema.statusPage).set({ projectId: null, maintenanceReminderHours: 24 }).where(eq(schema.statusPage.id, created.id));
-    const page = { ...created, projectId: null };
+    const created = (await repo.createStatusPage(orgId, oldest.id, { slug: `m${crypto.randomUUID().slice(0, 8)}`, title: "M" }))!;
+    await repo.updateStatusPage(orgId, created.id, null, { maintenanceReminderHours: 24 });
     const win = (projectId: string, name: string) =>
       db.insert(schema.maintenanceWindow).values({ organizationId: orgId, projectId, name, startsAt: new Date(Date.now() + 2 * hour), endsAt: new Date(Date.now() + 3 * hour), monitorIds: [] });
     await win(oldest.id, "oldest");
     await win(newer.id, "newer");
-    expect((await repo.pageMaintenance(page, { limit: 10 })).map((w) => w.name)).toEqual(["oldest"]);
+    expect((await repo.pageMaintenance(created, { limit: 10 })).map((w) => w.name)).toEqual(["oldest"]);
     // the reminders agree
     await db.insert(schema.statusSubscriber).values({ statusPageId: created.id, email: "m@x.test", token: crypto.randomUUID(), confirmedAt: new Date() });
     const names = (await repo.claimMaintenanceReminders(100)).filter((x) => x.page.id === created.id).map((x) => x.window.name);
@@ -1063,8 +1242,8 @@ describe.skipIf(!url)("maintenance windows and pages without a project", () => {
     const [pr] = await db.insert(schema.project).values({ organizationId: orgId, name: "Starve" }).returning();
     const mk = async (title: string) => {
       const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: title, type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
-      const p = await repo.createStatusPage(orgId, pr.id, { slug: `x${crypto.randomUUID().slice(0, 8)}`, title });
-      await repo.updateStatusPage(p.id, { maintenanceReminderHours: 24 });
+      const p = (await repo.createStatusPage(orgId, pr.id, { slug: `x${crypto.randomUUID().slice(0, 8)}`, title }))!;
+      await repo.updateStatusPage(orgId, p.id, null, { maintenanceReminderHours: 24 });
       await db.insert(schema.statusPageComponent).values({ statusPageId: p.id, monitorId: m.id });
       return { p, m };
     };
@@ -1150,16 +1329,62 @@ describe.skipIf(!url)("lists across projects", () => {
     await repo.resolveIncident(inc.id, "ok");
     expect((await repo.projectOverview(orgId, [a]))[0].openIncidents).toBe(0);
   });
+
+  it("lists open incidents older than the newest 100 after them", async () => {
+    const [{ id: c }] = await db.insert(schema.project).values({ organizationId: orgId, name: "C" }).returning({ id: schema.project.id });
+    const m = await mon(orgId, c, "many");
+    const now = Date.now();
+    const [old] = await db.insert(schema.incident).values({ organizationId: orgId, monitorId: m.id, projectId: c, title: "still open", startedAt: new Date(now - 86_400_000) }).returning();
+    await db.insert(schema.incident).values(
+      Array.from({ length: 100 }, (_, k) => ({ organizationId: orgId, monitorId: m.id, projectId: c, title: `r${k}`, startedAt: new Date(now - k * 1000), resolvedAt: new Date(now) })),
+    );
+    const list = await repo.listIncidents(orgId, [c]);
+    expect(list).toHaveLength(101);
+    expect(list.at(-1)?.id).toBe(old.id);
+    expect(new Set(list.map((i) => i.id)).size).toBe(101);
+    // once it is resolved it falls outside the newest 100 like any other
+    await db.update(schema.incident).set({ resolvedAt: new Date() }).where(eq(schema.incident.id, old.id));
+    expect(await repo.listIncidents(orgId, [c])).toHaveLength(100);
+  });
+
+  it("lists the status pages of several projects, never another workspace's", async () => {
+    const pa = (await repo.createStatusPage(orgId, a, { slug: `pa${crypto.randomUUID().slice(0, 8)}`, title: "PA" }))!;
+    const pb = (await repo.createStatusPage(orgId, b, { slug: `pb${crypto.randomUUID().slice(0, 8)}`, title: "PB" }))!;
+    await repo.createStatusPage(otherOrg, foreign, { slug: `pf${crypto.randomUUID().slice(0, 8)}`, title: "PF" });
+    expect((await repo.listStatusPages(orgId, [a, b, foreign])).map((p) => p.id).sort()).toEqual([pa.id, pb.id].sort());
+    expect((await repo.listStatusPages(orgId, a)).map((p) => p.id)).toEqual([pa.id]);
+    expect(await repo.listStatusPages(orgId, [])).toEqual([]);
+  });
+
+  it("gives each monitor the share of passed checks in each of the last 24 hours", async () => {
+    const [{ id: h }] = await db.insert(schema.project).values({ organizationId: orgId, name: "H" }).returning({ id: schema.project.id });
+    const m = await mon(orgId, h, "hourly");
+    const hour = Math.floor(Date.now() / 36e5) * 36e5;
+    await db.insert(schema.checkRollup).values([
+      { monitorId: m.id, bucket: new Date(hour), total: 4, ok: 3 },
+      { monitorId: m.id, bucket: new Date(hour - 2 * 36e5), total: 10, ok: 10 },
+      { monitorId: m.id, bucket: new Date(hour - 30 * 36e5), total: 5, ok: 0 },
+    ]);
+    const [row] = await repo.listMonitors(orgId, [h]);
+    expect(row.hourly).toHaveLength(24);
+    expect(row.hourly[23]).toBe(0.75);
+    expect(row.hourly[21]).toBe(1);
+    expect(row.hourly.filter((v) => v !== null)).toHaveLength(2);
+  });
 });
 
 
 describe.skipIf(!url)("atomic recovery progress", () => {
   const orgId = `recovery-progress-${crypto.randomUUID()}`;
-  beforeAll(async () => { await db.insert(schema.organization).values({ id: orgId, name: "Recovery", slug: orgId, createdAt: new Date() }); });
+  let projectId: string;
+  beforeAll(async () => {
+    await db.insert(schema.organization).values({ id: orgId, name: "Recovery", slug: orgId, createdAt: new Date() });
+    projectId = (await db.insert(schema.project).values({ organizationId: orgId, name: "Default" }).returning({ id: schema.project.id }))[0].id;
+  });
   afterAll(async () => { if (url) await db.delete(schema.organization).where(eq(schema.organization.id, orgId)); });
 
   it("counts concurrent successes once each and respects intervening failures despite stale snapshots", async () => {
-    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, name: "Service", target: "https://example.com", status: "down", recoveryThreshold: 3 }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId, name: "Service", target: "https://example.com", status: "down", recoveryThreshold: 3 }).returning();
     const results = await Promise.all([repo.recordRecoveryProgress(m, true), repo.recordRecoveryProgress(m, true)]);
     expect(results.map((r) => r!.successes).sort()).toEqual([1, 2]);
     expect(await repo.recordRecoveryProgress(m, false)).toEqual({ successes: 0, ready: false });
@@ -1330,6 +1555,14 @@ describe.skipIf(!url)("default email channel", () => {
   };
   const channels = (orgId: string) => db.select().from(schema.alertChannel).where(eq(schema.alertChannel.organizationId, orgId));
 
+  it("rolls back a personal workspace when membership creation fails", async () => {
+    const id = `o-${crypto.randomUUID()}`;
+    await expect(repo.createPersonalWorkspace({ id, name: "W", slug: id, ownerId: `missing-${crypto.randomUUID()}` })).rejects.toThrow();
+    expect(await db.select().from(schema.organization).where(eq(schema.organization.id, id))).toHaveLength(0);
+    expect(await db.select().from(schema.member).where(eq(schema.member.organizationId, id))).toHaveLength(0);
+    expect(await db.select().from(schema.project).where(eq(schema.project.organizationId, id))).toHaveLength(0);
+  });
+
   it("gives a verified owner's new workspace a workspace-wide email channel to their address", async () => {
     const u = await person(true);
     const org = await workspace(u.id);
@@ -1358,5 +1591,95 @@ describe.skipIf(!url)("default email channel", () => {
     expect(await repo.addDefaultEmailChannels({ orgId: org })).toBe(0);
     expect(await repo.addDefaultEmailChannels({ ownerId: guest.id })).toBe(0);
     expect((await channels(org)).map((c) => c.type)).toEqual(["webhook"]);
+  });
+});
+
+describe.skipIf(!url)("monitor caps and idempotency claims", () => {
+  const orgId = `cap-org-${crypto.randomUUID()}`;
+  let projectId = "";
+
+  beforeAll(async () => {
+    const [org] = await db.insert(schema.organization).values({ id: orgId, name: "Cap", slug: orgId, createdAt: new Date() }).returning({ id: schema.organization.id });
+    expect(org.id).toBe(orgId);
+    const [project] = await db.insert(schema.project).values({ organizationId: orgId, name: "P" }).returning({ id: schema.project.id });
+    projectId = project.id;
+  });
+  afterAll(async () => {
+    await db.delete(schema.organization).where(eq(schema.organization.id, orgId));
+  });
+
+  const input = (name: string): NewMonitor => ({
+    name, type: "tcp", target: "127.0.0.1:1", method: "GET", mcpConfig: null, requestBody: null, domainExpiryWarnDays: 30,
+    expectedStatus: 200, acceptedStatuses: null, intervalSec: 60, timeoutMs: 10000, failureThreshold: 3, recoveryThreshold: 1,
+    regions: ["auto"], dnsRecordType: "A", dnsExpectedValue: null, dnsMatchMode: "exact", graceSec: 0, channelIds: [], tags: [],
+    slowThresholdMs: 1500, slowAlertAfter: 0, dependsOnMonitorId: null, minRegionsFailing: 0,
+    keyword: null, keywordMode: "contains", expectedLocation: null, jsonAssertions: [], apiFlow: null, headers: {}, wsMessage: null,
+  });
+
+  it("admits only up to the cap when creates race", async () => {
+    const results = await Promise.all(Array.from({ length: 6 }, (_, i) => repo.createMonitorWithinCap(orgId, projectId, input(`race${i}`), 2)));
+    const created = results.filter((r) => !("limit" in r));
+    const refused = results.filter((r) => "limit" in r);
+    expect(created).toHaveLength(2);
+    expect(refused).toHaveLength(4);
+    for (const r of refused) expect(r).toMatchObject({ limit: { active: 2, max: 2 } });
+    expect(await repo.activeMonitorCount(orgId)).toBe(2);
+  });
+
+  it("refuses a resume that would pass the cap, and allows it once a slot frees", async () => {
+    const monitors = await repo.listMonitors(orgId, projectId);
+    const [paused] = monitors;
+    expect(paused).toBeDefined();
+    await repo.updateMonitor(orgId, paused.id, null, { paused: true, status: "paused" });
+    expect(await repo.activeMonitorCount(orgId)).toBe(1);
+
+    const refused = await repo.updateMonitorWithinCap(orgId, paused.id, null, { paused: false, status: "pending" }, 1);
+    expect(refused).toMatchObject({ limit: { active: 1, max: 1 } });
+    expect((await repo.getMonitor(orgId, paused.id, null))?.status).toBe("paused");
+
+    await repo.deleteMonitor(orgId, monitors[1].id, null);
+    const resumed = await repo.updateMonitorWithinCap(orgId, paused.id, null, { paused: false, status: "pending" }, 1);
+    expect(resumed).toMatchObject({ id: paused.id, paused: false });
+    expect(await repo.activeMonitorCount(orgId)).toBe(1);
+  });
+
+  it("claims, completes, replays, and releases idempotency keys", async () => {
+    const claim = { scope: "session:user-1", organizationId: orgId, method: "POST", path: "/api/monitors", key: `k-${crypto.randomUUID()}`, requestHash: "hash-a" };
+    const first = await repo.claimIdempotencyKey(claim);
+    expect(first).toMatchObject({ claimed: true });
+    if (!first.claimed) throw new Error("unreachable");
+    const claimId = first.claimId;
+    expect(claimId).toBeTruthy();
+
+    const concurrent = await repo.claimIdempotencyKey(claim);
+    expect(concurrent).toMatchObject({ claimed: false, record: { state: "in_progress", requestHash: "hash-a" } });
+
+    await repo.completeIdempotencyKey(claim, claimId, { status: 201, body: '{"id":"m1"}', contentType: "application/json" });
+    expect(await repo.claimIdempotencyKey(claim)).toMatchObject({
+      claimed: false,
+      record: { state: "completed", requestHash: "hash-a", responseStatus: 201, responseBody: '{"id":"m1"}' },
+    });
+
+    // releasing a completed claim changes nothing; a released in-progress claim can be claimed again
+    await repo.releaseIdempotencyKey(claim, claimId);
+    expect(await repo.claimIdempotencyKey(claim)).toMatchObject({ claimed: false, record: { state: "completed" } });
+
+    const other = { ...claim, key: `${claim.key}-released` };
+    const released = await repo.claimIdempotencyKey(other);
+    expect(released).toMatchObject({ claimed: true });
+    if (!released.claimed) throw new Error("unreachable");
+    await repo.releaseIdempotencyKey(other, released.claimId);
+    expect(await repo.claimIdempotencyKey(other)).toMatchObject({ claimed: true });
+
+    // completing with a claim id that is not the owner's touches nothing
+    const stray = { ...claim, key: `${claim.key}-stray` };
+    const strayClaim = await repo.claimIdempotencyKey(stray);
+    if (!strayClaim.claimed) throw new Error("unreachable");
+    await repo.completeIdempotencyKey(stray, crypto.randomUUID(), { status: 500, body: "nope", contentType: null });
+    expect(await repo.claimIdempotencyKey(stray)).toMatchObject({ claimed: false, record: { state: "in_progress", requestHash: "hash-a" } });
+
+    // the same key and scope with a different request is distinguishable by its hash
+    const clash = await repo.claimIdempotencyKey({ ...claim, requestHash: "hash-b" });
+    expect(clash).toMatchObject({ claimed: false, record: { requestHash: "hash-a" } });
   });
 });

@@ -1,6 +1,6 @@
 import type { PushDevice } from "@openuptime/repo";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { apnsConfigured, buildPayload, buildProviderToken, configureApns, providerToken, sendPush, setApnsTransport, type ApnsRequest, type ApnsResponse } from "./apns";
+import { apnsConfigured, buildNoticePayload, buildPayload, buildProviderToken, configureApns, providerToken, sendNoticePush, sendPush, setApnsTransport, type ApnsRequest, type ApnsResponse } from "./apns";
 import { deliver } from "./alerts";
 
 let pem = "";
@@ -29,6 +29,21 @@ afterEach(() => {
   setApnsTransport(null);
   configureApns({});
   vi.useRealTimers();
+});
+
+describe("field change push", () => {
+  it("uses monitor identity, localized text and normal priority without an incident", async () => {
+    const notice = { kind: "monitor.changed", monitor: ev.monitor, title: "{name}: fields changed", body: "{changes}", vars: { name: "API", changes: "$.version: 1 → 2" } };
+    expect(buildNoticePayload(notice, "org1", "zh-CN")).toMatchObject({
+      incidentId: null, monitorId: "m1", kind: "monitor.changed",
+      aps: { alert: { title: "API：字段发生变化", body: "$.version: 1 → 2" }, sound: "default", "interruption-level": "active" },
+    });
+    const sent: ApnsRequest[] = [];
+    setApnsTransport(async request => { sent.push(request); return { status: 200, body: "" }; });
+    await sendNoticePush({ deletePushDeviceByToken: async () => {} }, [device(TOKEN_A)], notice, "org1");
+    expect(sent[0].headers["apns-collapse-id"]).toBe("notice:m1");
+    expect(JSON.parse(sent[0].body).incidentId).toBeNull();
+  });
 });
 
 describe("configuration", () => {

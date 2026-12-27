@@ -6,8 +6,8 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { Plan } from "../entitlements";
 import type { AppEnv } from "../env";
-import { acceptHeartbeat } from "../heartbeat";
-import { requireManager, uuidParams } from "../middleware";
+import { acceptHeartbeat, acceptHeartbeatOnce } from "../heartbeat";
+import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { allow } from "../ratelimit";
 import { nextAfter } from "../scheduler";
 import { newServerMonitor, serverMonitorTiming } from "./monitors";
@@ -46,6 +46,8 @@ const startTags = z.unknown().optional().transform((v) =>
   Array.isArray(v) ? [...new Set(v.filter((t): t is string => typeof t === "string").map((t) => clean(t, 32)).filter(Boolean))].slice(0, 20) : []);
 export const reportSchema = z.object({
   version: str(32),
+  // the same on every try of one report; an odd one is dropped, and the report then counts as a new one
+  reportId: z.string().regex(/^[A-Za-z0-9-]{16,64}$/).optional().catch(undefined),
   machineId: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9._:-]+$/),
   hostname: z.string().trim().max(253).default(""),
   // set by the install command; used only when the machine registers, since the dashboard owns them afterwards
@@ -103,6 +105,13 @@ export const agent = new Hono<AppEnv>()
     const host = hostOf(r);
     let s = await repo.serverByMachine(owner.projectId, r.machineId);
     const entitlements = c.get("entitlements");
+    // the agent tries again when it got no answer: what an earlier try stored is kept, and what it missed is done now
+    const resumeReport = async (stored: Server) => {
+      const m = stored.monitorId && stored.lastSeenAt ? await repo.getMonitor(owner.orgId, stored.monitorId, null) : null;
+      if (m) await acceptHeartbeatOnce(repo, m, stored.lastSeenAt!, entitlements);
+      return c.json({ ok: true, interval: stored.intervalSec });
+    };
+    if (s && r.reportId && s.snapshot?.reportId === r.reportId) return resumeReport(s);
     if (!s) {
       if (!(await allow(repo, `server-register:${owner.projectId}`, REGISTRATIONS_PER_HOUR, 3600))) return c.json({ error: "Too many new servers, try again later" }, 429);
       const plan = await entitlements.plan(owner.orgId);
@@ -137,6 +146,7 @@ export const agent = new Hono<AppEnv>()
     }
     const snapshot: ServerSnapshot = {
       at: new Date().toISOString(),
+      reportId: r.reportId,
       platformVersion: r.host.platformVersion || undefined,
       uptimeSec: r.host.uptimeSec,
       metrics: r.metrics,
@@ -144,10 +154,14 @@ export const agent = new Hono<AppEnv>()
       interfaces: r.interfaces,
     };
     const totals = diskTotals(r.disks);
-    await repo.recordServerReport(s.id, host, snapshot, Math.round(totals.used), Math.round(totals.total));
+    if (!(await repo.recordServerReport(s.id, host, snapshot, Math.round(totals.used), Math.round(totals.total)))) {
+      // an earlier try of this report was still running and stored it first, or the server was deleted meanwhile
+      const stored = await repo.serverByMachine(owner.projectId, r.machineId);
+      return stored ? resumeReport(stored) : c.json({ ok: true, interval: s.intervalSec });
+    }
     if (s.monitorId) {
       const m = await repo.getMonitor(owner.orgId, s.monitorId, null);
-      if (m) await acceptHeartbeat(repo, m, c.get("entitlements"));
+      if (m) await acceptHeartbeat(repo, m, entitlements);
     }
     return c.json({ ok: true, interval: s.intervalSec });
   });
@@ -170,14 +184,14 @@ export function installCommand(o: { key: string; endpoint: string; name?: string
   if (o.name) args.push("--name", shellWord(o.name));
   const tags = [...new Set(o.tags ?? [])];
   if (tags.length) args.push("--tags", shellWord(tags.join(",")));
-  if (/^http:\/\//.test(o.endpoint) && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(o.endpoint)) args.push("--allow-http");
+  if (o.endpoint.startsWith("http://") && !/^http:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/.test(o.endpoint)) args.push("--allow-http");
   return `curl -fsSL ${INSTALL_SCRIPT} | sudo sh -s -- ${args.join(" ")}`;
 }
 
 const RANGES = { "1h": { sec: 3600, step: 60 }, "6h": { sec: 6 * 3600, step: 300 }, "24h": { sec: 86400, step: 900 }, "7d": { sec: 7 * 86400, step: 3600 } } as const;
 
 const view = (s: Server) => ({
-  id: s.id, name: s.name, tags: s.tags, machineId: s.machineId, hostname: s.hostname, os: s.os, platform: s.platform, kernel: s.kernel, arch: s.arch, cpuModel: s.cpuModel,
+  id: s.id, projectId: s.projectId, name: s.name, tags: s.tags, machineId: s.machineId, hostname: s.hostname, os: s.os, platform: s.platform, kernel: s.kernel, arch: s.arch, cpuModel: s.cpuModel,
   cores: s.cores, memTotal: s.memTotal, swapTotal: s.swapTotal, bootTime: s.bootTime, agentVersion: s.agentVersion, intervalSec: s.intervalSec,
   lastSeenAt: s.lastSeenAt, createdAt: s.createdAt, monitorId: s.monitorId, snapshot: s.snapshot, online: serverOnline(s),
 });
@@ -226,13 +240,15 @@ export function serverDeadline(current: Date | null, timing: { intervalSec: numb
 
 /** Servers of the active project, for the dashboard. */
 export const servers = new Hono<AppEnv>()
+  // the "All projects" view only lists servers; everything else acts on one project's servers or agent key
   .use("*", async (c, next) => {
-    if (c.get("allProjects")) throw new HTTPException(400, { message: "Choose a project" });
+    const listing = c.req.method === "GET" && /\/servers\/?$/.test(c.req.path);
+    if (c.get("allProjects") && !listing) throw new HTTPException(400, { message: "Choose a project" });
     await next();
   })
   .get("/", async (c) => {
     const repo = c.get("repo");
-    const list = await repo.listServers(c.get("orgId"), c.get("projectId"));
+    const list = await repo.listServers(c.get("orgId"), await listedProjects(c));
     const cpu = await repo.serverCpuSeries(list.map((s) => s.id), 60);
     const plan = await c.get("entitlements").plan(c.get("orgId"));
     const maxServers = plan?.maxServers ?? null;
@@ -274,7 +290,7 @@ export const servers = new Hono<AppEnv>()
     return c.json({ ...view(s), points, stepSec: step, monitorStatus: monitor?.status ?? null, alerts, minIntervalSec: minServerInterval(plan), intervals: SERVER_INTERVALS, upgradeUrl: plan?.upgradeUrl ?? null });
   })
   // muting is a maintenance window over the server's monitor alone, so it also holds back reminders and shows in the maintenance list
-  .post("/:id/mute", uuidParams, zValidator("json", muteSchema), async (c) => {
+  .post("/:id/mute", uuidParams, requireManager, zValidator("json", muteSchema), async (c) => {
     const repo = c.get("repo");
     const s = await repo.server(c.get("orgId"), c.get("projectId"), c.req.param("id"));
     if (!s?.monitorId) return c.json({ error: "Not found" }, 404);
@@ -285,7 +301,7 @@ export const servers = new Hono<AppEnv>()
     return c.json(muteState(await repo.listMaintenance(c.get("orgId"), c.get("projectId")), s.monitorId));
   })
   // ends only windows that cover this server alone; a wider maintenance window stays a manager's call
-  .delete("/:id/mute", uuidParams, async (c) => {
+  .delete("/:id/mute", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const s = await repo.server(c.get("orgId"), c.get("projectId"), c.req.param("id"));
     if (!s?.monitorId) return c.json({ error: "Not found" }, 404);

@@ -1,5 +1,6 @@
 import type { Repo, Scope } from "@openuptime/repo";
 import type { Context } from "hono";
+import { bodyLimit } from "hono/body-limit";
 import { createMiddleware } from "hono/factory";
 import { HTTPException } from "hono/http-exception";
 import type { AppEnv, RequestIdentity } from "./env";
@@ -11,6 +12,51 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 /** Value of the `ou_project` cookie and the `x-project-id` header for the workspace-wide view. */
 export const ALL_PROJECTS = "all";
 
+/** Request bodies accepted by ordinary API routes. Monitor imports keep their own larger route limit. */
+export const API_BODY_LIMIT_BYTES = 256 * 1024;
+
+const importBodyRoute = /^\/api\/monitors\/import(?:\/preview)?$/;
+const tooLarge = (c: Context<AppEnv>) => c.json({ error: "Request body too large" }, 413);
+const ordinaryBodyLimit = bodyLimit({ maxSize: API_BODY_LIMIT_BYTES, onError: tooLarge });
+
+/**
+ * One cap for every API body, before zod or JSON parsing. The two monitor import routes are exempt here because they
+ * already carry a 4 MB route limit; every other route (including auth and MCP transport) is held to 256 KB.
+ */
+export const apiBodyLimit = createMiddleware<AppEnv>(async (c, next) => {
+  if (c.req.method === "POST" && importBodyRoute.test(c.req.path)) return next();
+  return ordinaryBodyLimit(c, next);
+});
+
+export const API_RATE_WINDOW_SEC = 300;
+export const API_READ_LIMIT = 300;
+/** A signed-in dashboard polls several endpoints per page and often runs in more than one tab. */
+export const API_SESSION_READ_LIMIT = 1200;
+export const API_WRITE_LIMIT = 120;
+
+/** Stable, non-secret identity of the credential a request was verified with. */
+function credentialKey(c: Context<AppEnv>) {
+  const p = c.get("requestPrincipal");
+  if (!p) throw new Error("credentialRateLimit requires requireOrg");
+  if (p.kind === "api-key") return `key:${p.credentialId}`;
+  if (p.kind === "oauth") return `oauth:${p.clientId}:${p.userId}`;
+  return `session:${p.sessionId}`;
+}
+
+/**
+ * General abuse limit for the authenticated API. Reads and writes use separate fixed windows in the database; both are
+ * per credential, so one leaked or runaway key cannot hammer list and rollup endpoints without affecting other keys.
+ */
+export const credentialRateLimit = createMiddleware<AppEnv>(async (c, next) => {
+  const write = !["GET", "HEAD"].includes(c.req.method);
+  const limit = write ? API_WRITE_LIMIT : c.get("requestPrincipal")?.kind === "session" ? API_SESSION_READ_LIMIT : API_READ_LIMIT;
+  const key = `api:${write ? "write" : "read"}:${credentialKey(c)}`;
+  if (!(await c.get("repo").withinLimit(key, limit, API_RATE_WINDOW_SEC))) {
+    return c.json({ error: "Too many requests, try again later" }, 429);
+  }
+  await next();
+});
+
 /** Resolves the session and the active organization; 401 if there is none. */
 export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
   const auth = c.get("auth");
@@ -18,7 +64,7 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
   let userId = session?.user.id;
   let orgId = (session?.session as { activeOrganizationId?: string | null } | undefined)?.activeOrganizationId ?? undefined;
 
-  let identity: RequestIdentity | undefined = session ? { kind: "session" } : undefined;
+  let identity: RequestIdentity | undefined = session ? { kind: "session", sessionId: session.session.id } : undefined;
   let fromKey = false;
   let scope: Scope = null;
   let granted: AppEnv["Variables"]["workspaceGrant"] = null;
@@ -41,13 +87,17 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
       userId = grant.userId;
       fromKey = true;
       // an agent may be given several workspaces (or all of them): it says which one it works in per request
-      const asked = c.req.header("x-workspace-id");
+      const workspaceHeader = c.req.header("x-workspace-id");
+      const asked = workspaceHeader?.trim() || undefined;
       if (grant.all) {
+        // listing and creating workspaces is how such an agent finds one to name, so those two need no header
+        const discovery = c.req.path === "/api/workspaces" && (c.req.method === "GET" || c.req.method === "POST");
+        if (!asked && !discovery) throw new HTTPException(403, { message: "This authorization covers every workspace; send the x-workspace-id header" });
         granted = "all";
         orgId = asked;
       } else {
         granted = new Map(grant.workspaces.map((w) => [w.id, w.projects?.length ? w.projects.filter((p) => UUID.test(p)) : null]));
-        orgId = asked ?? grant.workspaces[0]?.id;
+        orgId = workspaceHeader === undefined ? grant.workspaces[0]?.id : asked;
         if (!orgId || !granted.has(orgId)) throw new HTTPException(403, { message: "This authorization does not include that workspace" });
         scope = granted.get(orgId) ?? null;
         if (scope && !scope.length) throw new HTTPException(403, { message: "This authorization has no valid projects" });
@@ -102,7 +152,10 @@ export async function isManager(c: Context<AppEnv>): Promise<boolean> {
   return role === "owner" || role === "admin";
 }
 
-/** Destructive and configuration-changing actions are for workspace owners and admins; a plain member gets 403. */
+/**
+ * Destructive and configuration-changing actions are for workspace owners and admins; a plain member gets 403.
+ * The resource/action role matrix is documented at `/docs/api#permissions`.
+ */
 export const requireManager = createMiddleware<AppEnv>(async (c, next) => {
   if (!(await isManager(c))) throw new HTTPException(403, { message: "Only workspace owners and admins can do this" });
   await next();

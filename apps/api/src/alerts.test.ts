@@ -86,6 +86,26 @@ describe("webhook channel", () => {
     expect(plain.h.get("webhook-signature")).toBeNull();
   });
 
+  it("does not replay the body when a webhook redirects to another site, but follows a redirect on the same site", async () => {
+    const calls: { url: string; body: unknown }[] = [];
+    let redirectTo = "https://8.8.8.8/next";
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => {
+      calls.push({ url, body: init.body });
+      return calls.length === 1
+        ? new Response(null, { status: 307, headers: { location: redirectTo } })
+        : new Response("", { status: 200 });
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(deliver({ type: "webhook", config: { url: "https://hooks.example.test/w" } }, ev, "down")).rejects.toThrow(/Cross-origin redirect refused/);
+    expect(calls).toHaveLength(1); // the redirect target never received the body
+
+    calls.length = 0;
+    redirectTo = "https://hooks.example.test/next";
+    await deliver({ type: "webhook", config: { url: "https://hooks.example.test/w" } }, ev, "down");
+    expect(calls.map((c) => c.url)).toEqual(["https://hooks.example.test/w", "https://hooks.example.test/next"]);
+    expect(calls[1].body).toBe(calls[0].body); // a redirect within the same site still carries the message
+  });
+
   it("keeps the message id when a failed delivery is retried", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
@@ -301,7 +321,7 @@ describe("reminders and escalation", () => {
     const queued: Record<string, unknown>[] = [];
     const repo = {
       underMaintenance: async () => false,
-      queueDeliveries: async (rows: Record<string, unknown>[]) => rows.map((r, i) => { queued.push(r); return { ...r, id: `${r.channelId}`, attempts: 0 }; }),
+      queueDeliveries: async (rows: Record<string, unknown>[]) => rows.map((r) => { queued.push(r); return { ...r, id: `${r.channelId}`, attempts: 0 }; }),
       claimDelivery: async (id: string) => ({ id, attempts: 0, kind: "x" }),
       finishDelivery: async (id: string, r: { status: string; message: string | null }) => void finished.push({ id, ...r }),
       logDeliveries: async (rows: Record<string, unknown>[]) => void logged.push(...rows),

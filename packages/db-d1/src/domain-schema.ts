@@ -1,5 +1,5 @@
 import { relations, sql } from "drizzle-orm";
-import { type AnySQLiteColumn, sqliteTable, integer, real, text, index, uniqueIndex, primaryKey, check } from "drizzle-orm/sqlite-core";
+import { type AnySQLiteColumn, sqliteTable, integer, real, text, index, uniqueIndex, primaryKey, foreignKey, check } from "drizzle-orm/sqlite-core";
 import type { ApiFlow, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
@@ -29,17 +29,17 @@ export const project = sqliteTable(
     /** Last incident number handed out in this project; bumped atomically when an incident is created. */
     incidentSeq: integer("incident_seq").notNull().default(0),
   },
-  (t) => [index("project_org_idx").on(t.organizationId, t.createdAt, t.id)],
+  (t) => [uniqueIndex("project_org_id_unique").on(t.organizationId, t.id), index("project_org_idx").on(t.organizationId, t.createdAt, t.id)],
 );
 
-const projectRef = () => text("project_id").references(() => project.id, { onDelete: "cascade" });
+const projectRef = () => text("project_id");
 
 export const monitor = sqliteTable(
   "monitor",
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: projectRef(),
+    projectId: projectRef().notNull(),
     importSource: text("import_source"),
     importSourceId: text("import_source_id"),
     name: text("name").notNull(),
@@ -86,6 +86,9 @@ export const monitor = sqliteTable(
     /** http, with a redirect status expected: where the redirect must lead (absolute URL, or a path on the target's site) */
     expectedLocation: text("expected_location"),
     /** http: assertions on the JSON response body, all of which must hold */
+    changePaths: text("change_paths", { mode: "json" }).$type<string[]>().notNull().default([]),
+    changeBaseline: text("change_baseline", { mode: "json" }).$type<Record<string, import("@openuptime/repo").FieldValue>>(),
+    changeGeneration: integer("change_generation").notNull().default(0),
     jsonAssertions: text("json_assertions", { mode: "json" }).$type<JsonAssertion[]>().notNull().default([]),
     /** http: further requests made after the first one, using values read from earlier answers */
     apiFlow: text("api_flow", { mode: "json" }).$type<ApiFlow>(),
@@ -113,7 +116,7 @@ export const monitor = sqliteTable(
     minRegionsFailing: integer("min_regions_failing").notNull().default(0),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
-  (t) => [index("monitor_org_idx").on(t.organizationId), index("monitor_due_idx").on(t.nextCheckAt).where(sql`not ${t.paused}`), index("monitor_heartbeat_idx").on(t.heartbeatToken), index("monitor_project_idx").on(t.organizationId, t.projectId, t.name), index("monitor_heartbeat_token_idx").on(t.heartbeatToken), uniqueIndex("monitor_import_source_unique").on(t.organizationId, t.projectId, t.importSource, t.importSourceId)],
+  (t) => [foreignKey({ name: "monitor_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), index("monitor_org_idx").on(t.organizationId), index("monitor_due_idx").on(t.nextCheckAt).where(sql`not ${t.paused}`), index("monitor_project_idx").on(t.organizationId, t.projectId, t.name), uniqueIndex("monitor_heartbeat_token_idx").on(t.heartbeatToken), uniqueIndex("monitor_import_source_unique").on(t.organizationId, t.projectId, t.importSource, t.importSourceId)],
 );
 
 /**
@@ -185,7 +188,7 @@ export const incident = sqliteTable(
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
     monitorId: text("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
     /** The project the incident belongs to; it keeps it when its monitor is deleted. */
-    projectId: projectRef(),
+    projectId: projectRef().notNull(),
     /** Sequential number inside the project (INC-12). */
     number: integer("number"),
     title: text("title").notNull(),
@@ -217,7 +220,7 @@ export const incident = sqliteTable(
     falseAlarmReason: text("false_alarm_reason"),
     falseAlarmById: text("false_alarm_by_id").references(() => user.id, { onDelete: "set null" }),
   },
-  (t) => [
+  (t) => [foreignKey({ name: "incident_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
     index("incident_org_idx").on(t.organizationId, t.startedAt), index("incident_project_idx").on(t.projectId, t.startedAt), index("incident_reminder_idx").on(t.nextReminderAt).where(sql`${t.resolvedAt} is null and ${t.acknowledgedAt} is null`), index("incident_escalation_idx").on(t.nextEscalationAt).where(sql`${t.resolvedAt} is null and ${t.acknowledgedAt} is null`),
     // the flap, reopen and "handled by a person" lookups all start from one monitor's recent incidents
     index("incident_monitor_idx").on(t.monitorId, t.startedAt), index("incident_open_monitor_idx").on(t.monitorId).where(sql`${t.resolvedAt} is null`), index("incident_resolved_monitor_idx").on(t.monitorId, t.resolvedAt).where(sql`${t.resolvedAt} is not null`),
@@ -257,7 +260,7 @@ export const alertChannel = sqliteTable("alert_channel", {
   /** New monitors (of the channel's project, or of every project for a workspace-wide channel) start out alerting this channel. */
   autoEnable: integer("auto_enable", { mode: "boolean" }).notNull().default(false),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
-}, t => [index("channel_org_project_idx").on(t.organizationId, t.projectId)]);
+}, t => [foreignKey({ name: "alert_channel_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), index("channel_org_project_idx").on(t.organizationId, t.projectId)]);
 
 /** A phone registered for push alerts. Belongs to a user, not to a channel: a `push` channel reaches every member's devices. */
 export const pushDevice = sqliteTable(
@@ -314,7 +317,7 @@ export const alertDelivery = sqliteTable(
     nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
-  (t) => [index("alert_delivery_org_time_idx").on(t.organizationId, t.createdAt), index("alert_delivery_retry_idx").on(t.nextAttemptAt), index("alert_delivery_status_idx").on(t.status, t.claimedAt), index("alert_delivery_incident_idx").on(t.incidentId)],
+  (t) => [foreignKey({ name: "alert_delivery_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), index("alert_delivery_org_time_idx").on(t.organizationId, t.createdAt), index("alert_delivery_retry_idx").on(t.nextAttemptAt), index("alert_delivery_status_idx").on(t.status, t.claimedAt), index("alert_delivery_incident_idx").on(t.incidentId)],
 );
 
 /** Persistent recipient-specific MCP notifications, committed with the incident transition. */
@@ -327,7 +330,7 @@ export const mcpAlertOutbox = sqliteTable("mcp_alert_outbox", {
   deliveryId: text("delivery_id").notNull().references(() => alertDelivery.id, { onDelete: "cascade" }),
   recipient: text("recipient").notNull(),
   channelId: text("channel_id"),
-  event: text("event", { mode: "json" }).$type<McpAlertEvent>().notNull(),
+  event: text("event", { mode: "json" }).$type<McpAlertEvent | import("@openuptime/repo").FieldAlertEvent>().notNull(),
   status: text("status").$type<"pending" | "leased" | "sent" | "skipped" | "failed">().notNull().default("pending"),
   attempts: integer("attempts").notNull().default(0),
   quotaAttempted: integer("quota_attempted", { mode: "boolean" }).notNull().default(false),
@@ -362,17 +365,17 @@ export const maintenanceWindow = sqliteTable(
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: projectRef(),
+    projectId: projectRef().notNull(),
     name: text("name").notNull(),
     seriesId: text("series_id"),
     recurrence: text("recurrence", { mode: "json" }).$type<import("@openuptime/repo").MaintenanceRecurrence>(),
     startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
     endsAt: integer("ends_at", { mode: "timestamp_ms" }).notNull(),
-    /** empty = all monitors in the org */
+    /** empty = all monitors in the project */
     monitorIds: text("monitor_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
-  (t) => [index("maintenance_org_idx").on(t.organizationId, t.startsAt), index("maintenance_series_idx").on(t.organizationId, t.seriesId)],
+  (t) => [foreignKey({ name: "maintenance_window_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), index("maintenance_org_idx").on(t.organizationId, t.startsAt), index("maintenance_series_idx").on(t.organizationId, t.seriesId)],
 );
 
 export const statusPage = sqliteTable(
@@ -380,7 +383,7 @@ export const statusPage = sqliteTable(
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: projectRef(),
+    projectId: projectRef().notNull(),
     slug: text("slug").notNull(),
     title: text("title").notNull(),
     customDomain: text("custom_domain"),
@@ -399,7 +402,7 @@ export const statusPage = sqliteTable(
     customCss: text("custom_css"),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
-  (t) => [uniqueIndex("status_page_slug_idx").on(t.slug)],
+  (t) => [foreignKey({ name: "status_page_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), uniqueIndex("status_page_slug_idx").on(t.slug)],
 );
 
 /** Fixed-window counters for public endpoints; shared across Worker isolates via Postgres. */
@@ -449,12 +452,12 @@ export const statusPageComponent = sqliteTable("status_page_component", {
 
 /** The install key of a project's server agents: it can only report metrics, and is shown again in the dashboard. */
 export const serverAgentKey = sqliteTable("server_agent_key", {
-  projectId: text("project_id").primaryKey().references(() => project.id, { onDelete: "cascade" }),
+  projectId: text("project_id").primaryKey(),
   organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
   key: text("key").notNull().unique(),
   createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   rotatedAt: integer("rotated_at", { mode: "timestamp_ms" }),
-});
+}, (t) => [foreignKey({ name: "server_agent_key_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade")]);
 
 /** A machine running the agent; registered by its first report. */
 export const server = sqliteTable(
@@ -462,7 +465,7 @@ export const server = sqliteTable(
   {
     id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
     organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
-    projectId: text("project_id").notNull().references(() => project.id, { onDelete: "cascade" }),
+    projectId: text("project_id").notNull(),
     /** heartbeat monitor that turns missed reports into incidents; null = no offline alerts */
     monitorId: text("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
     machineId: text("machine_id").notNull(),
@@ -485,7 +488,7 @@ export const server = sqliteTable(
     snapshot: text("snapshot", { mode: "json" }).$type<ServerSnapshot>(),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
-  (t) => [uniqueIndex("server_machine_unique").on(t.projectId, t.machineId), index("server_org_idx").on(t.organizationId)],
+  (t) => [foreignKey({ name: "server_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), uniqueIndex("server_machine_unique").on(t.projectId, t.machineId), index("server_org_idx").on(t.organizationId)],
 );
 
 /** One report's numbers; raw rows are kept for a week. */
@@ -561,3 +564,23 @@ export const rdapLease = sqliteTable("rdap_lease", {
 export const falseAlarmRun = sqliteTable("d1_false_alarm_run", {
   operationId: text("operation_id").notNull(), checkedAt: integer("checked_at").notNull(),
 }, t => [primaryKey({ columns: [t.operationId, t.checkedAt] })]);
+
+export const idempotencyKey = sqliteTable(
+  "idempotency_key",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    scope: text("scope").notNull(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    method: text("method").notNull(),
+    path: text("path").notNull(),
+    key: text("key").notNull(),
+    requestHash: text("request_hash").notNull(),
+    state: text("state").$type<"in_progress" | "completed">().notNull().default("in_progress"),
+    responseStatus: integer("response_status"),
+    responseBody: text("response_body"),
+    responseContentType: text("response_content_type"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [uniqueIndex("idempotency_key_unique").on(t.scope, t.organizationId, t.method, t.path, t.key), index("idempotency_key_created_idx").on(t.createdAt)],
+);

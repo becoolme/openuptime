@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import { zValidator } from "@hono/zod-validator";
 import type { IncidentUpdate, IncidentWithUpdates } from "@openuptime/repo";
 import { Hono, type Context } from "hono";
@@ -6,7 +7,7 @@ import { actionEmail, appUrl, sendEmail } from "../email";
 import { langFromHeader, tr } from "../mail-i18n";
 import type { AppEnv } from "../env";
 import type { Plan } from "../entitlements";
-import { requireManager, uuidParams } from "../middleware";
+import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { clientIp } from "../ratelimit";
 import { sharedCache, waitUntilOf } from "../sharedcache";
 import { customCssProblem, MAX_CUSTOM_CSS, stripCssComments } from "../status-css";
@@ -82,9 +83,10 @@ export const statusPages = new Hono<AppEnv>()
       purgePublicStatus();
     }
   })
-  .get("/", async (c) => c.json(await c.get("repo").listStatusPages(c.get("orgId"), c.get("projectId"))))
+  .get("/", async (c) => c.json(await c.get("repo").listStatusPages(c.get("orgId"), await listedProjects(c))))
   .post(
     "/",
+    requireManager,
     zValidator("json", z.object({ slug: z.string().regex(/^[a-z0-9-]{3,40}$/) }).and(pageBody.partial({ title: true }).required({ title: true }))),
     async (c) => {
       const repo = c.get("repo");
@@ -95,6 +97,7 @@ export const statusPages = new Hono<AppEnv>()
       if (bad) return bad;
       if (await repo.slugTaken(v.slug)) return c.json({ error: "That slug is already taken" }, 409);
       const page = await repo.createStatusPage(c.get("orgId"), c.get("projectId"), v);
+      if (!page) return c.json({ error: "That slug is already taken" }, 409);
       await repo.setPageComponents(page.id, c.get("orgId"), toComponents({ monitorIds, components }), c.get("projectScope"));
       return c.json(page, 201);
     },
@@ -119,7 +122,7 @@ export const statusPages = new Hono<AppEnv>()
     if (denied) return denied;
     const bad = thresholdsProblem(c, v.uptimeOkPct ?? page.uptimeOkPct, v.uptimeWarnPct ?? page.uptimeWarnPct);
     if (bad) return bad;
-    await repo.updateStatusPage(page.id, v);
+    await repo.updateStatusPage(c.get("orgId"), page.id, c.get("projectScope"), v);
     if (monitorIds || components) await repo.setPageComponents(page.id, c.get("orgId"), toComponents({ monitorIds, components }), c.get("projectScope"));
     return c.json({ ok: true });
   })
@@ -127,19 +130,19 @@ export const statusPages = new Hono<AppEnv>()
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!page) return c.json({ error: "Not found" }, 404);
-    return c.json(await repo.listSubscribers(page.id));
+    return c.json(await repo.listSubscribers(c.get("orgId"), page.id, c.get("projectScope")));
   })
   .delete("/:id/subscribers/:sid", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!page) return c.json({ error: "Not found" }, 404);
-    await repo.deleteSubscriber(page.id, c.req.param("sid"));
+    await repo.deleteSubscriber(c.get("orgId"), page.id, c.req.param("sid"), c.get("projectScope"));
     return c.body(null, 204);
   })
   .delete("/:id", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const page = await repo.getStatusPage(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
-    if (page) await repo.deleteStatusPage(page.id);
+    if (page) await repo.deleteStatusPage(c.get("orgId"), page.id, c.get("projectScope"));
     return c.body(null, 204);
   });
 
@@ -229,7 +232,7 @@ async function statusAccess(c: Context<AppEnv>, next: () => Promise<void>) {
   let access: Awaited<ReturnType<typeof policy>>;
   try { access = await policy(page, c.req.raw); }
   catch {
-    console.error("status page access policy unavailable");
+    log.error("status page access policy unavailable");
     return c.json({ error: "Unavailable" }, 503);
   }
   if (access?.allowed !== true) return c.json({ error: "Not found" }, 404);
@@ -407,7 +410,7 @@ export const publicStatus = new Hono<AppEnv>()
       brand: white ? page.title : undefined,
     });
     const subject = tr(lang, "Confirm your subscription to {title}", { title: page.title });
-    await sendEmail({ to: email, subject, fromName: white ? page.title : "OpenUptime", ...mail }).catch((e) => console.error("subscription email failed", e));
+    await sendEmail({ to: email, subject, fromName: white ? page.title : "OpenUptime", ...mail }).catch((e) => log.error("subscription email failed", e));
     return c.json({ ok: true });
   })
   // Confirming stays a GET so the link in the mail works in one click; it only ever sets a flag, so repeating it (or a mail

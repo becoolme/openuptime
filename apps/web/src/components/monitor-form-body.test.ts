@@ -18,6 +18,8 @@ describe("request body byte limit in the monitor form", () => {
     expect(oversized).toContain("16386 / 16384 UTF-8 bytes");
     expect(oversized).toMatch(/class="btn primary" disabled/);
     expect(oversized).toContain('aria-invalid="true"');
+    expect(oversized).toContain('aria-describedby="monitor-request-body-bytes"');
+    expect(oversized).toContain('role="alert"');
   });
   it("accepts an emoji body exactly at the byte boundary", () => {
     const html = render("😀".repeat(4096));

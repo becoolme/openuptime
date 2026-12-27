@@ -1,6 +1,6 @@
 import type { Repo } from "@openuptime/repo";
 import { and, asc, desc, eq, gte, isNull, sql } from "drizzle-orm";
-import { type Db, inArray, clock } from "./client";
+import { type Db, inArray } from "./client";
 import * as s from "./schema";
 import { publicMonitorStatus } from "./public-monitor-status";
 
@@ -18,14 +18,27 @@ export function readRepo(db: Db): Pick<Repo, "listMonitors" | "monitorDetail" | 
         .where(and(inArray(s.checkRollup.monitorId, db.select({ id: s.monitor.id }).from(s.monitor).where(and(eq(s.monitor.organizationId, orgId), inArray(s.monitor.projectId, ids)))), gte(s.checkRollup.bucket, since))).groupBy(s.checkRollup.monitorId);
       const series = await db.$client.batch<{ latency_ms: number | null }>(list.map(m => db.$client.prepare("select latency_ms from check_result where monitor_id = ? and checked_at >= ? order by checked_at desc, id desc limit 30").bind(m.id, +since)));
       const byId = new Map(stats.map(r => [r.id, r]));
+      const hours = await db.select().from(s.checkRollup)
+        .where(and(inArray(s.checkRollup.monitorId, list.map(m => m.id)), gte(s.checkRollup.bucket, since)));
+      const thisHour = Math.floor(Date.now() / 36e5);
+      const hourly = new Map<string, (number | null)[]>();
+      for (const r of hours) {
+        const slot = 23 - (thisHour - Math.floor(new Date(r.bucket).getTime() / 36e5));
+        if (slot < 0 || slot > 23 || !r.total) continue;
+        const row = hourly.get(r.monitorId) ?? hourly.set(r.monitorId, Array<number | null>(24).fill(null)).get(r.monitorId)!;
+        row[slot] = r.ok / r.total;
+      }
       return list.map((m, i) => {
         const st = byId.get(m.id);
-        return { ...m, uptime24h: st?.n ? Math.round(st.ok / st.n * 10000) / 100 : null,
+        return { ...m, hourly: hourly.get(m.id) ?? Array<number | null>(24).fill(null), uptime24h: st?.n ? Math.round(st.ok / st.n * 10000) / 100 : null,
           avgLatency24h: st?.latencyN ? Math.round(st.latency / st.latencyN) : null,
           spark: series[i].results.map(row => row.latency_ms == null ? null : Number(row.latency_ms)).reverse() };
       });
     },
-    async monitorDetail(monitorId) {
+    async monitorDetail(orgId, monitorId, scope) {
+      const [visible] = await db.select({ id: s.monitor.id }).from(s.monitor)
+        .where(and(eq(s.monitor.id, monitorId), eq(s.monitor.organizationId, orgId), scope ? inArray(s.monitor.projectId, scope) : undefined));
+      if (!visible) return null;
       const day = Date.now() - 86400000; const hourBoundary = Math.ceil(day / 3600000) * 3600000; const week = day - 6 * 86400000;
       const [results, [stats], [percentile], incidents, regions] = await Promise.all([
         db.select().from(s.checkResult).where(eq(s.checkResult.monitorId, monitorId)).orderBy(desc(s.checkResult.checkedAt), desc(s.checkResult.id)).limit(120),
@@ -65,7 +78,7 @@ export function readRepo(db: Db): Pick<Repo, "listMonitors" | "monitorDetail" | 
       const rollup = hourly ? s.checkRollup : s.checkDailyRollup;
       const days = await db.select({ monitorId: rollup.monitorId, day: sql<string>`strftime(${hourly ? "%Y-%m-%dT%H" : "%Y-%m-%d"}, ${rollup.bucket} / 1000, 'unixepoch')`, total: rollup.total, ok: rollup.ok })
         .from(rollup).where(and(inArray(rollup.monitorId, shown), gte(rollup.bucket, new Date(Date.now() - 90 * (hourly ? 3600000 : 86400000))))).orderBy(asc(rollup.bucket));
-      const projectId = page.projectId ?? (await db.select({ id: s.project.id }).from(s.project).where(eq(s.project.organizationId, page.organizationId)).orderBy(asc(s.project.createdAt), asc(s.project.id)).limit(1))[0]?.id ?? null;
+      const projectId = page.projectId;
       const incidents = await db.select().from(s.incident).where(and(eq(s.incident.organizationId, page.organizationId), isNull(s.incident.resolvedAt), isNull(s.incident.falseAlarmAt),
         sql`(${s.incident.monitorId} in (${shown}) or (${s.incident.monitorId} is null and not ${s.incident.auto} and ${s.incident.projectId} is ${projectId}))`)).orderBy(desc(s.incident.startedAt));
       const updates = incidents.length ? await db.select().from(s.incidentUpdate).where(and(inArray(s.incidentUpdate.incidentId, incidents.map(i => i.id)), eq(s.incidentUpdate.visibility, "public"))).orderBy(desc(s.incidentUpdate.createdAt)) : [];

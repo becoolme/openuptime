@@ -1,6 +1,8 @@
-import { t } from "../lib/i18n";
+import { useT, type Locale } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
+import { oauthNavigationTarget } from "../lib/oauth-redirect";
 import { AuthShell } from "./AuthShell";
 
 type Client = { name?: string; uri?: string; client_name?: string };
@@ -45,20 +47,22 @@ const SCOPE_TEXT: Record<string, string> = {
 };
 
 /** Consent screen an agent (MCP client) sends the user to, and the workspace picker that can come before it. */
-export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }) {
+export default function OAuthConsent({ mode, lang, query: queryProp }: { mode: "consent" | "workspace"; lang?: Locale; query?: string }) {
+  const t = useT(lang);
   const [client, setClient] = useState<Client | null>(null);
-  const [scopes, setScopes] = useState<string[]>([]);
+  // the server passes the page's query string, so the scope list renders server-side; the browser copy is the fallback
+  const [scopes, setScopes] = useState<string[]>(() => (new URLSearchParams(queryProp ?? "").get("scope") ?? "").split(/\s+/).filter(Boolean));
   const [spaces, setSpaces] = useState<Workspace[]>([]);
   const [picked, setPicked] = useState("");
   // how much the agent gets: everything, whole workspaces, or single projects
-  const [access, setAccess] = useState<"all" | "workspaces" | "projects">("all");
+  const [access, setAccess] = useState<"all" | "workspaces" | "projects">("projects");
   const [chosenWs, setChosenWs] = useState<string[]>([]);
   const [chosen, setChosen] = useState<string[]>([]);
   const [grant, setGrant] = useState<"all" | Entry[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
-  const query = typeof location === "undefined" ? "" : location.search.slice(1);
+  const query = queryProp ?? (typeof location === "undefined" ? "" : location.search.slice(1));
 
   useEffect(() => {
     (async () => {
@@ -96,6 +100,12 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     : access === "workspaces" ? wsIds.map((id) => `${id}|*`).join(";")
     : spaces.map((w) => [w.id, w.projects.filter((p) => chosen.includes(p.id)).map((p) => p.id)] as const).filter(([, ids]) => ids.length).map(([id, ids]) => `${id}|${ids.join(",")}`).join(";");
 
+  const follow = (to: unknown, allowConsentStep = false) => {
+    const safe = oauthNavigationTarget(to, query, location.origin, allowConsentStep);
+    if (safe) window.location.href = safe;
+    return !!safe;
+  };
+
   async function continueWithWorkspace(e: React.SyntheticEvent) {
     e.preventDefault();
     if (!value) return setError(t("Pick at least one project"));
@@ -104,14 +114,14 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     // the session's own workspace follows the first one granted, as before
     const lead = value === "*" ? picked : value.split(";")[0].split("|")[0];
     const set = await authClient.organization.setActive({ organizationId: lead });
-    if (set.error) { setBusy(false); return setError(set.error.message ?? t("Something went wrong")); }
+    if (set.error) { setBusy(false); return setError(errorMessage(set.error)); }
     writeGrant(value);
     const r = await post("/oauth2/continue", { postLogin: true, oauth_query: query });
     const to = target(r.data);
-    if (r.ok && to) { window.location.href = to; return; }
+    if (r.ok && to && follow(to, true)) return;
     clearGrant();
     setBusy(false);
-    setError(t("Something went wrong"));
+    setError(r.ok && to ? t("The authorization server returned an unexpected redirect") : t("Something went wrong"));
   }
 
   async function decide(accept: boolean) {
@@ -121,15 +131,15 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
     const r = await post("/oauth2/consent", { accept, oauth_query: query });
     clearGrant();
     const to = target(r.data);
-    if (r.ok && to) { window.location.href = to; return; }
+    if (r.ok && to && follow(to)) return;
     setBusy(false);
-    setError(t("Something went wrong"));
+    setError(r.ok && to ? t("The authorization server returned an unexpected redirect") : t("Something went wrong"));
   }
 
   const name = client?.name ?? client?.client_name ?? t("An application");
 
   return (
-    <AuthShell side="login">
+    <AuthShell side="login" lang={lang}>
       {mode === "workspace" ? (
         <>
           <h1 className="serif consent-h">{t("Choose what {app} can access").replace("{app}", name)}</h1>
@@ -175,7 +185,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
                 ))}
               </div>
             )}
-            {error && <p className="err">{error}</p>}
+            {error && <p className="err" role="alert">{error}</p>}
             <button className="btn primary full" disabled={busy || !ready || !value}>{t("Continue")}</button>
           </form>
         </>
@@ -207,7 +217,7 @@ export default function OAuthConsent({ mode }: { mode: "consent" | "workspace" }
               <li key={s} className="consent-scope"><span className="show-tick">✓</span><span>{t(SCOPE_TEXT[s] ?? s)}</span></li>
             ))}
           </ul>
-          {error && <p className="err">{error}</p>}
+          {error && <p className="err" role="alert">{error}</p>}
           <div className="consent-actions">
             <button className="btn primary full" disabled={busy || !ready} onClick={() => decide(true)}>{t("Allow")}</button>
             <button className="btn full" disabled={busy || !ready} onClick={() => decide(false)}>{t("Deny")}</button>

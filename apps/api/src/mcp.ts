@@ -15,7 +15,7 @@ const id = z.string().uuid().describe("Resource UUID returned by the matching li
 
 /** Every tool can say where it acts, for an agent that was given several workspaces or projects. */
 const whereShape = {
-  workspace: z.string().min(1).max(64).optional().describe("Workspace id (from list_workspaces). Omit to use the default one."),
+  workspace: z.string().min(1).max(64).optional().describe("Workspace id (from list_workspaces). Required here or as the connection's x-workspace-id header when the authorization covers every workspace; otherwise omit to use the default one."),
   project: z.string().uuid().optional().describe("Project id (from list_workspaces). Omit to use the default project of the workspace."),
 };
 
@@ -23,7 +23,7 @@ const updateVisibility = z.enum(["public", "internal"]).describe("public publish
 const incidentStatus = z.enum(["investigating", "identified", "monitoring", "resolved"]).describe("New incident lifecycle status; resolved closes the incident and requires public visibility.");
 
 export const TOOLS: Tool[] = [
-  { name: "list_workspaces", description: "Discover the workspace and project ids this connection may use before calling private tools. Returns accessible workspaces with their projects; it does not list other users' workspaces. Pass workspace/project ids to private tools to select a scope, or omit them to use this connection's defaults.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/workspaces" }) },
+  { name: "list_workspaces", description: "Discover the workspace and project ids this connection may use before calling private tools. Returns accessible workspaces with their projects; it does not list other users' workspaces. Pass workspace/project ids to private tools to select a scope. A workspace-specific connection can omit them to use its defaults; a grant for every workspace must name one.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/workspaces" }) },
   {
     name: "create_workspace",
     description: "Create a workspace owned by the signed-in user, including its first project. Use create_project instead to organize an existing workspace. Requires an OAuth grant for all workspaces; a workspace-scoped API key cannot create one. Returns the new workspace record and id; use list_workspaces to discover its project.",
@@ -32,7 +32,7 @@ export const TOOLS: Tool[] = [
   },
   {
     name: "create_project",
-    description: "Create a project inside the selected workspace and return its record and id. Use this to separate monitors within an existing workspace; use create_workspace for a separate team. Requires access to all projects in that workspace. The new project is immediately usable through the project argument.",
+    description: "Create a project inside the selected workspace and return its record and id. Use this to separate monitors within an existing workspace; use create_workspace for a separate team. Requires workspace owner/admin access and access to all projects in that workspace. The new project is immediately usable through the project argument.",
     schema: z.object({ name: z.string().trim().min(1).max(60).describe("Display name for the new workspace or project; not an existing resource id.") }),
     build: (a) => ({ method: "POST", path: "/api/projects", body: a }),
   },
@@ -40,10 +40,10 @@ export const TOOLS: Tool[] = [
   { name: "preview_monitor_import", description: "Validate a monitor import without creating or changing monitors. Returns source identity, duplicate/ready/skipped status, warnings, destination and plan capacity. Supply stable source/sourceId values. No checks or alerts run; target validation may resolve DNS. Review the report before import_monitors.", schema: monitorImportSchema, readOnly: true, build: (a) => ({ method: "POST", path: "/api/monitors/import/preview", body: a }) },
   { name: "import_monitors", description: "Create valid monitors from a reviewed import. Reuse the source/sourceId values from preview_monitor_import and pass the destination it returned (optional, but without it a changed workspace or project is not detected). Duplicate identities in this workspace/project are skipped, never updated; concurrent retries do not create duplicates. Monitors start checking and inherit auto-enabled alert channels. Returns a per-row report; invalid rows are skipped and plan capacity can block the whole batch.", schema: monitorImportSchema, build: (a) => ({ method: "POST", path: "/api/monitors/import", body: a }) },
   { name: "get_monitor_time_coverage", description: "Read bounded time coverage over the last 7 or 30 days in UTC. Returns milliseconds for up, down, degraded, paused and unknown. This is inferred from fresh observations, not exact outage duration or check success rate. Unknown data is never healthy. Maintenance is included; observedMaintenanceMs is a label, not an exclusion. History before deployment is unknown.", schema: z.object({ id, days: z.union([z.literal(7), z.literal(30)]).default(7).describe("UTC lookback window in days: 7 or 30; defaults to 7. Ends at the report request time.") }), readOnly: true, build: ({ id, days }) => ({ method: "GET", path: `/api/monitors/${id}/time-coverage?days=${days}` }) },
-  { name: "get_monitor", description: "Read one monitor's configuration, recent check history and uptime statistics by its UUID from list_monitors. Use this to investigate a specific monitor; list_monitors is the summary view and run_check performs a new check. Returns the monitor plus history; secret HTTP headers and request bodies are masked for callers without management access.", schema: z.object({ id }), readOnly: true, build: (a) => ({ method: "GET", path: `/api/monitors/${a.id}` }) },
+  { name: "get_monitor", description: "Read one monitor's configuration, recent check history and uptime statistics by its UUID from list_monitors. Use this to investigate a specific monitor; list_monitors is the summary view and run_check performs a new check. Returns the monitor plus history; secret HTTP headers, request bodies and heartbeat ping tokens are masked for callers without management access.", schema: z.object({ id }), readOnly: true, build: (a) => ({ method: "GET", path: `/api/monitors/${a.id}` }) },
   {
     name: "create_monitor",
-    description: "Create and start a monitor in the selected project; returns its record and UUID (heartbeat monitors include a ping token). Use list_regions and list_channels to discover optional region/channel ids. Heartbeats wait for pings; other types schedule outgoing checks. Auto-enabled alert channels are added, and failures can open incidents and notify channels. Hosted plans may reject capacity, frequency or region choices; private network targets are refused by default.",
+    description: "Create and start a monitor in the selected project; returns its record and UUID (heartbeat monitors include a ping token for workspace owners and admins). Use list_regions and list_channels to discover optional region/channel ids; channels of another project are refused. Heartbeats wait for pings; other types schedule outgoing checks. Auto-enabled alert channels are added, and failures can open incidents and notify channels. Hosted plans may reject capacity, frequency or region choices; private network targets are refused by default.",
     schema: monitorCreateSchema,
     build: (a) => ({ method: "POST", path: "/api/monitors", body: a }),
   },
@@ -58,7 +58,7 @@ export const TOOLS: Tool[] = [
   {
     name: "run_check",
     openWorld: true,
-    description: "Check a monitor immediately. Without region, records the result through the normal incident/alert workflow and returns {ok:true}; it can notify channels. With region from list_regions, returns {ok:true,region,result} for an unrecorded spot check without changing monitor history/status. Use get_monitor to read existing checks. Heartbeats have no outgoing spot check; hosted check credits apply and probe/network errors are returned.",
+    description: "Check a monitor immediately. Without region, records the result through the normal incident/alert workflow and returns {ok:true}; it can notify channels. With region from list_regions, returns {ok:true,region,result} for an unrecorded spot check without changing monitor history/status. Use get_monitor to read existing checks. Heartbeats have no outgoing spot check; manual checks are rate limited per user, hosted check credits apply only when a probe actually ran the check, and probe/network errors are returned.",
     schema: z.object({ id, region: z.string().optional().describe("An id returned by list_regions; omit for a normal recorded check, provide for an unrecorded spot check.") }),
     build: ({ id, region }) => ({ method: "POST", path: `/api/monitors/${id}/check`, ...(region ? { body: { region } } : {}) }),
   },
@@ -88,7 +88,7 @@ export const TOOLS: Tool[] = [
   { name: "list_status_pages", description: "Read status-page records and UUIDs in the selected project for management. Use these ids with update_status_page; use get_public_status_page with a slug to read the published component/outage summary instead. This private list does not include pages outside the selected project.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/status-pages" }) },
   {
     name: "create_status_page",
-    description: "Publish a status page at /status/<slug> and return its record and UUID. Use list_monitors to select components and an unused slug (a conflict returns an error); omitted monitorIds creates an empty page. The page and selected monitors' public status become readable without authentication. Use update_status_page to edit an existing page; branding options remain subject to the hosted plan.",
+    description: "Publish a status page at /status/<slug> and return its record and UUID. Requires workspace owner/admin access. Use list_monitors to select components and an unused slug (a conflict returns an error); omitted monitorIds creates an empty page. The page and selected monitors' public status become readable without authentication. Use update_status_page to edit an existing page; branding options remain subject to the hosted plan.",
     schema: z.object({
       slug: z.string().regex(/^[a-z0-9-]{3,40}$/).describe("Unique public address segment in /status/<slug>, for example api-status; choose an unused slug."),
       title: z.string().min(1).max(120).describe("Heading displayed on the public status page."),
@@ -118,7 +118,7 @@ export const TOOLS: Tool[] = [
   { name: "list_channels", description: "Discover alert-channel UUIDs and delivery types (email, webhook, Slack and others) in the selected project. Use the ids with create_monitor/update_monitor.channelIds to route alerts. Returns channel records, not a delivery test. Channel creation and secret configuration are managed through the app or REST API.", schema: z.object({}), readOnly: true, build: () => ({ method: "GET", path: "/api/channels" }) },
   {
     name: "create_maintenance", schema: maintenanceMcpSchema,
-    description: "Schedule one maintenance window or a daily/weekly series in the selected project. Checks continue but covered monitors do not open incidents during each window. Returns the first occurrence; list_maintenance shows all occurrences with id and seriesId. Each recurring start follows the initial local clock time in its IANA zone, through an inclusive end within 366 days; gaps move forward and overlaps use the later instant. Duration is fixed elapsed time, at most 24 hours. Creation is not idempotent: repeating it creates another series.",
+    description: "Schedule one maintenance window or a daily/weekly series in the selected project. Requires workspace owner/admin access. Checks continue but covered monitors do not open incidents during each window. Returns the first occurrence; list_maintenance shows all occurrences with id and seriesId. Each recurring start follows the initial local clock time in its IANA zone, through an inclusive end within 366 days; gaps move forward and overlaps use the later instant. Duration is fixed elapsed time, at most 24 hours. Creation is not idempotent: repeating it creates another series.",
     build: (a) => ({ method: "POST", path: "/api/maintenance", body: a }),
   },
   {
@@ -216,7 +216,7 @@ export const SERVER_INFO = { name: "openuptime", version: "1.0.0" };
 export const createServer = (extraTools: Tool[] = []) => createMcpServer({
   info: SERVER_INFO,
   instructions:
-    "Manage monitor configuration, investigate incidents and publish status pages. Start with list_workspaces to discover accessible workspace/project ids, then the resource list tool for UUIDs. Private tools accept optional workspace/project selectors and use the caller's existing OAuth/API-key permissions; public-status tools use a slug and no credentials. Omitted patch fields stay unchanged; supplied lists replace prior lists. Use pause_monitor/resume_monitor for pause-only changes and post_incident_update for incident status changes or subscriber messages. Use create_maintenance and the maintenance end/skip/cancel tools to manage planned downtime. To monitor a Linux server, get_server_install returns the install command; list_servers and get_server read its metrics; alert-channel configuration remains managed in the app or REST API.",
+    "Manage monitor configuration, investigate incidents and publish status pages. Start with list_workspaces to discover accessible workspace/project ids, then the resource list tool for UUIDs. Private tools accept optional workspace/project selectors and use the caller's existing OAuth/API-key permissions; an authorization for every workspace needs the x-workspace-id header on the connection and never picks a workspace implicitly; public-status tools use a slug and no credentials. Omitted patch fields stay unchanged; supplied lists replace prior lists. Use pause_monitor/resume_monitor for pause-only changes and post_incident_update for incident status changes or subscriber messages. Use create_maintenance and the maintenance end/skip/cancel tools to manage planned downtime. To monitor a Linux server, get_server_install returns the install command; list_servers and get_server read its metrics; alert-channel configuration remains managed in the app or REST API.",
   tools: [...TOOLS, ...extraTools, ...PUBLIC_TOOLS],
   context: {
     shape: whereShape,

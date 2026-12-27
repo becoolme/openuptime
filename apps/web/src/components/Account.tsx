@@ -4,11 +4,13 @@ import { go, switchLocale } from "../lib/locale-path";
 import { useEffect, useState } from "react";
 import { api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import QRCode from "qrcode";
 import { toast } from "@openuptime/ui/toast";
 import { type Clock, fmtTime, getClock, setClock } from "../lib/time";
 import Segmented from "@openuptime/ui/segmented";
 import PageHeader from "@openuptime/ui/page-header";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 type Me = { name?: string; email?: string; locale?: string | null; emailVerified?: boolean; twoFactorEnabled?: boolean | null };
 
@@ -31,18 +33,18 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
     reset(); setSending(true);
     const r = await authClient.sendVerificationEmail({ email: me.email!, callbackURL: "/app/account?verified=1" }).catch(() => null);
     setSending(false);
-    if (!r || r.error) return fail(r?.error?.message);
+    if (!r || r.error) return fail(r?.error ? errorMessage(r.error) : undefined);
     ok(t("Verification email sent. Check your inbox."));
   }
   async function enable(e: React.SyntheticEvent) {
     e.preventDefault(); reset(); setBusy(true);
     const r = await authClient.twoFactor.enable({ password: pw });
-    if (r.error || !r.data || !("totpURI" in r.data)) return fail(r.error?.message);
+    if (r.error || !r.data || !("totpURI" in r.data)) return fail(r.error ? errorMessage(r.error) : undefined);
     const uri = r.data.totpURI;
     setSetup({ uri, secret: new URL(uri).searchParams.get("secret") ?? "", qr: await QRCode.toDataURL(uri, { margin: 1, width: 180 }), codes: r.data.backupCodes });
     setPw(""); setBusy(false);
   }
-  async function confirm(e: React.SyntheticEvent) {
+  async function verifyTotp(e: React.SyntheticEvent) {
     e.preventDefault(); reset(); setBusy(true);
     const r = await authClient.twoFactor.verifyTotp({ code });
     if (r.error) return fail(t("That code is not valid. Try the current one from your app."));
@@ -51,7 +53,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
   async function disable(e: React.SyntheticEvent) {
     e.preventDefault(); reset(); setBusy(true);
     const r = await authClient.twoFactor.disable({ password: pw });
-    if (r.error) return fail(r.error.message);
+    if (r.error) return fail(errorMessage(r.error));
     setPw(""); setBusy(false); ok(t("Two-step verification is off.")); reload();
   }
   async function remove(e: React.SyntheticEvent) {
@@ -60,14 +62,14 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
     if (r.error) {
       // without a password the server asks for a recent sign-in instead
       if (!pw && r.error.code === "SESSION_EXPIRED") { setStale(true); setBusy(false); return; }
-      return fail(r.error.message);
+      return fail(errorMessage(r.error));
     }
     go("/");
   }
   async function reauth() {
     setBusy(true);
     const r = await authClient.signIn.social({ provider: "github", callbackURL: "/app/account?reauth=1" });
-    if (r.error) fail(r.error.message);
+    if (r.error) fail(errorMessage(r.error));
   }
   return (
     <>
@@ -82,7 +84,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
         <h3>{t("Two-step verification")}</h3>
         <p className="muted" style={{ marginBottom: 12 }}>{t("Ask for a code from an authenticator app (Google Authenticator, 1Password, Authy…) when you sign in with your password.")}</p>
         {setup ? (
-          <form onSubmit={confirm} className="auth-fields">
+          <form onSubmit={verifyTotp} className="auth-fields">
             <p>{t("Scan this QR code with your authenticator app, then enter the 6-digit code it shows.")}</p>
             <img src={setup.qr} alt="" width={180} height={180} style={{ background: "#fff", borderRadius: 8 }} />
             <p className="faint" style={{ fontSize: 13 }}>{t("Or enter this key manually")}: <span className="mono">{setup.secret}</span></p>
@@ -92,7 +94,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
               <small>{t("Save these somewhere safe. Each one signs you in once if you lose your device.")}</small>
             </div>
             <label className="fld">{t("Verification code")}<input className="in mono" inputMode="numeric" autoComplete="one-time-code" required value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456" /></label>
-            {err && <p className="err">{err}</p>}
+            {err && <p className="err" role="alert">{err}</p>}
             <div><button className="btn primary" disabled={busy}>{t("Turn on")}</button></div>
           </form>
         ) : me.twoFactorEnabled ? (
@@ -123,7 +125,7 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
               : <p className="muted">{stale
                 ? t("For your security, sign in with GitHub again, then come back and delete the account.")
                 : t("You have no password, so deleting needs a recent sign-in. If it asks, sign in with GitHub again.")}</p>}
-            {err && <p className="err">{err}</p>}
+            {err && <p className="err" role="alert">{err}</p>}
             <div style={{ display: "flex", gap: 10 }}>
               {stale
                 ? <button type="button" className="btn primary" disabled={busy} onClick={reauth}>{t("Sign in with GitHub again")}</button>
@@ -135,6 +137,89 @@ function Security({ me, reload, hasPassword }: { me: Me; reload: () => void; has
       </div>
       {msg && <p className="muted">{msg}</p>}
     </>
+  );
+}
+
+type Passkey = { id: string; name?: string | null; createdAt?: string | Date | null; deviceType?: string; backedUp?: boolean };
+
+/** Passkeys: sign in with Face ID, Touch ID, Windows Hello or a security key instead of typing a password. */
+function Passkeys({ verified }: { verified: boolean }) {
+  const [list, setList] = useState<Passkey[] | null>(null);
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const [confirmUi, askConfirm] = useConfirm();
+  const supported = typeof window !== "undefined" && typeof window.PublicKeyCredential !== "undefined";
+  const load = () => authClient.passkey.listUserPasskeys().then((r) => setList((r.data as Passkey[] | null) ?? [])).catch(() => setList([]));
+  useEffect(() => { load(); }, []);
+  async function add(e: React.SyntheticEvent) {
+    e.preventDefault(); setErr(""); setBusy(true);
+    const r = await authClient.passkey.addPasskey({ name: name.trim() || undefined }).catch(() => null);
+    setBusy(false);
+    if (!r || r.error) {
+      const code = (r?.error as { code?: string } | undefined)?.code;
+      if (code === "AUTH_CANCELLED" || code === "ERROR_CEREMONY_ABORTED") return;
+      const text = code === "SESSION_NOT_FRESH"
+        ? t("For your security, adding a passkey needs a recent sign-in. Sign out, sign in again, then add it.")
+        : code === "ERROR_AUTHENTICATOR_PREVIOUSLY_REGISTERED"
+          ? t("This device already has a passkey for your account.")
+          : code === "EMAIL_NOT_VERIFIED"
+            ? t("Verify your email address before adding a passkey.")
+            : code === "USER_VERIFICATION_REQUIRED"
+              ? t("The passkey must confirm it is you with a fingerprint, face or PIN. Set a PIN on your security key, or use another device.")
+              : t("The passkey could not be added.");
+      setErr(text); toast(text, "err");
+      return;
+    }
+    setName(""); toast(t("Passkey added.")); load();
+  }
+  async function remove(id: string) {
+    setErr(""); setBusy(true);
+    const r = await authClient.passkey.deletePasskey({ id }).catch(() => null);
+    setBusy(false);
+    if (!r || r.error) { toast(t("Something went wrong"), "err"); return; }
+    toast(t("Passkey removed.")); load();
+  }
+  const askRemove = (id: string) => askConfirm({
+    title: t("Remove passkey"),
+    message: t("Remove this passkey? You will no longer be able to sign in with it."),
+    confirmLabel: t("Remove"),
+    busyLabel: t("Removing…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: () => remove(id),
+  });
+  return (
+    <div className="card sect">
+      <h3>{t("Passkeys")}</h3>
+      <p className="muted" style={{ marginBottom: 12 }}>{t("Sign in with Face ID, Touch ID, Windows Hello or a security key. No password needed, and no two-step verification.")}</p>
+      {list && list.length > 0 && (
+        // minWidth 0: the card is a grid, and a long name must truncate instead of widening the page on a phone
+        <div style={{ marginBottom: 12, minWidth: 0 }}>
+          {list.map((p) => (
+            <div key={p.id} style={{ display: "flex", alignItems: "center", gap: 12, padding: "10px 0", borderTop: "1px solid var(--line)" }}>
+              <div style={{ flex: 1, minWidth: 0 }}>
+                <div title={p.name || undefined} style={{ fontWeight: 600, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{p.name || t("Passkey")}</div>
+                <div className="muted" style={{ fontSize: 13 }}>
+                  {p.createdAt ? t("Added on {date}").replace("{date}", new Date(p.createdAt).toLocaleDateString()) : ""}
+                  {p.backedUp ? ` · ${t("Synced")}` : ""}
+                </div>
+              </div>
+              <button className="btn" disabled={busy} onClick={() => askRemove(p.id)}>{t("Remove")}</button>
+            </div>
+          ))}
+        </div>
+      )}
+      {!supported ? <p className="faint" style={{ fontSize: 13 }}>{t("This browser does not support passkeys.")}</p>
+      : !verified ? <p className="faint" style={{ fontSize: 13 }}>{t("Verify your email address before adding a passkey.")}</p>
+      : (
+        <form onSubmit={add} className="auth-fields">
+          <label className="fld">{t("Name (optional)")}<input className="in" value={name} maxLength={60} onChange={(e) => setName(e.target.value)} placeholder={t("e.g. MacBook, iPhone")} /></label>
+          {err && <p className="err" role="alert">{err}</p>}
+          <div><button className="btn primary" disabled={busy}>{t("Add a passkey")}</button></div>
+        </form>
+      )}
+      {confirmUi}
+    </div>
   );
 }
 
@@ -171,14 +256,14 @@ function ConnectedAccounts({ accounts, load }: { accounts: Linked[] | null; load
   async function connect() {
     setErr(""); setBusy(true);
     const r = await authClient.linkSocial({ provider: "github", callbackURL: "/app/account?linked=1", errorCallbackURL: "/app/account?link_error=1" });
-    if (r.error) { setErr(r.error.message ?? t("Something went wrong")); toast(t("Something went wrong"), "err"); setBusy(false); }
+    if (r.error) { setErr(errorMessage(r.error)); toast(t("Something went wrong"), "err"); setBusy(false); }
   }
   async function disconnect() {
     if (!linked) return;
     setErr(""); setBusy(true);
     const r = await authClient.unlinkAccount({ accountId: linked.id });
     setBusy(false);
-    if (r.error) { setErr(r.error.message ?? t("Something went wrong")); toast(t("Something went wrong"), "err"); return; }
+    if (r.error) { setErr(errorMessage(r.error)); toast(t("Something went wrong"), "err"); return; }
     toast(t("GitHub disconnected."));
     load();
   }
@@ -207,7 +292,7 @@ function ConnectedAccounts({ accounts, load }: { accounts: Linked[] | null; load
         </p>
       )}
       {linked && onlyWay && <p className="faint" style={{ marginTop: 10, fontSize: 13 }}>{t("GitHub is your only way to sign in, so it cannot be disconnected.")}</p>}
-      {err && <p className="err" style={{ marginTop: 10 }}>{err}</p>}
+      {err && <p className="err" role="alert" style={{ marginTop: 10 }}>{err}</p>}
     </div>
   );
 }
@@ -269,6 +354,7 @@ export default function Account() {
         )}
         {me && <TimeFormat />}
         {me && <ConnectedAccounts accounts={accounts} load={loadAccounts} />}
+        {me && <Passkeys verified={!!me.emailVerified} />}
         {me && <Security me={me} reload={load} hasPassword={!accounts || accounts.length === 0 || accounts.some((a) => a.providerId === "credential")} />}
       </div>
     </>

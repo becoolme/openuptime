@@ -33,7 +33,7 @@ beforeAll(async () => {
     child.on("error", reject);
     child.on("exit", (code) => reject(new Error(`probe exited with ${code}`)));
     child.stdout!.on("data", (d: Buffer) => {
-      const m = /listening on [\d.]+:(\d+)/.exec(String(d));
+      const m = /"msg":"probe listening".*?"port":(\d+)/.exec(String(d));
       if (m) resolve(`http://127.0.0.1:${m[1]}/`);
     });
   });
@@ -47,7 +47,7 @@ afterAll(async () => {
 });
 
 async function check(body: unknown) {
-  const text = JSON.stringify(body);
+  const text = JSON.stringify({ ...(body as Record<string, unknown>), nonce: crypto.randomUUID() });
   const ts = Math.floor(Date.now() / 1000);
   const res = await fetch(base, { method: "POST", headers: { [TIMESTAMP_HEADER]: String(ts), [SIGNATURE_HEADER]: await signProbe(secret, ts, text) }, body: text });
   return { status: res.status, body: (await res.json()) as { ok: boolean; error?: string } };

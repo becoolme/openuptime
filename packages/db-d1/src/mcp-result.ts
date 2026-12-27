@@ -1,11 +1,11 @@
-import type { Incident, Monitor, NewIncident, NewIncidentUpdate, NewMcpAlertTask, Repo } from "@openuptime/repo";
+import type { Incident, Monitor, NewIncident, NewIncidentUpdate, NewMcpAlertTask, NewFieldAlertTask, Repo } from "@openuptime/repo";
 import { and, desc, eq, gte, isNull, sql, SQL, getTableColumns } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
-import { type Db, inArray, assertion, batch, clearAssertion, clock, insertWhere, isConflict } from "./client";
+import { type Db, assertion, batch, clearAssertion, clock, insertWhere, isConflict } from "./client";
 import * as s from "./schema";
 import { completeMcpDiscovery, mcpSchemaHash } from "./mcp-data";
 import { outboxQueries } from "./mcp";
-import { checkQueries } from "./history";
+import { checkQueries, regionQueries } from "./history";
 
 const comparable = (v: unknown) => JSON.stringify(v, (_key, part) => part && typeof part === "object" && !Array.isArray(part)
   ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part);
@@ -22,12 +22,42 @@ function materialize<T extends SQLiteTable>(table: T, input: T["$inferInsert"], 
   })) as T["$inferSelect"];
 }
 
+type Mode = "mcp" | "fields" | "monitor";
+type Apply<T> = (repo: Repo, current: Monitor) => Promise<T>;
+
+/** Only new incidents compete for a project's sequence. Queue those writers within this invocation to
+ * avoid a burst of conflicting D1 batches. The conditional write below still fences other Workers. */
+export function resultWriter(db: Db, root: () => Repo) {
+  const tails = new Map<string, Promise<void>>();
+  return async function commitResult<T>(snapshot: Monitor, apply: Apply<T>, mode: Mode = "mcp") {
+    let release: (() => void) | undefined;
+    async function reserveNumber(projectId: string) {
+      if (release) return;
+      const previous = tails.get(projectId);
+      let finish!: () => void;
+      const done = new Promise<void>(resolve => { finish = resolve; });
+      tails.set(projectId, done);
+      release = () => {
+        if (tails.get(projectId) === done) tails.delete(projectId);
+        finish();
+      };
+      await previous;
+    }
+    try {
+      return await applyResult(db, root(), snapshot, apply, mode, reserveNumber);
+    } finally {
+      release?.();
+    }
+  };
+}
+
 /**
- * An MCP result is evaluated against a monitor projection. Its writes are buffered, then committed with a version
+ * A check result is evaluated against a monitor projection. Its writes are buffered, then committed with a version
  * fence in ONE D1 batch. No protocol I/O or notification is performed here. A conflict discards the whole plan.
  * Only result-processing writes belong in this callback; administrative operations must use the root repository.
  */
-export async function mcpResult<T>(db: Db, root: Repo, snapshot: Monitor, apply: (repo: Repo, current: Monitor) => Promise<T>): Promise<T | null> {
+async function applyResult<T>(db: Db, root: Repo, snapshot: Monitor, apply: Apply<T>, mode: Mode,
+  reserveNumber: (projectId: string) => Promise<void>): Promise<T | null> {
   const completedAt = Date.now();
   for (let attempt = 0; attempt < 32; attempt++) {
     const [read] = await db.select({ m: s.monitor, version: sql<number>`coalesce((select revision from d1_monitor_revision where monitor_id = ${s.monitor.id}), 0)`, at: clock })
@@ -35,33 +65,31 @@ export async function mcpResult<T>(db: Db, root: Repo, snapshot: Monitor, apply:
     if (!read) return null;
     let current = read.m;
     const at = Math.min(completedAt, Number(read.at));
-    if (current.type !== "mcp" || current.paused || current.coverageRevision !== (snapshot.coverageRevision ?? 0)
-      || current.runGeneration !== (snapshot.runGeneration ?? 0) || comparable(current.mcpBaseline) !== comparable(snapshot.mcpBaseline ?? null)) return null;
+    if (mode !== "monitor" && (current.paused || current.coverageRevision !== (snapshot.coverageRevision ?? 0)
+      || current.runGeneration !== (snapshot.runGeneration ?? 0))) return null;
+    if (mode === "mcp" && (current.type !== "mcp" || comparable(current.mcpBaseline) !== comparable(snapshot.mcpBaseline ?? null))) return null;
+    if (mode === "fields" && (current.type !== "http" || current.changeGeneration !== (snapshot.changeGeneration ?? 0))) return null;
     const initial = { ...current };
     const initialIncidents = await db.select().from(s.incident).where(and(eq(s.incident.monitorId, current.id), isNull(s.incident.resolvedAt)));
     const incidents = new Map<string, Incident>(initialIncidents.map(i => [i.id, i]));
     const dirty = new Set<string>(); const inserted = new Set<string>(); const updates: (typeof s.incidentUpdate.$inferInsert)[] = [];
-    const queries: SQL[] = []; const tasks: NewMcpAlertTask[] = [];
+    const queries: SQL[] = []; const tasks: (NewMcpAlertTask | NewFieldAlertTask)[] = [];
     let project: typeof s.project.$inferSelect | undefined;
-    let projectLoaded = false; let sequence: number | undefined;
-    async function loadProject() {
-      if (!projectLoaded) {
-        projectLoaded = true;
-        if (current.projectId) project = (await db.select().from(s.project).where(eq(s.project.id, current.projectId)))[0];
-      }
-      return project;
-    }
-    function assertMonitor(id: string) { if (id !== current.id) throw new Error("An MCP result may only write its own monitor"); }
+    let sequence: number | undefined;
+    function assertMonitor(id: string) { if (id !== current.id) throw new Error("A check result may only write its own monitor"); }
     function setIncident(incident: Incident, patch: Partial<Incident>) { const updated = { ...incident, ...patch }; incidents.set(incident.id, updated); dirty.add(incident.id); return updated; }
     function appendUpdate(incidentId: string, u: NewIncidentUpdate) { updates.push({ ...u, incidentId, byPerson: !!u.authorId, createdAt: new Date(at) }); }
     async function createIncident(input: NewIncident, first: NewIncidentUpdate | undefined, auto: boolean) {
       assertMonitor(input.monitorId ?? "");
       const slow = input.severity === "minor";
       if (auto && [...incidents.values()].some(i => !i.resolvedAt && i.auto && (i.severity === "minor") === slow)) return null;
-      const p = await loadProject();
-      sequence = sequence ?? p?.incidentSeq;
-      if (sequence !== undefined) sequence++;
-      const incident = materialize(s.incident, { ...input, auto, projectId: p?.id ?? null, number: sequence ?? null, startedAt: new Date(at) }, at);
+      if (!project) {
+        await reserveNumber(current.projectId);
+        [project] = await db.select().from(s.project).where(and(eq(s.project.id, current.projectId), eq(s.project.organizationId, current.organizationId)));
+        if (!project) throw new Error("Monitor project no longer exists");
+      }
+      sequence = (sequence ?? project.incidentSeq) + 1;
+      const incident = materialize(s.incident, { ...input, auto, projectId: current.projectId, number: sequence, startedAt: new Date(at) }, at);
       incidents.set(incident.id, incident); dirty.add(incident.id); inserted.add(incident.id);
       if (first) appendUpdate(incident.id, first);
       return { ...incident };
@@ -89,18 +117,39 @@ export async function mcpResult<T>(db: Db, root: Repo, snapshot: Monitor, apply:
         const generation = options.generation;
         if (current.paused || current.coverageRevision !== (m.coverageRevision ?? 0) || (generation !== undefined && (!Number.isSafeInteger(generation) || generation <= 0 || generation > current.runGeneration || generation <= current.coverageGeneration))) return false;
         const [last] = await db.select().from(s.monitorObservation).where(eq(s.monitorObservation.monitorId, current.id)).orderBy(desc(s.monitorObservation.observedAt), desc(s.monitorObservation.id)).limit(1);
+        if (current.type === "heartbeat" && (current.coverageHeartbeatVersion !== (m.coverageHeartbeatVersion ?? 0)
+          || (!result.ok && last?.revision === current.coverageRevision && ["up", "degraded"].includes(last.state) && last.validUntil && +last.validUntil > at))) return false;
         const [{ until }] = await db.all<{ until: number | null }>(sql`select max(ends_at) as until from maintenance_window where organization_id = ${current.organizationId}
-          and (project_id is null or project_id = ${current.projectId}) and starts_at <= ${at} and ends_at > ${at}
+          and project_id = ${current.projectId} and starts_at <= ${at} and ends_at > ${at}
           and (json_array_length(monitor_ids) = 0 or exists (select 1 from json_each(monitor_ids) where value = ${current.id}))`);
         const state = !result.ok ? "down" : result.degraded || (result.latencyMs != null && result.latencyMs > current.slowThresholdMs) ? "degraded" : "up";
         const observedAt = Math.max(at, Math.min(last?.observedAt.getTime() ?? 0, Number(read.at)));
-        const validUntil = new Date(observedAt + current.intervalSec * 1000 + current.timeoutMs + 60000);
+        const duration = current.type === "heartbeat" ? (current.intervalSec + current.graceSec) * 1000 : current.intervalSec * 1000 + current.timeoutMs + 60_000;
+        const validUntil = new Date(observedAt + duration);
         const merge = last && last.state === state && last.revision === current.coverageRevision && last.validUntil && +last.validUntil >= at && (last.maintenanceUntil ? +last.maintenanceUntil : null) === until;
         queries.push(sql`update monitor_observation set valid_until = valid_until - (observed_at - ${Number(read.at)}), observed_at = ${Number(read.at)} where monitor_id = ${current.id} and observed_at > ${Number(read.at)}`);
         queries.push(merge ? db.update(s.monitorObservation).set({ validUntil, generation: generation ?? last.generation }).where(eq(s.monitorObservation.id, last.id)).getSQL()
           : insertWhere(s.monitorObservation, { monitorId: current.id, observedAt: new Date(observedAt), state, validUntil, maintenanceUntil: until == null ? null : new Date(until), revision: current.coverageRevision,
             generation, intervalSec: current.intervalSec, graceSec: current.graceSec, timeoutMs: current.timeoutMs }));
         if (generation !== undefined) current = { ...current, coverageGeneration: generation };
+        return true;
+      },
+      async setFieldBaseline(id, values, generation) {
+        assertMonitor(id);
+        current = { ...current, changeBaseline: values, changeGeneration: generation + 1 };
+      },
+      async enqueueFieldAlerts(values) {
+        for (const value of values) assertMonitor(value.monitorId);
+        tasks.push(...values);
+      },
+      async recordRegionResults(id, results, summary) {
+        assertMonitor(id);
+        if (results.length) queries.push(...regionQueries(id, results, summary, at));
+      },
+      async acceptDomainExpiry(m, expiry) {
+        assertMonitor(m.id);
+        if (current.type !== "domain" || current.paused || current.target !== m.target || current.domainExpiryWarnDays !== (m.domainExpiryWarnDays ?? 30)) return false;
+        current = { ...current, domainExpiry: expiry };
         return true;
       },
       async recordCheck(r) { assertMonitor(r.monitorId); queries.push(...checkQueries(r, at)); },
@@ -155,7 +204,7 @@ export async function mcpResult<T>(db: Db, root: Repo, snapshot: Monitor, apply:
       const method = overrides[key as keyof Repo];
       if (method) return method;
       if (typeof key === "string" && reads.has(key)) return target[key as keyof Repo];
-      throw new Error(`Operation ${String(key)} is not part of an MCP result transaction`);
+      throw new Error(`Operation ${String(key)} is not part of a check result transaction`);
     } });
     const result = await apply(tx, { ...initial });
     const patch = Object.fromEntries(Object.entries(current).filter(([key, value]) => comparable(value) !== comparable(initial[key as keyof typeof initial])));

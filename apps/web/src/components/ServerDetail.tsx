@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, ApiError, type ServerDetail as Detail, type ServerMetricPoint, type ServerRange } from "../lib/api";
 import { useHideIps } from "../lib/hide-ips";
+import { useConfirm } from "@openuptime/ui/confirm";
 import { t } from "../lib/i18n";
 import { navigate } from "../lib/nav";
 import { pollWhileVisible } from "../lib/poll";
@@ -77,6 +78,7 @@ export default function ServerDetail({ id }: { id: string }) {
   const [tags, setTags] = useState("");
   const [hide] = useHideIps();
   const [saving, setSaving] = useState(false);
+  const [confirmUi, askConfirm] = useConfirm();
   const [upgrade, setUpgrade] = useState<string | null>(null);
 
   const load = () => api.server(id, range).then((d) => { setS(d); setErr(""); }).catch((e) => setErr((e as Error).message));
@@ -86,7 +88,7 @@ export default function ServerDetail({ id }: { id: string }) {
   // the side panel's Edit link lands on the settings card once it is rendered
   useEffect(() => { if (s && location.hash.length > 1) document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: "start" }); }, [!!s]);
 
-  if (err && !s) return <><p className="crumb-back"><a href="/app/servers" className="muted">{t("← Servers")}</a></p><p className="err">{err}</p></>;
+  if (err && !s) return <><p className="crumb-back"><a href="/app/servers" className="muted">{t("← Servers")}</a></p><p className="err" role="alert">{err}</p></>;
   if (!s) return <DetailSkeleton />;
 
   const m = s.snapshot?.metrics;
@@ -120,10 +122,17 @@ export default function ServerDetail({ id }: { id: string }) {
     } finally { setSaving(false); }
   }
   async function remove() {
-    if (!confirm(t("Delete this server and its history? If the agent is still installed, the server comes back at its next report."))) return;
     try { await api.deleteServer(id); navigate("/app/servers"); }
     catch (e) { toast((e as Error).message, "err"); }
   }
+  const askRemove = () => askConfirm({
+    title: t("Delete server"),
+    message: t("Delete this server and its history? If the agent is still installed, the server comes back at its next report."),
+    confirmLabel: t("Delete"),
+    busyLabel: t("Deleting…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: remove,
+  });
 
   return (
     <>
@@ -234,7 +243,7 @@ export default function ServerDetail({ id }: { id: string }) {
               options={s.intervals.map((sec) => ({ value: sec, label: sec < 60 ? `${sec}s` : `${sec / 60}m`, dim: sec < s.minIntervalSec, title: sec < s.minIntervalSec ? t("Needs a paid plan") : undefined }))} />
             <p className="faint" style={{ fontSize: 13, marginTop: 6 }}>
               {s.minIntervalSec > 30 ? t("Reporting every 30 seconds needs a paid plan.") : t("The agent picks up a new interval at its next report.")}
-              {upgrade !== null && <> <span className="err">{t("Your plan does not allow this interval.")}</span>{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</>}
+              {upgrade !== null && <> <span className="err" role="alert">{t("Your plan does not allow this interval.")}</span>{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</>}
             </p>
           </div>
           <div className="fld" style={{ borderTop: "1px solid var(--line)", paddingTop: 16, marginTop: 8 }}>
@@ -244,11 +253,12 @@ export default function ServerDetail({ id }: { id: string }) {
               <a href={`${SERVER_DOCS}#uninstall`} target="_blank" rel="noopener">{t("Guide")}</a>
             </p>
             <CommandBox cmd={UNINSTALL_CMD} label={t("Copy uninstall command")} />
-            <div style={{ marginTop: 12 }}><button className="btn" style={{ color: "var(--down)" }} onClick={remove}>{t("Delete server")}</button></div>
+            <div style={{ marginTop: 12 }}><button className="btn" style={{ color: "var(--down)" }} onClick={askRemove}>{t("Delete server")}</button></div>
           </div>
         </div>
         </div>
       </div>
+      {confirmUi}
     </>
   );
 }

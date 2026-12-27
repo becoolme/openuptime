@@ -414,6 +414,41 @@
       "when": 1795906304966,
       "tag": "0058_narrow_vindicator",
       "breakpoints": true
+    },
+    {
+      "idx": 59,
+      "version": "7",
+      "when": 1796991624608,
+      "tag": "0059_warm_mentallo",
+      "breakpoints": true
+    },
+    {
+      "idx": 60,
+      "version": "7",
+      "when": 1797378979287,
+      "tag": "0060_happy_sunset_bain",
+      "breakpoints": true
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1797455928610,
+      "tag": "0061_huge_valkyrie",
+      "breakpoints": true
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1797456119331,
+      "tag": "0062_slimy_onslaught",
+      "breakpoints": true
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1797456608399,
+      "tag": "0063_thankful_lily_hollister",
+      "breakpoints": true
     }
   ]
 }

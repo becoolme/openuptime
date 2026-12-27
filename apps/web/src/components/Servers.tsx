@@ -11,6 +11,7 @@ import {
 import { HideIpsButton, MuteButton, OfflineAlerts } from "./ServerAlerts";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
 import Modal from "@openuptime/ui/modal";
+import { useConfirm } from "@openuptime/ui/confirm";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
 import { SkeletonLines } from "./Skeleton";
@@ -175,7 +176,7 @@ export default function Servers() {
         actions={<button className="btn primary" onClick={() => setAdding(true)}>{t("Add server")}</button>}>
         {data && data.maxServers != null && <p className={`srv-quota ${full ? "full" : "faint"}`}>{t("{n} of {max} servers in this workspace").replace("{n}", String(data.serverCount ?? 0)).replace("{max}", String(data.maxServers))}</p>}
       </PageHeader>
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       {!data && !err && <ListSkeleton />}
 
       {data && servers.length === 0 && (
@@ -437,6 +438,7 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
   const [err, setErr] = useState("");
   const [copied, setCopied] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [confirmUi, askConfirm] = useConfirm();
   const [name, setName] = useState("");
   const [tags, setTags] = useState("");
   useEffect(() => { api.serverAgentKey().then((r) => setKey(r.key)).catch((e) => setErr((e as Error).message)); }, []);
@@ -449,12 +451,19 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
   const cmd = key && !optionErr ? `curl -fsSL ${INSTALL_SCRIPT} | sudo sh -s -- --key ${key} --endpoint ${location.origin}${options ? ` ${options}` : ""}${plainHttp ? " --allow-http" : ""}` : "";
 
   async function rotate() {
-    if (!confirm(t("Servers using the current key stop reporting until you reinstall them with the new one. Rotate the key?"))) return;
     setRotating(true);
     try { setKey((await api.rotateServerAgentKey()).key); toast(t("Agent key rotated")); }
     catch (e) { setErr((e as Error).message); }
     finally { setRotating(false); }
   }
+  const askRotate = () => askConfirm({
+    title: t("Rotate the agent key"),
+    message: t("Servers using the current key stop reporting until you reinstall them with the new one. Rotate the key?"),
+    confirmLabel: t("Rotate"),
+    busyLabel: t("Rotating…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: rotate,
+  });
 
   return (
     <Modal onClose={onClose} label={t("Add a server")} style={{ width: "min(640px,94vw)" }}>
@@ -463,17 +472,17 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
         <p className="muted" style={{ marginTop: 6 }}>{t("Run this on the server as root. It installs the agent as a systemd service; the server appears here after its first report.")}</p>
       </div>
       {limit && (
-        <p className="err" style={{ margin: 0 }}>
+        <p className="err" role="alert" style={{ margin: 0 }}>
           {t("Your plan allows {n} servers in this workspace, and all of them are in use. A new server is refused until you delete one or upgrade.").replace("{n}", String(limit.max))}
           {limit.upgradeUrl && <> <a href={limit.upgradeUrl}>{t("Upgrade")}</a></>}
         </p>
       )}
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       <div className="srv-opts">
         <label className="fld">{t("Name (optional)")}<input className="in" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("The server's hostname")} /></label>
         <label className="fld">{t("Tags (optional)")}<input className="in" value={tags} onChange={(e) => setTags(e.target.value)} placeholder="prod, eu-west" /></label>
       </div>
-      <p className="muted" style={{ margin: 0, fontSize: 13 }}>{optionErr ? <span className="err">{optionErr}</span> : t("Used when the server first reports. Without a name it shows its hostname; rename it here at any time.")}</p>
+      <p className="muted" style={{ margin: 0, fontSize: 13 }}>{optionErr ? <span className="err" role="alert">{optionErr}</span> : t("Used when the server first reports. Without a name it shows its hostname; rename it here at any time.")}</p>
       {!err && <pre className="srv-cmd mono">{cmd || (optionErr ? "" : <i className="sk" style={{ height: 14, width: "80%" }} aria-label={t("Loading…")} />)}</pre>}
       {!err && plainHttp && <p className="muted" style={{ margin: 0, fontSize: 13 }}>{t("This dashboard is on plain http, so the command adds --allow-http: the key and the metrics cross the network unencrypted. Serve OpenUptime over https to avoid that.")}</p>}
       <div className="srv-safe">
@@ -486,7 +495,7 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
       </div>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button className="btn primary" disabled={!cmd} onClick={() => { navigator.clipboard?.writeText(cmd).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); }}>{copied ? t("Copied ✓") : t("Copy command")}</button>
-        <button className="btn" disabled={!key || rotating} onClick={rotate}>{rotating ? t("Rotating…") : t("Rotate key")}</button>
+        <button className="btn" disabled={!key || rotating} onClick={askRotate}>{rotating ? t("Rotating…") : t("Rotate key")}</button>
         <span style={{ flex: 1 }} />
         <button className="btn" onClick={onClose}>{t("Done")}</button>
       </div>
@@ -502,6 +511,7 @@ function AddServer({ onClose, limit }: { onClose: () => void; limit: { max: numb
         <CommandBox cmd={UNINSTALL_CMD} />
       </details>
       <p className="muted" style={{ fontSize: 13, margin: 0 }}><a href={SERVER_DOCS} target="_blank" rel="noopener">{t("Install and uninstall guide")}</a></p>
+      {confirmUi}
     </Modal>
   );
 }

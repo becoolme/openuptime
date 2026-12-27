@@ -1,4 +1,5 @@
-import type { Database, Repo, Scope } from "@openuptime/repo";
+import type { Database, Repo, Scope, OpenDatabaseOptions } from "@openuptime/repo";
+import type { Logger } from "@openuptime/kit/logger";
 import type { createAuth } from "./auth";
 import type { Entitlements } from "./entitlements";
 import type { CheckQueue } from "./scheduler";
@@ -20,10 +21,12 @@ export type Bindings = {
   GITHUB_CLIENT_SECRET?: string;
   /** Cloudflare Queue the cron fans checks out to. Unset locally: checks then run inline. */
   CHECK_QUEUE?: CheckQueue;
-  /** Cloudflare Email Service `send_email` binding. Unset (local dev): emails are logged instead of sent. */
+  /** Cloudflare Email Service `send_email` binding. Unset (local dev): only a masked recipient and the subject are logged. */
   EMAIL?: { send(msg: { from: string | { email: string; name: string }; to: string; subject: string; html?: string; text?: string; headers?: Record<string, string> }): Promise<{ messageId?: string }> };
   /** Sender address on a domain onboarded to Email Sending, e.g. "alerts@example.com". */
   EMAIL_FROM?: string;
+  /** "true" writes whole emails, links included, to the log while no mail transport is configured. For local development only. */
+  EMAIL_LOG_BODY?: string;
   /** Node/Docker only: SMTP connection URL, e.g. smtps://user:pass@smtp.example.com. With EMAIL_FROM it enables outgoing mail. */
   SMTP_URL?: string;
   /** Alternative to SMTP_URL: host, port (default 587, or 465 with SMTP_SECURE=true), SMTP_USER/SMTP_PASS. */
@@ -87,7 +90,7 @@ export type Bindings = {
 export type Auth = ReturnType<typeof createAuth>;
 
 /** Verified credential metadata only: never contains a token, API-key value, cookie or session secret. */
-export type RequestIdentity = { kind: "session" } | { kind: "api-key"; credentialId: string } | { kind: "oauth"; clientId: string };
+export type RequestIdentity = { kind: "session"; sessionId: string } | { kind: "api-key"; credentialId: string } | { kind: "oauth"; clientId: string };
 export type RequestPrincipal = Readonly<RequestIdentity & {
   userId: string;
   orgId: string;
@@ -99,6 +102,10 @@ export type RequestPrincipal = Readonly<RequestIdentity & {
 }>;
 
 export type Variables = {
+  /** Validated incoming `x-request-id`, or a generated one; echoed on the response and carried by every log line. */
+  requestId: string;
+  /** The structured logger bound to this request (its lines carry `requestId`). */
+  log: Logger;
   /** Present only after requireOrg has successfully verified identity, membership and selected project access. */
   requestPrincipal?: RequestPrincipal;
   statusResponsePrivate?: boolean;
@@ -136,3 +143,6 @@ export function connectionString(env: Bindings): string {
   if (!cs) throw new Error("No database configured: bind HYPERDRIVE or set DATABASE_URL");
   return cs;
 }
+
+/** Named statements are for Hyperdrive, which requires them; a plain DATABASE_URL may lead to a pgbouncer without them. */
+export const databaseOptions = (env: Bindings, max: number): OpenDatabaseOptions => ({ max, prepare: Boolean(env.HYPERDRIVE?.connectionString) });

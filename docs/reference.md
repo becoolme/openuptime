@@ -7,7 +7,7 @@ Details that do not fit the README. For deployment guides see the [docs](https:/
 Email (invitations, password reset, alerts, status page subscriptions) is optional. Set `EMAIL_FROM` plus one of:
 `RESEND_API_KEY` (Resend, sender on a verified domain), `SMTP_URL` (`smtps://user:pass@host:465`; URL-encode special
 characters) or `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` (`SMTP_SECURE=true` for implicit TLS on 465,
-otherwise STARTTLS). The connection is verified at startup and logged. Without it, emails are written to the log.
+otherwise STARTTLS). The connection is verified at startup and logged. Without it, only a masked recipient and the subject of each email are written to the log; message bodies and the links they carry are not.
 On Cloudflare Workers, email goes through Cloudflare Email Sending: onboard the sending domain, then set `EMAIL_FROM`
 in `apps/api/wrangler.jsonc`.
 
@@ -17,6 +17,51 @@ in `apps/api/wrangler.jsonc`.
 - **Prebuilt image**: tagged releases are published to `ghcr.io/becoolme/openuptime` by `.github/workflows/docker.yml`.
   To use one, set `OPENUPTIME_IMAGE` in `.env` (for example `ghcr.io/becoolme/openuptime:0.1.0`, or `:latest`), then
   run `docker compose pull && docker compose up -d`. Without it the compose file builds from source.
+
+## Observability
+
+Health, logs and metrics, for operators (and for the hosted edition's own monitoring):
+
+- **Liveness** `GET /live` (also `/api/live`, and `/health` / `/api/health`, kept as before): answers `{ok:true}` when the process is up. It never touches the database.
+- **Readiness** `GET /ready` (also `/api/ready`): runs `select 1` against
+  Postgres with a 2-second timeout and, where the process itself runs the scheduler loop (Docker/Node), also
+  requires a scheduler tick to have completed within the last 5 minutes. When either fails it answers HTTP 503
+  with `{ok:false, database:…, scheduler:{lastTickAt, ageMs, stale}}` instead of the old unconditional ok. The
+  Docker image's `HEALTHCHECK` points at `/ready`. On Workers the tick check does not apply (each isolate may
+  serve HTTP without running the cron tick), so the database answer is the readiness signal there. A probe
+  answers the same pair: `GET /live` for liveness and `GET /ready` only when it has a `PROBE_SECRET` and can
+  therefore accept signed checks; its plain `GET /` capability answer is unchanged.
+- **Logs** are one JSON object per line (`ts`, `level`, `msg`, plus fields; errors under `err` as name, message
+  and stack). Every HTTP request gets an id — a validated incoming `x-request-id`, else a generated one — echoed
+  in the `x-request-id` response header and carried by every log line the request causes, so an API error in the
+  log (`msg:"request failed"`, with method and path) can be matched to the response. Scheduler, delivery and
+  probe failures log the same way. When no mail transport is configured, an outgoing email is logged whole
+  (`to`, `subject`, `body`).
+- **Metrics** `GET /internal/metrics` returns Prometheus text exposition, gated by the `x-cron-secret` header
+  with `CRON_SECRET` like the other `/internal/*` routes. The counters and gauges describe the
+  claim → queue → check → deliver funnel, among others:
+
+  | Series | Meaning |
+  | --- | --- |
+  | `openuptime_checks_claimed_total` | monitors leased by scheduler ticks |
+  | `openuptime_checks_queued_total` | monitors handed to the check queue (queue mode) |
+  | `openuptime_check_outcomes_total{type,outcome}` | accepted checks by monitor type; outcome `ok`, `failed` or `inconclusive` |
+  | `openuptime_check_errors_total{type}` | checks that threw instead of producing an outcome |
+  | `openuptime_check_queue_depth` | checks waiting or running in this process (Node server) |
+  | `openuptime_delivery_retries_total{kind}` | failed deliveries claimed for retry by the retry sweep |
+  | `openuptime_delivery_exhausted_total{kind}` | deliveries given up on after their attempt budget |
+  | `openuptime_delivery_skipped_total{kind}` | deliveries deliberately not sent (allowance or policy said no) |
+  | `openuptime_credit_denials_total` | checks skipped because a workspace's credit allowance was used up |
+  | `openuptime_email_denials_total{reason}` | emails not sent; reason `quota` or `policy` |
+  | `openuptime_probe_unreachable_total{region}` | region runs a probe could not answer |
+  | `openuptime_probe_last_seen_timestamp_seconds{region}` | when a probe last answered a check |
+  | `openuptime_scheduler_ticks_total{outcome}` | scheduler ticks by `ok`/`error` |
+  | `openuptime_scheduler_last_tick_timestamp_seconds`, `openuptime_scheduler_tick_age_seconds`, `openuptime_scheduler_expected` | last completed tick and its age; `expected` is 1 where this process runs the scheduler loop |
+
+  A probe serves its own counters (`openuptime_probe_checks_total{type,outcome}`,
+  `openuptime_probe_refused_total{reason}`) at `GET /metrics`, with the probe secret as a bearer token. All counters are in memory: they reset when the
+  process restarts (per isolate on Workers), so scrape them into your metrics store rather than treating the
+  endpoint itself as the record.
 
 ## Cloudflare Free plan
 
@@ -48,6 +93,14 @@ Sign-in, sign-up, two-step and password-reset endpoints are rate limited per cli
 Cloudflare the client address is the edge's; in Docker it is known only with `TRUST_PROXY=true` (exactly one reverse
 proxy in front, appending `X-Forwarded-For`); without it only the per-email limits apply.
 
+Ordinary API request bodies are capped at 256 KB before JSON or form parsing; the monitor import endpoints keep their
+own 4 MB limit. Larger bodies are refused with HTTP 413. Authenticated API access is also limited per credential: one
+session, API key or authorized agent may make 120 write requests in five minutes, and 300 read requests (1,200 for a browser
+session, whose dashboard polls several endpoints, often from more than one tab). These fixed-window
+counters cover list, report and rollup endpoints as well as mutations, so a runaway or leaked credential cannot repeat
+expensive reads without bound. Sessions are checked against the database on every request rather than served from a
+signed cookie cache, so password resets and other session revocation take effect immediately.
+
 ## Accounts & teams
 
 - Workspaces with projects, members and roles; invitations expire after `INVITE_TTL_DAYS` (default 7). Set `DISABLE_SIGNUP=true` to close registration (invited people can still join).
@@ -58,6 +111,25 @@ proxy in front, appending `X-Forwarded-For`); without it only the per-email limi
 ## API keys
 
 Create one under **API keys** in the app, then send `x-api-key: <key>` or `Authorization: Bearer <key>` to `/api/*`.
+Keys share the per-credential read and write limits described above; the key value itself is never used in those counters.
+
+## Stored credentials
+
+OpenUptime treats Postgres as the trust boundary for reversible integration credentials. Alert channel destinations and
+signing secrets, bot tokens, monitor request headers, bodies and check credentials such as MCP OAuth secrets, push device
+tokens and status-page subscriber tokens are stored in a form the service can use. They are masked in API responses where
+appropriate, but they are not encrypted by the application at rest. This is an explicit Community-edition decision:
+envelope encryption protects a database dump only when its key is managed outside the database. A master key in the
+service environment can do that, but every self-hosted install would then have to preserve and rotate another secret;
+losing it irreversibly destroys the credentials alerting depends on, and there is no key-management service every install
+can assume.
+
+Treat database read access, replicas, backups and dumps as credential access. Keep Postgres on a private network,
+require TLS for remote connections, use a least-privilege database role, encrypt disks and backup storage, and do not hand
+out read access to operators who may not use the connected integrations. Managed Postgres transparent encryption or a
+volume/database KMS adds storage-layer protection, but neither replaces the access boundary above. Lookup-only tokens
+should be hashed in new schema designs; changing the existing heartbeat and subscriber token columns needs a dedicated
+migration.
 
 ## MCP (agents)
 
@@ -85,13 +157,17 @@ Clients authorize with OAuth 2.1 (dynamic client registration + PKCE; discovery 
 - **Multi-region checks** (HTTP, TCP, WebSocket, MCP and ping; a ping probe must support ICMP): run `apps/probe` in several places (the Docker image or any Node host, or Vercel functions) and set `PROBE_REGIONS` (JSON of region id → URL) and `PROBE_SECRET` on the API. A monitor checks from its own location (`auto`) unless you pick regions for it, up to the plan's limit. A run fails when most of the regions that answered failed; an unreachable probe is left out of the vote, and when none answers the check runs locally. Each region counts as one check. `GET /api/regions` lists what is available, and `POST /api/monitors/:id/check` with `{ "region": "…" }` sends one unrecorded request from that region. See `apps/probe/README.md` and the docs page at `/docs/regions`.
 - Not supported on Workers: TLS certificate expiry (the runtime does not expose certificates).
 
+### Idempotent creates
+
+`POST /api/monitors`, `/api/projects`, `/api/incidents`, `/api/channels`, `/api/status-pages`, `/api/workspaces` and `/api/maintenance` accept an `Idempotency-Key` header (1–128 letters, digits, `.`, `_`, `:` or `-`). Send the same key with the same body when retrying after a dropped connection or timeout: the first response is replayed (with an `Idempotency-Replayed: true` header) instead of creating a second record. The same key with a different body is refused with `422 idempotency_key_mismatch`; a duplicate that arrives while the first request is still running gets `409 idempotency_in_progress` and should be retried. Keys are scoped to the calling credential and workspace and are kept for a day. Only a successful creation is stored: a refused request (a validation error, a plan cap) releases its key, so the same key can be retried once the reason is gone. Without the header, creates behave as before. Monitor import needs no key: it is already retry-safe through its source identity (below).
+
 ### Monitor import identity
 
 `POST /api/monitors/import/preview` validates the same array or `{source, monitors}` envelope as execution, without creating monitors. Review per-row warnings, capacity and duplicate status, then send the same data to `POST /api/monitors/import`, with the returned `destination` to guard against changing workspace/project. Each item should have a stable `sourceId` (or `id`) within a source namespace; missing IDs are derived from type/name/target. Import identity is unique within organization/project/source. Repeated and concurrent executions skip identities instead of updating existing monitors. Deletion removes the identity so the row may be imported again. Exports carry provenance, including native monitor IDs. Preview reserves no capacity and execution revalidates. Invalid rows are skipped; plan over-capacity rejects the whole batch. Source channels and dependencies cannot be mapped and produce warnings. Masked credentials and unsupported authentication/body configuration (any field whose name suggests a credential, such as `basic_auth_user` or `oauth_token`) are rejected. A duplicate row reports the monitor that already holds the identity and warns when its name or target differs. Over plan capacity returns 402 with the same `error`, numeric `limit`, `active` and `plan` as creating one monitor, and the batch detail under `capacity`; the destination includes the project name.
 
 ## Status page subscriptions
 
-Each public status page offers email subscriptions (double opt-in, one-click unsubscribe link in every mail) and an RSS feed at `/api/public/status/<slug>/rss`. Subscribers are emailed when an incident opens or resolves on a monitor shown on that page. Email goes through the Cloudflare Email Service `send_email` binding (`EMAIL`) and needs `EMAIL_FROM`; without them mails are printed to the log. Past incidents are paginated on the page (`?before=<cursor>`, also `GET /api/public/status/<slug>/incidents`).
+Each public status page offers email subscriptions (double opt-in, one-click unsubscribe link in every mail) and an RSS feed at `/api/public/status/<slug>/rss`. Subscribers are emailed when an incident opens or resolves on a monitor shown on that page. Email goes through the Cloudflare Email Service `send_email` binding (`EMAIL`) and needs `EMAIL_FROM`; without them only a masked recipient and the subject are logged, never the body. Past incidents are paginated on the page (`?before=<cursor>`, also `GET /api/public/status/<slug>/incidents`).
 
 ## Alert channels
 
@@ -107,7 +183,7 @@ Each public status page offers email subscriptions (double opt-in, one-click uns
 | Webhook | URL (receives a JSON POST) and a `whsec_` signing secret, generated when the channel is created. Requests carry `webhook-id` (the same on every retry of a delivery), `webhook-timestamp` and `webhook-signature` (`v1,` + base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`) in the Standard Webhooks format. Owners and admins rotate the secret with `POST /api/channels/:id/rotate-secret`; channels created before signing stay unsigned until they get one. Optional: `method` (`POST`, `PUT` or `PATCH`), up to 10 custom `headers` (values masked for members; `Host`, `Content-Type`, `Content-Length` and `webhook-*` are reserved), an `events` subset of `incident.opened` / `incident.resolved` / `incident.escalated`, and a `template` body (up to 8000 characters, `contentType` default `application/json`) with `{{placeholders}}`, validated on save. |
 | Telegram | bot token + chat ID |
 | PagerDuty | Events API v2 routing key (trigger on open, resolve on recovery) |
-| Email | recipient address (sent via Cloudflare Email Service; logged to the console without the `EMAIL` binding / `EMAIL_FROM`) |
+| Email | recipient address (sent via Cloudflare Email Service; without the `EMAIL` binding / `EMAIL_FROM`, only a masked recipient and the subject are logged) |
 
 ## Analytics (Plausible)
 
@@ -130,6 +206,9 @@ Light/dark is toggled from the same place. To add strings, wrap them with `t()` 
 Behaviour that changed and can surprise an existing install. Run `pnpm db:migrate` (Docker applies migrations on start) before deploying.
 
 - **Private targets are refused.** Monitors and alert webhooks that resolve to private, loopback or link-local addresses fail unless `ALLOW_PRIVATE_TARGETS=true`. Docker users who monitor services on their own network need that setting.
+- **API abuse limits apply.** Ordinary request bodies over 256 KB are refused with HTTP 413 (monitor imports keep a 4 MB limit), and each authenticated session, API key or agent is limited to 300 reads (1,200 for a browser session) and 120 writes in five minutes.
+- **Session revocation is immediate.** Sessions are checked in the database on every request rather than through a short-lived signed cookie cache.
+- **Unsent email bodies stay out of logs.** Without an email binding or SMTP transport, logs contain only a masked recipient and the subject, not reset links or message bodies.
 - **Credentials are masked for members.** Channel configs and monitor headers show `••••••••` to non-admins; owners and admins see the real values.
 - **Stored request headers and bodies are protected.** Changing a monitor's target, method, headers or body while retaining a stored header value or body requires an owner or admin; members can replace all headers with their own values or remove them.
 - **Authentication endpoints are rate limited** per client address and per email (HTTP 429). Behind a reverse proxy set `TRUST_PROXY=true`, otherwise every visitor shares one address.
@@ -150,7 +229,8 @@ TEST_DATABASE_URL=postgres://…/empty_db pnpm --filter @openuptime/api test   #
 ```
 
 The API tests that need a database are skipped when `TEST_DATABASE_URL` is unset; it must point at an **empty** database
-because the OAuth/MCP end-to-end test applies the migrations itself.
+because the OAuth/MCP end-to-end test applies the migrations itself. In CI the workflow sets `OPENUPTIME_REQUIRE_TEST_DB=1`
+(and `DATABASE_URL` for the db-pg suite), so a missing database URL fails the run instead of skipping it.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, the web build, migrations and the tests against a Postgres service.
 
@@ -166,7 +246,7 @@ Both migration entry points validate that the database's applied timestamps and 
 
 ### Transaction limits
 
-`migrate-plain.mjs` and `migrate.ts` apply all pending migrations in one transaction. Consequently `CREATE INDEX CONCURRENTLY` (and other statements that cannot run in a transaction) is not supported, and an enum value added with `ALTER TYPE … ADD VALUE` cannot be used by a later migration in the same run. Ship such changes as separate deploys.
+`migrate-plain.mjs` and `migrate.ts` apply all pending migrations in one transaction. Consequently `CREATE INDEX CONCURRENTLY` (and other statements that cannot run in a transaction) is not supported, and an enum value added with `ALTER TYPE … ADD VALUE` cannot be used by a later migration in the same run. Ship such changes as separate deploys. Inside that transaction both entry points set `lock_timeout` to 30 seconds and `statement_timeout` to 300 seconds, so a migrator waiting on another one, or a stuck statement, fails instead of blocking every later start indefinitely; callers that start together can simply retry.
 
 ### 迁移历史与并行开发
 
@@ -180,7 +260,7 @@ Both migration entry points validate that the database's applied timestamps and 
 
 ### 事务限制
 
-两个迁移入口都在同一个事务中执行所有待执行迁移，因此不支持 `CREATE INDEX CONCURRENTLY` 等不能在事务内运行的语句，同一次运行中也不能使用 `ALTER TYPE … ADD VALUE` 刚新增的枚举值。这类变更请拆成单独的部署。
+两个迁移入口都在同一个事务中执行所有待执行迁移，因此不支持 `CREATE INDEX CONCURRENTLY` 等不能在事务内运行的语句，同一次运行中也不能使用 `ALTER TYPE … ADD VALUE` 刚新增的枚举值。这类变更请拆成单独的部署。两个入口都会在事务内设置 `lock_timeout` 为 30 秒、`statement_timeout` 为 300 秒，等待另一场升级或卡住的语句会失败退出，而不是无限阻塞后续启动；同时启动的调用方重新尝试即可。
 
 ### Status distribution policies
 

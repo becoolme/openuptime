@@ -12,17 +12,54 @@ pnpm dev:api    # http://localhost:8787
 pnpm dev:web    # http://localhost:4321
 ```
 
-For PostgreSQL development, you need Node 22+, pnpm and a Postgres database. D1 development uses `pnpm --filter @openuptime/api dev:d1`; see [the D1 guide](https://openuptime.app/docs/d1). See the README for the full picture.
+You need Node `^22.23.4 || ^24.22.1 || >=26.12.1` (the `engines` range in `package.json`; CI pins 22.23.4), pnpm
+(`corepack enable` provides the pinned version) and a Postgres database. See the README for the full picture.
+For local D1 development run `pnpm --filter @openuptime/api dev:d1` as described in [the D1 guide](https://openuptime.app/docs/d1).
 
 ## Before you open a pull request
 
+CI (`.github/workflows/ci.yml`) is the authority. Run the same steps, in the same order, before opening a pull
+request; a green run of only some of them is not enough, because CI runs all of them:
+
 ```bash
-pnpm typecheck
-pnpm --filter @openuptime/db-d1 test                              # local D1, no credentials needed
+pnpm install --frozen-lockfile
+pnpm lint
+pnpm -r typecheck
+pnpm --filter @openuptime/web exec astro build
 pnpm --filter @openuptime/web test
-DATABASE_URL=postgres://… pnpm --filter @openuptime/db-pg test            # a migrated, disposable database
-TEST_DATABASE_URL=postgres://… pnpm --filter @openuptime/api test         # an empty database (see docs/reference.md)
+pnpm --filter @openuptime/mcp-rest test
+pnpm --filter @openuptime/kit test
+pnpm --filter @openuptime/ui test
+pnpm --filter @openuptime/probe test
+DATABASE_URL=postgres://… pnpm db:migrate            # the migrations must apply to an empty database
+pnpm db:generate                                     # schema drift: this must not produce a new migration;
+                                                     # afterwards `git status --porcelain packages/db-pg/drizzle` must be empty
+node scripts/gen-migrations.mjs --check              # the embedded migrations must match the generated SQL
+pnpm db:d1:generate                                  # check D1 schema and embedded migrations for drift
+pnpm --filter @openuptime/db-d1 test                 # local D1, no credentials needed
+DATABASE_URL=postgres://… pnpm --filter @openuptime/db-pg test
+TEST_DATABASE_URL=postgres://… pnpm --filter @openuptime/api test   # an empty database of its own (see docs/reference.md);
+                                                     # CI creates a separate database for this suite
+docker build -t openuptime:ci .
+docker build -f apps/probe/Dockerfile -t openuptime-probe:ci .
 ```
+
+The Docker builds are part of CI, and the main image build fails when the embedded migrations are stale: run
+`node scripts/gen-migrations.mjs` and commit the result, then build again.
+
+The Go agent has its own CI job; run it when you touch `apps/agent` (from that directory):
+
+```bash
+test -z "$(gofmt -l .)"
+go vet ./...
+go test ./...
+GOARCH=arm64 CGO_ENABLED=0 go build -o /dev/null .
+```
+
+Without `DATABASE_URL` the db-pg database suites skip, and without `TEST_DATABASE_URL` most of the api
+end-to-end suites skip: both then report success having tested little, so a local run without them proves
+little. CI sets both (and `OPENUPTIME_REQUIRE_TEST_DB=1`, which makes a missing database URL fail the run
+instead of skipping), so always run the two database suites with their variables set as above.
 
 - Keep changes focused; one concern per pull request.
 - Add or update tests next to the code you change.

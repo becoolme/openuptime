@@ -1,5 +1,5 @@
 import type { Repo, ImportResult, Monitor } from "@openuptime/repo";
-import { and, asc, eq, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, sql } from "drizzle-orm";
 import { type Db, inArray, batch, clock, uuidFromHex, insertWhere, decode, assertion, clearAssertion, isConflict } from "./client";
 import * as s from "./schema";
 import { comparableMcpConfig } from "./mcp-data";
@@ -14,8 +14,64 @@ export async function ensureDefaultProject(db: Db, organizationId: string) {
 const comparable = (value: unknown) => JSON.stringify(value, (_key, part) => part && typeof part === "object" && !Array.isArray(part)
   ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part);
 
-export function writeRepo(db: Db): Pick<Repo, "importMonitors" | "updateMonitor" | "deleteMonitor" | "completeRecovery" | "cancelMaintenanceSeries"> {
+const counted = (orgId: string) => sql`select count(*) as n from monitor where organization_id = ${orgId} and status <> 'paused'
+  and id not in (select monitor_id from server where organization_id = ${orgId} and monitor_id is not null)`;
+
+export function writeRepo(db: Db): Pick<Repo, "createMonitorWithinCap" | "updateMonitorWithinCap" | "importMonitors" | "updateMonitor" | "deleteMonitor" | "completeRecovery" | "cancelMaintenanceSeries"> {
+  const update: Repo["updateMonitorWithinCap"] = async (orgId, id, scope, patch, maxActive) => {
+    for (let attempt = 0; attempt < 8; attempt++) {
+      const [current] = await db.select().from(s.monitor).where(and(eq(s.monitor.id, id), eq(s.monitor.organizationId, orgId), scope ? inArray(s.monitor.projectId, scope) : undefined));
+      if (!current) return null;
+      const after = patch.status ?? (patch.paused === false ? "pending" : current.status);
+      const checkCap = maxActive !== null && current.status === "paused" && after !== "paused";
+      const room = checkCap ? sql`exists (select 1 from server where monitor_id = ${id} and organization_id = ${orgId}) or (${counted(orgId)}) < ${maxActive}` : sql`1`;
+      const effective = { ...patch };
+      if (patch.mcpConfig && patch.mcpConfig.oauth === undefined) effective.mcpConfig = { ...patch.mcpConfig, oauth: current.mcpConfig?.oauth ?? null };
+      else if (patch.mcpConfig?.oauth?.mode === "refresh_token" && !patch.mcpConfig.oauth.refreshToken) {
+        const stored = current.mcpConfig?.oauth;
+        effective.mcpConfig = { ...patch.mcpConfig, oauth: { ...patch.mcpConfig.oauth, ...(stored?.mode === "refresh_token" ? { refreshToken: stored.refreshToken } : {}) } };
+      }
+      const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
+      if (patch.paused !== undefined && !changedPause) { delete effective.status; delete effective.nextCheckAt; }
+      const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
+      const normalize = (key: string, value: unknown) => comparable(key === "regions" && Array.isArray(value) ? [...value].sort() : key === "mcpConfig" ? comparableMcpConfig(value as Monitor["mcpConfig"]) : value);
+      const changedKeys = Object.entries(effective).filter(([key, value]) => normalize(key, value) !== normalize(key, current[key as keyof typeof current])).map(([key]) => key);
+      const changed = changedKeys.some(key => measured.includes(key));
+      const resetFields = changedKeys.some(key => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key));
+      const resetExpiry = changedKeys.some(key => ["target", "domainExpiryWarnDays"].includes(key));
+      const resetBaseline = current.type === "mcp" && changedKeys.some(key => ["target", "headers"].includes(key));
+      const resetObservation = resetBaseline || (current.type === "mcp" && changedKeys.includes("mcpConfig"));
+      const update = db.update(s.monitor).set({ ...effective, ...(resetFields ? { changeBaseline: null } : {}), ...(resetBaseline ? { mcpBaseline: null } : {}), ...(resetObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+        .where(and(eq(s.monitor.id, id), eq(s.monitor.coverageRevision, current.coverageRevision), sql`${s.monitor.mcpConfig} is ${current.mcpConfig == null ? null : JSON.stringify(current.mcpConfig)}`)).returning();
+      const guard = sql`exists (select 1 from monitor where id = ${id} and organization_id = ${orgId}
+        and coverage_revision = ${current.coverageRevision} and mcp_config is ${current.mcpConfig == null ? null : JSON.stringify(current.mcpConfig)})`;
+      const queries = [assertion(sql`(${guard}) and (${room})`), update.getSQL()];
+      if (changed) queries.push(
+        sql`update monitor_observation set valid_until = valid_until - (observed_at - ${clock}), observed_at = ${clock} where monitor_id = ${id} and observed_at > ${clock}`,
+        insertWhere(s.monitorObservation, { monitorId: id, observedAt: clock, state: effective.paused ?? current.paused ? "paused" : "unknown", revision: current.coverageRevision + 1 }));
+      queries.push(clearAssertion);
+      try {
+        const [, updated] = await batch(db, queries);
+        if (updated.length) return decode(s.monitor, updated)[0];
+      } catch (error) {
+        if (!isConflict(error)) throw error;
+        if (checkCap) {
+          const [row] = await db.all<{ n: number }>(sql`select (${counted(orgId)}) as n where (${guard}) and not (${room})`);
+          if (row) return { limit: { active: row.n, max: maxActive } };
+        }
+      }
+
+    }
+    throw new Error("Monitor changed concurrently; retry the update");
+  };
   return {
+    async createMonitorWithinCap(orgId, projectId, input, maxActive) {
+      const condition = maxActive === null ? sql`1` : sql`(${counted(orgId)}) < ${maxActive}`;
+      const [rows, count] = await batch(db, [insertWhere(s.monitor, { ...input, organizationId: orgId, projectId }, condition), counted(orgId)]);
+      if (rows.length) return decode(s.monitor, rows)[0];
+      if (maxActive === null) throw new Error("Monitor insert returned no rows");
+      return { limit: { active: Number(count[0].n), max: maxActive } };
+    },
     async importMonitors(orgId, projectId, inputs, options) {
       const existing = await db.select({ id: s.monitor.id, source: s.monitor.importSource, sourceId: s.monitor.importSourceId, name: s.monitor.name, target: s.monitor.target })
         .from(s.monitor).where(and(eq(s.monitor.organizationId, orgId), eq(s.monitor.projectId, projectId)));
@@ -28,7 +84,7 @@ export function writeRepo(db: Db): Pick<Repo, "importMonitors" | "updateMonitor"
           ...(old ? { existing: { name: old.name, target: old.target } } : {}) };
       });
       const requested = rows.filter(r => r.status === "ready").length;
-      const [{ n }] = await db.all<{ n: number }>(sql`select count(*) as n from monitor where organization_id = ${orgId} and status <> 'paused'`);
+      const [{ n }] = await db.all<{ n: number }>(counted(orgId));
       const limit = options.maxActive !== null && requested > 0 && n + requested > options.maxActive ? { active: n, max: options.maxActive, requested } : null;
       if (options.preview || !requested) return { rows, limit };
       const queries = inputs.flatMap((r, i) => rows[i].status === "ready" ? [insertWhere(s.monitor,
@@ -38,7 +94,7 @@ export function writeRepo(db: Db): Pick<Repo, "importMonitors" | "updateMonitor"
         select 1 from monitor where organization_id = ${orgId} and project_id = ${projectId}
           and import_source = json_extract(candidate.value, '$.source') and import_source_id = json_extract(candidate.value, '$.sourceId')))`;
       try {
-        const results = await batch(db, [assertion(options.maxActive === null ? sql`1` : sql`${newCount} = 0 or (select count(*) from monitor where organization_id = ${orgId} and status <> 'paused') + ${newCount} <= ${options.maxActive}`), ...queries, clearAssertion]);
+        const results = await batch(db, [assertion(options.maxActive === null ? sql`1` : sql`${newCount} = 0 or (${counted(orgId)}) + ${newCount} <= ${options.maxActive}`), ...queries, clearAssertion]);
         let j = 1;
         for (const r of rows) if (r.status === "ready") {
           const created = results[j++][0]; r.status = created ? "created" : "duplicate"; r.monitorId = created ? String(created.id) : null;
@@ -56,46 +112,16 @@ export function writeRepo(db: Db): Pick<Repo, "importMonitors" | "updateMonitor"
         return { rows, limit: null };
       } catch (e) {
         if (!isConflict(e) || options.maxActive === null) throw e;
-        const [{ n: active }] = await db.all<{ n: number }>(sql`select count(*) as n from monitor where organization_id = ${orgId} and status <> 'paused'`);
+        const [{ n: active }] = await db.all<{ n: number }>(counted(orgId));
         return { rows, limit: { active, max: options.maxActive, requested } };
       }
     },
     async updateMonitor(orgId, id, scope, patch) {
-      for (let attempt = 0; attempt < 8; attempt++) {
-        const [current] = await db.select().from(s.monitor).where(and(eq(s.monitor.id, id), eq(s.monitor.organizationId, orgId), scope ? inArray(s.monitor.projectId, scope) : undefined));
-        if (!current) return null;
-        const effective = { ...patch };
-        if (patch.mcpConfig && patch.mcpConfig.oauth === undefined) effective.mcpConfig = { ...patch.mcpConfig, oauth: current.mcpConfig?.oauth ?? null };
-        else if (patch.mcpConfig?.oauth?.mode === "refresh_token" && !patch.mcpConfig.oauth.refreshToken) {
-          const stored = current.mcpConfig?.oauth;
-          effective.mcpConfig = { ...patch.mcpConfig, oauth: { ...patch.mcpConfig.oauth, ...(stored?.mode === "refresh_token" ? { refreshToken: stored.refreshToken } : {}) } };
-        }
-        const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
-        if (patch.paused !== undefined && !changedPause) { delete effective.status; delete effective.nextCheckAt; }
-        const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
-        const normalize = (key: string, value: unknown) => comparable(key === "regions" && Array.isArray(value) ? [...value].sort() : key === "mcpConfig" ? comparableMcpConfig(value as Monitor["mcpConfig"]) : value);
-        const changedKeys = Object.entries(effective).filter(([key, value]) => normalize(key, value) !== normalize(key, current[key as keyof typeof current])).map(([key]) => key);
-        const changed = changedKeys.some(key => measured.includes(key));
-        const resetExpiry = changedKeys.some(key => ["target", "domainExpiryWarnDays"].includes(key));
-        const resetBaseline = current.type === "mcp" && changedKeys.some(key => ["target", "headers"].includes(key));
-        const resetObservation = resetBaseline || (current.type === "mcp" && changedKeys.includes("mcpConfig"));
-        const update = db.update(s.monitor).set({ ...effective, ...(resetBaseline ? { mcpBaseline: null } : {}), ...(resetObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
-          .where(and(eq(s.monitor.id, id), eq(s.monitor.coverageRevision, current.coverageRevision), sql`${s.monitor.mcpConfig} is ${current.mcpConfig == null ? null : JSON.stringify(current.mcpConfig)}`)).returning();
-        const guard = sql`exists (select 1 from monitor where id = ${id} and organization_id = ${orgId}
-          and coverage_revision = ${current.coverageRevision} and mcp_config is ${current.mcpConfig == null ? null : JSON.stringify(current.mcpConfig)})`;
-        const queries = [assertion(guard), update.getSQL()];
-        if (changed) queries.push(
-          sql`update monitor_observation set valid_until = valid_until - (observed_at - ${clock}), observed_at = ${clock} where monitor_id = ${id} and observed_at > ${clock}`,
-          insertWhere(s.monitorObservation, { monitorId: id, observedAt: clock, state: effective.paused ?? current.paused ? "paused" : "unknown", revision: current.coverageRevision + 1 }));
-        queries.push(clearAssertion);
-        try {
-          const [, updated] = await batch(db, queries);
-          if (updated.length) return decode(s.monitor, updated)[0];
-        } catch (error) { if (!isConflict(error)) throw error; }
-
-      }
-      throw new Error("Monitor changed concurrently; retry the update");
+      const result = await update(orgId, id, scope, patch, null);
+      if (result && "limit" in result) throw new Error("Unexpected monitor limit");
+      return result;
     },
+    updateMonitorWithinCap: update,
     async deleteMonitor(orgId, id, scope) {
       const owned = db.select({ id: s.monitor.id }).from(s.monitor).where(and(eq(s.monitor.id, id), eq(s.monitor.organizationId, orgId), scope ? inArray(s.monitor.projectId, scope) : undefined));
       await batch(db, [

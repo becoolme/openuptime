@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq, sql } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { testDatabase } from "./test-db";
 import { schema as s, migrate, openDatabase } from "./index";
 import { recurrenceStarts } from "./maintenance";
@@ -11,7 +11,7 @@ let projectId: string;
 beforeAll(async () => {
   test = await testDatabase();
   await test.db.insert(s.organization).values({ id: org, name: "Test", slug: org, createdAt: new Date() });
-  projectId = await test.repo.ensureDefaultProject(org);
+  projectId = await test.repo.resolveProject(org);
 }, 30000);
 afterAll(async () => { await test?.close(); });
 const monitor = (name: string, type: "http" | "mcp" | "heartbeat" = "http") => test.db.insert(s.monitor).values({ organizationId: org, projectId, name, type, target: "https://1.1.1.1/", mcpConfig: type === "mcp" ? { requiredTools: [], schemaCheck: true, toolCall: null } : null }).returning().then(r => r[0]);
@@ -22,7 +22,7 @@ describe("D1 storage", () => {
   });
   it("creates one default project under concurrent first requests", async () => {
     const id = "first-use"; await test.db.insert(s.organization).values({ id, name: id, slug: id, createdAt: new Date() });
-    const ids = await Promise.all(Array.from({ length: 6 }, () => test.repo.ensureDefaultProject(id)));
+    const ids = await Promise.all(Array.from({ length: 6 }, () => test.repo.resolveProject(id)));
     expect(new Set(ids).size).toBe(1);
   });
   it("decodes dates, JSON and booleans and claims due checks only once", async () => {
@@ -41,7 +41,7 @@ describe("D1 storage", () => {
     const [{ total, ok }] = await test.db.select().from(s.checkRollup).where(eq(s.checkRollup.monitorId, m.id));
     expect({ total, ok }).toEqual({ total: 2, ok: 1 });
     expect((await test.db.select().from(s.checkDailyRollup).where(eq(s.checkDailyRollup.monitorId, m.id)))[0].total).toBe(2);
-    const detail = await test.repo.monitorDetail(m.id);
+    const detail = (await test.repo.monitorDetail(org, m.id, null))!;
     expect(detail.results).toHaveLength(3); expect(detail.stats.p95).toBe(190);
     expect(detail.regionStats.find(r => r.region === "west")?.avgLatency24h).toBeNull();
   });
@@ -50,7 +50,7 @@ describe("D1 storage", () => {
     const input = { organizationId: org, monitorId: m.id, title: "Down", auto: true };
     const result = await Promise.all([test.repo.openAutoIncident(input, { status: "investigating", body: "Failed" }), test.repo.openAutoIncident(input, { status: "investigating", body: "Failed" })]);
     const created = result.filter(Boolean); expect(created).toHaveLength(1);
-    expect((await test.repo.incidentDetail(org, created[0]!.id))?.updates).toHaveLength(1);
+    expect((await test.repo.incidentDetail(org, created[0]!.id, null))?.updates).toHaveLength(1);
     expect(await test.repo.resolveIncident(created[0]!.id, "Recovered")).toBe(true);
     expect(await test.repo.resolveIncident(created[0]!.id, "Again")).toBe(false);
     const next = await test.repo.openAutoIncident(input, { status: "investigating", body: "New failure" });
@@ -81,7 +81,7 @@ describe("D1 storage", () => {
   it("expects the next heartbeat after the interval plus grace period", async () => {
     const [m] = await test.db.insert(s.monitor).values({ organizationId: org, projectId, name: "hourly heartbeat", type: "heartbeat", target: "https://1.1.1.1/", intervalSec: 3600, graceSec: 60 }).returning();
     const before = Date.now();
-    const row = await test.repo.recordHeartbeatSuccess(m.id);
+    const row = await test.repo.recordHeartbeatObservation(m);
     const wait = +row!.nextCheckAt! - before;
     expect(wait).toBeGreaterThanOrEqual(3660 * 1000 - 1000); expect(wait).toBeLessThanOrEqual(3660 * 1000 + 1000);
   });
@@ -96,6 +96,7 @@ describe("D1 storage", () => {
   it("supports indexed lists, status boards and subscriptions", async () => {
     const m = await monitor("status"); await test.repo.recordCheck({ monitorId: m.id, ok: true, latencyMs: 50 });
     const page = await test.repo.createStatusPage(org, projectId, { title: "Status", slug: "test-status" });
+    if (!page) throw new Error("expected a new page");
     await test.repo.setPageComponents(page.id, org, [{ monitorId: m.id, groupName: "API" }], null);
     const board = await test.repo.statusBoard(page);
     expect(board.components[0].name).toBe("status"); expect(board.components[0].days).toHaveLength(1);
@@ -125,7 +126,7 @@ describe("D1 MCP atomic results", () => {
     })).rejects.toThrow("evaluation failed");
     const saved = await test.repo.getMonitor(org, m.id, null);
     expect(saved?.status).toBe("pending"); expect(saved?.mcpObservation).toBeNull(); expect(await test.repo.hasOpenIncident(m.id, false)).toBe(false);
-    expect((await test.repo.monitorDetail(m.id)).results).toHaveLength(0);
+    expect((await test.repo.monitorDetail(org, m.id, null))!.results).toHaveLength(0);
   });
   it("commits the observation, state, incident and recipient tasks together and fences duplicate claims", async () => {
     const m = await monitor("mcp-commit", "mcp");
@@ -190,7 +191,7 @@ describe("D1 lifecycle paths", () => {
     expect((await test.repo.importMonitors(org, projectId, imports, { preview: false, maxActive: null })).rows[0].status).toBe("duplicate");
     const blocked = await test.repo.importMonitors(org, projectId, [{ ...imports[0], sourceId: "limited" }], { preview: false, maxActive: 0 });
     expect(blocked.limit?.requested).toBe(1);
-    await test.repo.createMonitors(org, projectId, Array.from({ length: 110 }, (_, i) => ({ ...input, name: `bulk-${i}` })));
+    await test.repo.importMonitors(org, projectId, Array.from({ length: 110 }, (_, i) => ({ ...imports[0], sourceId: `bulk-${i}`, input: { ...input, name: `bulk-${i}` } })), { preview: false, maxActive: null });
     expect((await test.repo.listMonitors(org, projectId)).filter(m => m.name.startsWith("bulk-"))).toHaveLength(110);
   });
   it("keeps project scopes and maintenance reminders isolated", async () => {
@@ -199,6 +200,7 @@ describe("D1 lifecycle paths", () => {
     expect(await test.repo.getMonitor(org, m.id, [other.id])).toBeNull();
     expect(await test.repo.updateMonitor(org, m.id, [other.id], { name: "forbidden" })).toBeNull();
     const page = await test.repo.createStatusPage(org, projectId, { title: "Maintenance", slug: "maintenance-status" });
+    if (!page) throw new Error("expected a new page");
     await test.repo.setPageComponents(page.id, org, [{ monitorId: m.id, groupName: "" }], null);
     const sub = await test.repo.addSubscriber({ pageId: page.id, email: "maintenance@example.test", token: "maintenance-sub", locale: "en", monitorIds: [m.id] });
     await test.repo.confirmSubscriber(sub.token);
@@ -220,7 +222,7 @@ describe("D1 lifecycle paths", () => {
     await test.db.insert(s.checkResult).values({ monitorId: m.id, ok: false, checkedAt: new Date(at) });
     await test.db.insert(s.monitorObservation).values([{ monitorId: m.id, state: "paused", revision: 0, observedAt: new Date(at) }, { monitorId: m.id, state: "unknown", revision: 1, observedAt: new Date(at + 1000) }]);
     await test.repo.purgeExpired();
-    expect((await test.repo.monitorDetail(m.id)).results).toHaveLength(0);
+    expect((await test.repo.monitorDetail(org, m.id, null))!.results).toHaveLength(0);
     expect((await test.db.select().from(s.monitorObservation).where(eq(s.monitorObservation.monitorId, m.id))).map(o => o.state)).toEqual(["unknown"]);
   });
   it("resolves and annotates a deleted monitor's open incident", async () => {
@@ -228,7 +230,7 @@ describe("D1 lifecycle paths", () => {
     const i = await test.repo.openAutoIncident({ organizationId: org, monitorId: m.id, title: "Down", auto: true }, { status: "investigating", body: "Failure" });
     await test.repo.deleteMonitor(org, m.id, null);
     expect(await test.repo.getMonitor(org, m.id, null)).toBeNull();
-    const detail = await test.repo.incidentDetail(org, i!.id);
+    const detail = await test.repo.incidentDetail(org, i!.id, null);
     expect(detail?.incident.status).toBe("resolved"); expect(detail?.updates.some(u => u.body === "The monitor was deleted.")).toBe(true);
     const update = detail!.updates.find(u => u.body === "The monitor was deleted.")!;
     expect(update.id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -248,7 +250,10 @@ describe("D1 server metrics", () => {
     const input = { machineId: "fixture-machine", name: "Fixture server", intervalSec: 60, monitorId: null, host };
     const created = await test.repo.createServer(org, projectId, input);
     expect(created.created).toBe(true); expect((await test.repo.createServer(org, projectId, input)).created).toBe(false);
-    await test.repo.recordServerReport(created.server.id, host, { at: new Date().toISOString(), metrics: { cpu: 20, memUsed: 500, memCached: 50, swapUsed: 0, diskReadBps: 0, diskWriteBps: 0, netRxBps: 0, netTxBps: 0, load1: 1, load5: 1, load15: 1 }, disks: [], interfaces: [] }, 200, 1000);
+    const snapshot = { reportId: "server-report-1", at: new Date().toISOString(), metrics: { cpu: 20, memUsed: 500, memCached: 50, swapUsed: 0, diskReadBps: 0, diskWriteBps: 0, netRxBps: 0, netTxBps: 0, load1: 1, load5: 1, load15: 1 }, disks: [], interfaces: [] };
+    const store = () => test.repo.recordServerReport(created.server.id, host, snapshot, 200, 1000);
+    expect((await Promise.all([store(), store()])).sort()).toEqual([false, true]);
+    expect(await test.db.select().from(s.serverMetric).where(eq(s.serverMetric.serverId, created.server.id))).toHaveLength(1);
     const metrics = await test.repo.serverMetrics(created.server.id, new Date(Date.now() - 60000), 60);
     expect(metrics).toHaveLength(1); expect(metrics[0].cpu).toBe(20); expect(metrics[0].t).toBeInstanceOf(Date);
     expect((await test.repo.serverCpuSeries([created.server.id], 5))[created.server.id]).toEqual([20]);
@@ -262,7 +267,7 @@ describe("D1 server metrics", () => {
 it("deduplicates concurrent imports at the active-monitor limit", async () => {
   const id = "import-race";
   await test.db.insert(s.organization).values({ id, name: id, slug: id, createdAt: new Date() });
-  const p = await test.repo.ensureDefaultProject(id);
+  const p = await test.repo.resolveProject(id);
   const template = await monitor("race template"); const { id: _id, ...input } = template;
   const requests = Array.from({ length: 2 }, () => test.repo.importMonitors(id, p, [{ source: "race", sourceId: "one", input }], { preview: false, maxActive: 1 }));
   const results = await Promise.all(requests);
@@ -334,6 +339,7 @@ it("keeps project scopes and bulk ID filters within D1's 100-parameter limit", a
   expect((await bounded.projectOverview(org, ids)).some(p => p.id === ids[109] && p.monitors === 1)).toBe(true);
   expect((await bounded.getMonitor(org, m.id, ids))?.id).toBe(m.id);
   const page = await bounded.createStatusPage(org, ids[109], { title: "Scoped page", slug: "scoped-page" });
+  if (!page) throw new Error("expected a new page");
   await bounded.setPageComponents(page.id, org, [{ monitorId: m.id }], ids);
   expect(await bounded.pageMaintenance(page, { limit: 10 })).toEqual([]);
 });
@@ -377,9 +383,93 @@ it("reverses false alarms in raw checks and every summary", async () => {
   const marked = await test.repo.markIncidentFalseAlarm(org, incident.id, "revoke-fixture", "Fixture correction");
   expect(marked.ok).toBe(true); if (marked.ok) expect(marked.checks).toBe(1);
   for (const table of [s.checkRollup, s.checkDailyRollup, s.checkRegionRollup]) expect((await test.db.select().from(table).where(eq(table.monitorId, m.id)))[0].ok).toBe(1);
-  expect((await test.repo.monitorDetail(m.id)).results[0].ok).toBe(true);
+  expect((await test.repo.monitorDetail(org, m.id, null))!.results[0].ok).toBe(true);
   const cleared = await test.repo.clearIncidentFalseAlarm(org, incident.id);
   expect(cleared.ok).toBe(true); if (cleared.ok) expect(cleared.checks).toBe(1);
   for (const table of [s.checkRollup, s.checkDailyRollup, s.checkRegionRollup]) expect((await test.db.select().from(table).where(eq(table.monitorId, m.id)))[0].ok).toBe(0);
-  expect((await test.repo.monitorDetail(m.id)).results[0].ok).toBe(false);
+  expect((await test.repo.monitorDetail(org, m.id, null))!.results[0].ok).toBe(false);
+});
+
+describe("D1 scoped reads and atomic writes", () => {
+  it("checks the caller's scope before reading details or changing a status page", async () => {
+    const m = await monitor("restricted");
+    const other = await test.repo.createProject(org, "Unrelated");
+    const scope = [other.id];
+    const page = await test.repo.createStatusPage(org, projectId, { title: "Restricted", slug: "restricted-test" });
+    if (!page) throw new Error("expected a new page");
+    expect(await test.repo.createStatusPage(org, projectId, { title: "Duplicate", slug: page.slug })).toBeNull();
+    expect(await test.repo.monitorDetail(org, m.id, scope)).toBeNull();
+    expect(await test.repo.setPageComponents(page.id, org, [{ monitorId: m.id }], [projectId])).toBe(true);
+    expect(await test.repo.setPageComponents(page.id, org, [], scope)).toBe(false);
+    expect(await test.repo.updateStatusPage(org, page.id, scope, { title: "Changed" })).toBe(false);
+    expect(await test.repo.deleteStatusPage(org, page.id, scope)).toBe(false);
+    expect(await test.repo.pageComponents(page.id)).toMatchObject([{ monitorId: m.id }]);
+    const incident = await test.repo.createIncident({ organizationId: org, projectId, title: "Scoped incident" });
+    expect(await test.repo.incidentDetail(org, incident.id, scope)).toBeNull();
+    expect(await test.repo.incidentVisible("other-workspace", incident.id, null)).toBe(false);
+  });
+
+  it("grants the last slot once and refuses an over-limit resume", async () => {
+    const id = "cap-race";
+    await test.db.insert(s.organization).values({ id, name: id, slug: id, createdAt: new Date() });
+    const p = await test.repo.resolveProject(id);
+    const { id: _id, ...input } = await monitor("capacity");
+    const create = () => test.repo.createMonitorWithinCap(id, p, input, 1);
+    const rows = await Promise.all([create(), create()]);
+    expect(rows.filter(r => "limit" in r)).toEqual([{ limit: { active: 1, max: 1 } }]);
+    const paused = await test.repo.createMonitor(id, p, input);
+    await test.repo.updateMonitor(id, paused.id, [p], { paused: true, status: "paused" });
+    expect(await test.repo.updateMonitorWithinCap(id, paused.id, [p], { paused: false, status: "pending" }, 1))
+      .toEqual({ limit: { active: 1, max: 1 } });
+    expect((await test.repo.getMonitor(id, paused.id, null))?.paused).toBe(true);
+  });
+
+  it("replays the winning response and holds periodic work until failure or expiry", async () => {
+    const input = { scope: "session-1", organizationId: org, method: "POST", path: "/monitors", key: "example", requestHash: "digest" };
+    const claim = () => test.repo.claimIdempotencyKey(input);
+    const both = await Promise.all([claim(), claim()]);
+    const winner = both.find(v => v.claimed);
+    if (!winner) throw new Error("missing winner");
+    expect(both.filter(v => !v.claimed)).toHaveLength(1);
+    await test.repo.releaseIdempotencyKey(input, "unrelated-claim");
+    await test.repo.completeIdempotencyKey(input, winner.claimId, { status: 201, body: "ok", contentType: "text/plain" });
+    expect(await claim()).toMatchObject({ claimed: false, record: { state: "completed", responseStatus: 201, responseBody: "ok" } });
+    const lease = () => test.repo.claimPeriodicWork("maintenance-job", { windowSec: 300, leaseSec: 30 });
+    expect((await Promise.all([lease(), lease()])).sort()).toEqual([false, true]);
+    await test.repo.finishPeriodicWork("maintenance-job", false);
+    expect(await lease()).toBe(true);
+    await test.repo.finishPeriodicWork("maintenance-job", true);
+    expect(await lease()).toBe(false);
+  });
+
+  it("commits a field baseline and its notification together and rejects stale samples", async () => {
+    const m = await monitor("changed field");
+    const values = { status: { found: true, value: "new" } };
+    const apply = async (tx: typeof test.repo) => {
+      await tx.setFieldBaseline(m.id, values, 0);
+      await tx.enqueueFieldAlerts([{ eventKey: "field-generation", organizationId: org, monitorId: m.id, recipient: "channel:test", channelId: "test",
+        event: { kind: "monitor.changed", monitor: { id: m.id, projectId, name: m.name, target: m.target, type: "http" },
+          changes: [{ path: "status", previous: { found: false }, current: values.status }] } }]);
+      return true;
+    };
+    await expect(test.repo.withFieldResult(m, async tx => { await apply(tx); throw new Error("rollback"); })).rejects.toThrow("rollback");
+    expect((await test.repo.getMonitor(org, m.id, null))?.changeBaseline).toBeNull();
+    expect(await test.repo.claimMcpAlerts(1, m.id)).toHaveLength(0);
+    expect(await test.repo.withFieldResult(m, apply)).toBe(true);
+    expect(await test.repo.withFieldResult(m, apply)).toBeNull();
+    expect(await test.repo.claimMcpAlerts(2, m.id)).toMatchObject([{ event: { kind: "monitor.changed" } }]);
+    await test.repo.updateMonitor(org, m.id, null, { changePaths: ["new.path"] });
+    expect((await test.repo.getMonitor(org, m.id, null))?.changeBaseline).toBeNull();
+  });
+
+  it("commits a multi-region result once and fills the hourly slot", async () => {
+    const m = await monitor("regions");
+    await test.repo.withMonitorResult(m, async tx => {
+      await tx.recordRegionResults(m.id, [{ region: "a", ok: true }, { region: "b", ok: false }], { ok: true });
+    });
+    const [row] = (await test.repo.listMonitors(org, projectId)).filter(r => r.id === m.id);
+    expect(row.hourly).toHaveLength(24);
+    expect(row.hourly.at(-1)).toBe(1);
+    expect((await test.repo.monitorDetail(org, m.id, null))?.results).toHaveLength(2);
+  });
 });

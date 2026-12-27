@@ -1,6 +1,8 @@
-import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type McpAlertTask } from "@openuptime/repo";
-import { sendPush } from "./apns";
-import { isWebDevice, sendWebPush } from "./webpush";
+import { log } from "@openuptime/kit/logger";
+import { inc } from "./metrics";
+import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
+import { sendNoticePush, sendPush } from "./apns";
+import { isWebDevice, sendWebNotice, sendWebPush } from "./webpush";
 import { actionEmail, appUrl, sendEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
 import { isLang, orgLang, tr, userLang, type Lang } from "./mail-i18n";
@@ -52,7 +54,7 @@ export async function withProject<E extends Event>(repo: Repo, orgId: string, ev
       const [projects, org] = await Promise.allSettled([repo.listProjects(orgId, null), Promise.resolve(repo.organization?.(orgId))]);
       const workspace = org.status === "fulfilled" ? org.value?.name : undefined;
       if (projects.status === "rejected") {
-        console.error("project name lookup failed", projects.reason);
+        log.error("project name lookup failed", projects.reason);
         return workspace ? { ...ev, workspace: { name: workspace } } : ev;
       }
       hit = { names: new Map(projects.value.map((p) => [p.id, p.name])), workspace };
@@ -64,7 +66,7 @@ export async function withProject<E extends Event>(repo: Repo, orgId: string, ev
     if (!id || !name) return out;
     return { ...out, project: { id, name }, ...(hit.names.size > 1 ? { multiProject: true as const } : {}) };
   } catch (e) {
-    console.error("project name lookup failed", e);
+    log.error("project name lookup failed", { err: e });
     return ev;
   }
 }
@@ -95,10 +97,12 @@ const hostOf = (url: string) => {
 /** Sends through the SSRF guard; errors name the host, never the full URL. */
 async function send(url: string, body: unknown, init: RequestInit = json(body)) {
   try {
-    return (await guardedFetch(url, init)).res;
+    return (await guardedFetch(url, init, { protectBody: true })).res;
   } catch (e) {
     const name = (e as Error).name;
-    throw new Error(name === "BlockedTarget" ? (e as Error).message : name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);
+    const message = (e as Error).message ?? "";
+    // refusals (a private target, a cross-origin redirect) keep their message: it says what to fix
+    throw new Error(name === "BlockedTarget" || message.startsWith("Cross-origin redirect refused") ? message : name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);
   }
 }
 
@@ -188,8 +192,10 @@ export type PushedDevices = Map<string, Promise<boolean>>;
 /** Take emails for `subs` from the allowance: who may be mailed and how many were left out. A failing ledger lets them all through. */
 async function withinEmails<T>(entitlements: Entitlements, orgId: string, subs: T[]) {
   if (!subs.length) return { send: subs, skipped: 0 };
-  const granted = await entitlements.spendEmails(orgId, subs.length).catch((e) => (console.error("email allowance unavailable", e), subs.length));
-  return { send: subs.slice(0, granted), skipped: subs.length - granted };
+  const granted = await entitlements.spendEmails(orgId, subs.length).catch((e) => (log.error("email allowance unavailable", e), subs.length));
+  const skipped = subs.length - granted;
+  if (skipped > 0) inc("openuptime_email_denials_total", skipped, { reason: "quota" });
+  return { send: subs.slice(0, granted), skipped };
 }
 
 /** Authorization is separate from quota: policy failure must never fall back to sending. */
@@ -202,6 +208,7 @@ async function subscriberAllowance(entitlements: Entitlements, orgId: string, su
   }
   const quota = await withinEmails(entitlements, orgId, allowed);
   const denied = subs.length - allowed.length;
+  if (denied > 0) inc("openuptime_email_denials_total", denied, { reason: "policy" });
   return { ...quota, denied, skipped: quota.skipped + denied };
 }
 
@@ -257,7 +264,7 @@ async function authorizeChannel(channel: AlertChannel, ev: Event, entitlements: 
     });
   } catch (cause) {
     // the generic marker is all that reaches the delivery row; the cause (which may carry provider detail) stays in the server log
-    if (!(cause instanceof RoutingUnavailable)) console.error(`alert routing policy failed for channel ${channel.id}`, cause);
+    if (!(cause instanceof RoutingUnavailable)) log.error("alert routing policy failed", { err: cause, channelId: channel.id });
     throw new RoutingUnavailable();
   }
   if (allowed !== true) throw new Skipped("skipped: not selected by alert routing policy");
@@ -278,7 +285,7 @@ async function execute(repo: Repo, d: Pick<AlertDelivery, "id" | "kind" | "attem
         // A crash immediately after this checkpoint may leave one email uncharged (quota is fail-open).
         let owned: boolean;
         try { owned = await repo.markDeliveryEmailQuotaAttempt(d.id, d.attempts); }
-        catch (cause) { console.error(`alert quota checkpoint failed for delivery ${d.id}`, cause); throw new RoutingUnavailable(); }
+        catch (cause) { log.error("alert quota checkpoint failed", { err: cause, deliveryId: d.id }); throw new RoutingUnavailable(); }
         if (!owned) return false;
       }
       if ((await withinEmails(meter, channel.organizationId, [channel])).skipped) throw new Skipped(SKIPPED);
@@ -288,21 +295,24 @@ async function execute(repo: Repo, d: Pick<AlertDelivery, "id" | "kind" | "attem
     return true;
   } catch (e) {
     if (e instanceof Skipped) {
-      await repo.finishDelivery(d.id, { status: "skipped", error: e.message, message: e.message }).catch((x) => console.error("could not record a skipped alert", x));
+      inc("openuptime_delivery_skipped_total", 1, { kind: d.kind });
+      await repo.finishDelivery(d.id, { status: "skipped", error: e.message, message: e.message }).catch((x) => log.error("could not record a skipped alert", x));
       return false;
     }
-    console.error(`alert via ${channel.name} failed`, e);
+    log.error("alert delivery failed", { err: e, channelId: channel.id, channelName: channel.name, kind: d.kind });
     const why = reason(e);
     if (e instanceof RoutingUnavailable && RETRIED_KINDS.has(d.kind)) {
       const ageSec = d.createdAt ? (Date.now() - new Date(d.createdAt).getTime()) / 1000 : 0;
       const waiting = ageSec < ROUTING_WINDOW_SEC;
+      if (!waiting) inc("openuptime_delivery_exhausted_total", 1, { kind: d.kind });
       const message = waiting ? `failed: ${why} (not counted as an attempt, trying again in ${ROUTING_RETRY_SEC / 60} min)` : `failed: ${why} (gave up after ${ROUTING_WINDOW_SEC / 3600} hours)`;
-      await repo.finishDelivery(d.id, { status: "failed", error: why, message, retryInSec: waiting ? ROUTING_RETRY_SEC : null, keepAttempts: waiting }).catch((x) => console.error("could not record a failed alert", x));
+      await repo.finishDelivery(d.id, { status: "failed", error: why, message, retryInSec: waiting ? ROUTING_RETRY_SEC : null, keepAttempts: waiting }).catch((x) => log.error("could not record a failed alert", x));
       return false;
     }
     const retryInSec = !RETRIED_KINDS.has(d.kind) || attempts >= MAX_ATTEMPTS ? null : attempts === 1 ? FIRST_RETRY_DELAY_SEC : RETRY_DELAY_SEC;
+    if (retryInSec === null && RETRIED_KINDS.has(d.kind)) inc("openuptime_delivery_exhausted_total", 1, { kind: d.kind });
     const message = retryInSec == null ? `failed: ${why}${RETRIED_KINDS.has(d.kind) ? ` (gave up after ${attempts} attempts)` : ""}` : `failed: ${why} (attempt ${attempts} of ${MAX_ATTEMPTS}, trying again in ${retryInSec >= 120 ? `${retryInSec / 60} min` : `${retryInSec} s`})`;
-    await repo.finishDelivery(d.id, { status: "failed", error: why, message, retryInSec }).catch((x) => console.error("could not record a failed alert", x));
+    await repo.finishDelivery(d.id, { status: "failed", error: why, message, retryInSec }).catch((x) => log.error("could not record a failed alert", x));
     return false;
   }
 }
@@ -313,19 +323,20 @@ export const wasDelivered = (r: { status?: string | null; ok?: boolean }) => (r.
 /** Try failed incident alerts again. Each channel's own delivery row is updated; nothing here throws. */
 export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Entitlements = unmetered) {
   const due: DeliveryRetry[] = await repo.claimRetries(limit);
+  for (const { delivery } of due) inc("openuptime_delivery_retries_total", 1, { kind: delivery.kind });
   // a phone is pushed once per event, also when several of its retries are due in the same round
   const pushedBy = new Map<string, PushedDevices>();
   for (const { delivery, incident, monitor, channel } of due) {
     // a repeat or escalation is pointless once someone has taken the incident
     if ((delivery.kind === "incident.reminder" || delivery.kind === "incident.escalated") && (incident.acknowledgedAt || incident.resolvedAt)) {
       const why = incident.resolvedAt ? "skipped: the incident was resolved before this alert could be sent" : "skipped: the incident was acknowledged before this alert could be sent";
-      await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => console.error("delivery could not be marked skipped", e));
+      await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
       continue;
     }
     // the incident changed while this alert waited for its retry: a "down" for one that has recovered, or a "recovered" for one that was reopened
     if ((delivery.kind === "incident.opened" && incident.resolvedAt) || (delivery.kind === "incident.resolved" && !incident.resolvedAt)) {
       const why = delivery.kind === "incident.opened" ? "skipped: the incident was resolved before this alert could be sent" : "skipped: the incident was reopened before this alert could be sent";
-      await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => console.error("delivery could not be marked skipped", e));
+      await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
       continue;
     }
     // A reopened incident alerts again as "down again". Which of its down alerts this is follows from the order they were
@@ -334,12 +345,12 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
     if (delivery.kind === "incident.opened" && incident.evaluationNote?.startsWith("reopened")) {
       // A failed lookup loses the "again" wording and cannot suppress a stale original, but the already-claimed row is
       // still sent rather than left behind.
-      const opened = (await repo.incidentDeliveries(incident.organizationId, incident.id)
-        .catch((e) => (console.error(`delivery history lookup failed for incident ${incident.id}`, e), [])))
+      const opened = (await repo.incidentDeliveries(incident.organizationId, incident.id, null)
+        .catch((e) => (log.error(`delivery history lookup failed for incident ${incident.id}`, e), [])))
         .filter((x) => x.kind === "incident.opened" && x.id !== delivery.id);
       if (opened.some((x) => x.channelId === delivery.channelId && x.createdAt > delivery.createdAt && wasDelivered(x))) {
         const why = "skipped: the incident was reopened and alerted again before this alert could be sent";
-        await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => console.error("delivery could not be marked skipped", e));
+        await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
         continue;
       }
       reopened = opened.some((x) => x.createdAt < delivery.createdAt);
@@ -348,7 +359,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
     const eventKey = `${incident.id}:${delivery.kind}:${ev.count ?? 0}`;
     if (!pushedBy.has(eventKey)) pushedBy.set(eventKey, new Map());
     const pendingRouting = delivery.error === ROUTING_UNAVAILABLE;
-    const lang = await languageFor(repo, channel).catch((e) => (console.error(`alert language lookup failed for ${channel.name}`, e), "en" as const));
+    const lang = await languageFor(repo, channel).catch((e) => (log.error(`alert language lookup failed for ${channel.name}`, e), "en" as const));
     await execute(repo, delivery, channel, ev, lang, pendingRouting ? entitlements : undefined, pushedBy.get(eventKey), pendingRouting ? delivery.createdAt : undefined);
   }
   return due.length;
@@ -363,13 +374,13 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
   const ev = await withProject(repo, orgId, event);
   // every lookup below may fail while the alert itself is still deliverable: keep the alert, lose only the decoration
   const fallback = channels.some((c) => c.type === "email")
-    ? await orgLang(repo, orgId).catch((e) => (console.error("owner language lookup failed; alerting in English", e), "en" as const))
+    ? await orgLang(repo, orgId).catch((e) => (log.error("owner language lookup failed; alerting in English", e), "en" as const))
     : "en";
   const base = { organizationId: orgId, projectId: ev.monitor.projectId ?? null, kind: ev.kind, incidentId: ev.incident.id, monitorName: ev.monitor.name, ...extra };
   const live = channels.filter((c) => c.enabled);
   const off = channels.filter((c) => !c.enabled);
   await repo.logDeliveries(off.map((c) => ({ ...base, channelId: c.id, channelName: c.name, channelType: c.type, ok: false, status: "skipped" as const, error: "skipped: channel disabled", statusMessage: "skipped: channel disabled" })))
-    .catch((e) => console.error("disabled-channel deliveries could not be logged; the alerts still go out", e));
+    .catch((e) => log.error("disabled-channel deliveries could not be logged; the alerts still go out", e));
   // a phone is pushed once per event, however many push channels reach it
   const pushed: PushedDevices = new Map();
   // Persist the pending authorization before claiming: worker recovery must not bypass the policy.
@@ -377,7 +388,7 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
   // Without rows nothing can be claimed or retried, so every channel takes the direct-send path below rather than losing the alert.
   const rows = await repo.queueDeliveries(live.map((c) => ({ ...base, channelId: c.id, channelName: c.name, channelType: c.type, ok: false, ...(entitlements.allowAlertChannel ? { error: ROUTING_UNAVAILABLE } : {}) })))
     .catch((e) => {
-      console.error("alert deliveries could not be queued; sending without a durable retry", e);
+      log.error("alert deliveries could not be queued; sending without a durable retry", e);
       return [] as Awaited<ReturnType<Repo["queueDeliveries"]>>;
     });
   /**
@@ -392,7 +403,7 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
         await repo.logDeliveries([{ ...base, channelId: c.id, channelName: c.name, channelType: c.type, ok: false, status: "skipped", error: e.message, statusMessage: e.message }]).catch(() => {});
         return;
       }
-      console.error(`ALERT NOT SENT via ${c.name} (${c.id}): routing policy failed and the delivery could not be queued for retry`, e);
+      log.error("ALERT NOT SENT: routing policy failed and the delivery could not be queued for retry", { err: e, channelId: c.id, channelName: c.name });
       await repo.logDeliveries([{ ...base, channelId: c.id, channelName: c.name, channelType: c.type, ok: false, status: "failed", error: ROUTING_UNAVAILABLE, statusMessage: `failed: ${ROUTING_UNAVAILABLE} (could not be queued for retry)` }]).catch(() => {});
       return;
     }
@@ -401,11 +412,11 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
       await repo.logDeliveries([{ ...base, channelId: c.id, channelName: c.name, channelType: c.type, ok: false, status: "skipped", error: SKIPPED, statusMessage: SKIPPED }]).catch(() => {});
       return;
     }
-    await deliver(c, ev, alertText(ev), lang, repo, pushed).catch((e) => console.error(`alert via ${c.name} failed`, e));
+    await deliver(c, ev, alertText(ev), lang, repo, pushed).catch((e) => log.error(`alert via ${c.name} failed`, e));
   };
   await Promise.all(
     live.map(async (c) => {
-      const lang = await languageFor(repo, c, fallback).catch((e) => (console.error(`alert language lookup failed for ${c.name}`, e), fallback));
+      const lang = await languageFor(repo, c, fallback).catch((e) => (log.error(`alert language lookup failed for ${c.name}`, e), fallback));
       const row = rows.find((r) => r.channelId === c.id);
       if (!row) {
         // no row to claim: send anyway, only the history is missing
@@ -418,7 +429,7 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
       } catch (e) {
         // The row is already queued, so the stuck-delivery sweep retries it. Sending here would bypass the claim, spend the
         // email allowance a second time, and then leave that row to be sent again.
-        console.error(`alert delivery could not be claimed for ${c.name}; leaving it for the delivery sweep`, e);
+        log.error("alert delivery could not be claimed; leaving it for the delivery sweep", { err: e, channelId: c.id, channelName: c.name });
         return;
       }
       if (claimed) await execute(repo, claimed, c, ev, lang, entitlements, pushed, entitlements.allowAlertChannel ? claimed.createdAt ?? new Date() : undefined);
@@ -430,21 +441,21 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
 export async function dispatchAlert(repo: Repo, orgId: string, ev: Event, channelIds: string[] = [], entitlements: Entitlements = unmetered) {
   const channels = await repo.channelsToAlert(orgId, { channelIds, projectId: ev.monitor.projectId, withDisabled: true })
     .catch((e) => {
-      console.error("alert channels could not be loaded; status page subscribers are still notified", e);
+      log.error("alert channels could not be loaded; status page subscribers are still notified", e);
       return [] as AlertChannel[];
     });
   await fanOut(repo, orgId, ev, channels, entitlements);
   const base = { organizationId: orgId, projectId: ev.monitor.projectId ?? null, kind: ev.kind, incidentId: ev.incident.id, monitorName: ev.monitor.name };
   const subs = await notifySubscribers(repo, orgId, ev, entitlements).catch(async () => {
     const error = "subscriber notification unavailable";
-    console.error(error);
-    await repo.logDeliveries([{ ...base, channelId: null, channelName: "Status page subscribers", channelType: "email", ok: false, status: "failed", error, statusMessage: `failed: ${error}` }]).catch(() => console.error("subscriber delivery log failed"));
+    log.error(error);
+    await repo.logDeliveries([{ ...base, channelId: null, channelName: "Status page subscribers", channelType: "email", ok: false, status: "failed", error, statusMessage: `failed: ${error}` }]).catch(() => log.error("subscriber delivery log failed"));
     return null;
   });
   if (subs && subs.total > 0) {
     const error = subs.failed ? `${subs.failed}/${subs.total} failed: ${subs.error}` : subs.skipped ? `${subs.denied ? "skipped: subscriber access policy or email allowance" : SKIPPED} (${subs.skipped}/${subs.total} not sent)` : null;
     await repo.logDeliveries([{ ...base, channelId: null, channelName: "Status page subscribers", channelType: "email", ok: !error, error, status: !error ? "sent" : subs.failed ? "failed" : "skipped", statusMessage: error && (subs.failed ? `failed: ${error}` : error) }])
-      .catch((e) => console.error("subscriber delivery log failed", e));
+      .catch((e) => log.error("subscriber delivery log failed", e));
   }
 }
 
@@ -497,6 +508,186 @@ export async function sendEscalations(repo: Repo, entitlements: Entitlements = u
 /** Housekeeping for deliveries: free rows a dead worker left in `sending`, then the retries that are due. */
 export async function sweepDeliveries(repo: Repo) {
   return repo.sweepStuckDeliveries({ stuckSec: STUCK_SEC, maxAttempts: MAX_ATTEMPTS });
+}
+
+/**
+ * A notification that is not an incident (for example a certificate about to expire). It goes to the same channels as an
+ * incident alert, is logged in the delivery log, and is neither retried nor mailed to status page subscribers.
+ * `title`, `body`, `badge.label`, `cta` and the row labels are English keys of the mail dictionary, translated per recipient.
+ */
+export type Notice = {
+  /** Logged as the delivery kind, e.g. "ssl.expiring". */
+  kind: string;
+  monitor: { id?: string; projectId?: string | null; name: string; target: string };
+  emoji: string;
+  title: string;
+  body: string;
+  /** Values for the `{placeholders}` of title and body. */
+  vars?: Record<string, string>;
+  badge: { label: string; tone: "down" | "up" | "warn" | "neutral" };
+  rows?: [label: string, value: string][];
+  cta: string;
+  url: string;
+  /** Extra fields of the webhook payload. */
+  data?: Record<string, unknown>;
+  /** The webhook-id of a durable delivery, so a retried send can be recognised by the receiver. */
+  deliveryId?: string;
+  /** PagerDuty: an event with the same key resolves the earlier one. `resolves` sends a resolve instead of a trigger. */
+  dedup?: string;
+  resolves?: boolean;
+};
+
+/** Send one notice to one channel; throws when the provider rejects it. */
+export async function deliverNotice(c: { type: string; name?: string; config: unknown; organizationId?: string }, n: Notice, lang: Lang = "en", repo?: Repo, pushed?: PushedDevices) {
+  const cfg = c.config as Record<string, string | undefined>;
+  const text = `${n.emoji} ${tr("en", n.title, n.vars)}. ${tr("en", n.body, n.vars)}`;
+  switch (c.type) {
+    case "push":
+    case "browser": {
+      const web = c.type === "browser";
+      await deliverToDevices(repo, c.organizationId, pushed, web, (r, devices, orgId) => (web ? sendWebNotice : sendNoticePush)(r, devices, n, orgId));
+      break;
+    }
+    case "slack":
+      if (cfg.url) await post(cfg.url, { text });
+      break;
+    case "lark":
+      if (cfg.url) await postLark(cfg.url, text, cfg.secret || undefined);
+      break;
+    case "webhook":
+      if (n.kind === "monitor.changed") {
+        // a webhook takes field changes only when it lists the event: receivers built for incidents never get incident: null
+        if (!cfg.url) throw new Skipped("skipped: the channel has no webhook URL");
+        if (!webhookWants(c.config as Record<string, unknown>, n.kind)) throw new Skipped(`skipped: the channel does not take ${n.kind} alerts`);
+        await postWebhook(c.config as Record<string, unknown>, {
+          kind: n.kind, status: "up", message: text, incident: null, monitor: n.monitor,
+          url: n.url, payload: { kind: n.kind, monitor: n.monitor, ...n.data },
+        }, n.deliveryId ?? crypto.randomUUID());
+      } else if (cfg.url) await post(cfg.url, { kind: n.kind, monitor: { name: n.monitor.name, target: n.monitor.target }, ...n.data });
+      break;
+    case "telegram":
+      if (cfg.botToken && cfg.chatId) await post(`https://api.telegram.org/bot${cfg.botToken}/sendMessage`, { chat_id: cfg.chatId, text });
+      break;
+    case "pagerduty":
+      // a field change is informational: a PagerDuty change event shows on the service timeline and pages no one
+      if (cfg.routingKey && n.kind === "monitor.changed")
+        await post("https://events.pagerduty.com/v2/change/enqueue", {
+          routing_key: cfg.routingKey,
+          payload: { summary: cutText(text, 1024), source: n.monitor.target || n.monitor.name, timestamp: new Date().toISOString() },
+          links: [{ href: n.url, text: "OpenUptime" }],
+        });
+      else if (cfg.routingKey)
+        await post("https://events.pagerduty.com/v2/enqueue", {
+          routing_key: cfg.routingKey,
+          event_action: n.resolves ? "resolve" : "trigger",
+          dedup_key: n.dedup ?? `${n.kind}:${n.monitor.id ?? n.monitor.name}`,
+          payload: { summary: text, source: n.monitor.target || n.monitor.name, severity: "warning" },
+        });
+      break;
+    case "email":
+      if (cfg.to) {
+        const L = (k: string) => tr(lang, k, n.vars);
+        const mail = actionEmail({
+          title: L(n.title),
+          body: L(n.body),
+          badge: { label: tr(lang, n.badge.label), tone: n.badge.tone },
+          rows: [[tr(lang, "Monitor"), n.monitor.name], ...(n.monitor.target ? ([[tr(lang, "Target"), n.monitor.target]] as [string, string][]) : []), ...(n.rows ?? []).map(([k, v]) => [tr(lang, k), v] as [string, string])],
+          cta: tr(lang, n.cta),
+          url: n.url,
+          footer: tr(lang, "You get this because {name} is an alert channel in your workspace.", { name: c.name ?? tr(lang, "this email") }),
+          footerUrl: { text: tr(lang, "Manage alerting"), url: `${appUrl()}/app/alerting` },
+          lang,
+        });
+        await sendEmail({ to: cfg.to, subject: `${n.emoji} ${L(n.title)} · OpenUptime`, fromName: "OpenUptime Alerts", ...mail });
+      }
+      break;
+    case "discord":
+      if (cfg.url) {
+        const endpoint = new URL(cfg.url);
+        endpoint.searchParams.set("wait", "true");
+        await post(endpoint.href, { content: `${cutText(text, 2000 - n.url.length - 1)}\n${n.url}`, allowed_mentions: { parse: [] } });
+      }
+      break;
+    case "teams":
+      if (cfg.url) await postTeams(cfg.url, text, n.url);
+      break;
+    case "ntfy":
+      if (cfg.url && cfg.topic) await postGuarded(cfg.url, json({ topic: cfg.topic, message: `${cutBytes(text, 4000 - new TextEncoder().encode(n.url).length - 1)}\n${n.url}`, title: "OpenUptime", priority: Number(cfg.priority || "3") }), cfg.token);
+      break;
+    case "bark":
+      if (cfg.deviceKey) await postGuarded(`${(cfg.url || "https://api.day.app").replace(/\/$/, "")}/push`, json({ device_key: cfg.deviceKey, title: "OpenUptime", body: `${cutText(text, 1000 - n.url.length - 1)}\n${n.url}`, group: "OpenUptime", level: "active" }));
+      break;
+    case "apprise":
+      if (cfg.url) await postGuarded(cfg.url, json({ title: "OpenUptime", body: `${cutText(text, 4000 - n.url.length - 1)}\n${n.url}`, type: n.badge.tone === "up" ? "success" : n.badge.tone === "down" ? "failure" : n.badge.tone === "warn" ? "warning" : "info", ...(cfg.tag ? { tag: cfg.tag } : {}) }), cfg.token);
+      break;
+    default:
+      throw new Error(`Unsupported notice channel: ${c.type}`);
+  }
+}
+
+async function deliverToDevices(repo: Repo | undefined, orgId: string | undefined, pushed: PushedDevices | undefined, web: boolean, send: (repo: Repo, devices: PushDevice[], orgId: string) => Promise<void>) {
+  // devices belong to people: every member of the workspace who registered one is reached, each in their own language
+  if (!repo || !orgId) throw new Error(`${web ? "Browser" : "Push"} channel has no workspace to look devices up in`);
+  const devices = (await repo.pushDevicesForOrganization(orgId)).filter((d) => isWebDevice(d) === web);
+  if (!devices.length) throw new Skipped(web ? "skipped: no browser has turned on notifications" : "skipped: no phone has registered for push alerts");
+  // devices another channel of the same kind is already handling are claimed by it; they are taken over only if that push fails
+  const mine = pushed ? devices.filter((d) => !pushed.has(d.id)) : devices;
+  const theirs = pushed ? devices.filter((d) => pushed.has(d.id)).map((d) => ({ d, done: pushed.get(d.id)! })) : [];
+  let settle: (ok: boolean) => void = () => {};
+  const mineDone = new Promise<boolean>((r) => { settle = r; });
+  mine.forEach((d) => pushed?.set(d.id, mineDone));
+  try {
+    if (mine.length) await send(repo, mine, orgId);
+    settle(true);
+  } catch (e) {
+    mine.forEach((d) => pushed?.delete(d.id));
+    settle(false);
+    throw e;
+  }
+  const retake = [];
+  for (const { d, done } of theirs) if (!(await done)) retake.push(d);
+  if (!mine.length && !retake.length) throw new Skipped(`skipped: every ${web ? "browser" : "phone"} was already notified through another channel`);
+  if (retake.length) await send(repo, retake, orgId);
+}
+
+/** POSTs to a user-chosen server without following redirects; errors name the host only, never the response. */
+async function postGuarded(url: string, init: RequestInit & { headers?: Record<string, string> }, token?: string) {
+  let res: Response;
+  try {
+    res = (await guardedFetch(url, { ...init, headers: { ...init.headers, ...(token ? { authorization: `Bearer ${token}` } : {}) } }, { follow: false })).res;
+  } catch (e) {
+    throw new Error((e as Error).name === "TimeoutError" ? `${hostOf(url)} timed out` : `Could not reach ${hostOf(url)}`);
+  }
+  await res.body?.cancel().catch(() => {});
+  if (!res.ok) throw new Error(`${hostOf(url)} responded HTTP ${res.status}`);
+}
+
+/** The text cut to `budget` UTF-8 bytes (what ntfy counts), on a character boundary, with an ellipsis. */
+const cutBytes = (text: string, budget: number) => {
+  let content = "";
+  let bytes = 0;
+  for (const character of text) {
+    const size = new TextEncoder().encode(character).length;
+    if (bytes + size > budget) return `${content}…`;
+    content += character;
+    bytes += size;
+  }
+  return content;
+};
+
+/** Microsoft Teams: one Adaptive Card whose text is escaped, since TextBlock renders Markdown. */
+async function postTeams(url: string, text: string, link: string) {
+  try {
+    await post(url, { type: "message", attachments: [{
+      contentType: "application/vnd.microsoft.card.adaptive", contentUrl: null,
+      content: { $schema: "http://adaptivecards.io/schemas/adaptive-card.json", type: "AdaptiveCard", version: "1.2",
+        body: [{ type: "TextBlock", text: link ? `${teamsText(text, TEAMS_LIMIT - teamsText(link).length - 1)}\n${teamsText(link)}` : teamsText(text), wrap: true }], msteams: { width: "Full" } },
+    }] });
+  } catch (e) {
+    // The Workflow trigger must allow "Anyone"; a tenant/user-authenticated trigger answers 401 or 403 to us.
+    if (/HTTP (401|403)\b/.test((e as Error).message)) throw new Error(`${(e as Error).message} (the Teams Workflow must be triggerable by “Anyone”; authenticated triggers are not supported)`);
+    throw e;
+  }
 }
 
 /** Send one alert to one channel; throws when the provider rejects it. */
@@ -720,7 +911,7 @@ async function mailSubscribers(
       return sendEmail({ to: s.email, subject: o.subject(s.title, lang), fromName: white ? s.title : `${s.title} via OpenUptime`, headers: { "List-Unsubscribe": `<${unsubscribe}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" }, ...mail });
     }),
   );
-  results.forEach((r, i) => r.status === "rejected" && console.error(`subscriber email to ${subs[i].email} failed`, r.reason));
+  results.forEach((r, i) => r.status === "rejected" && log.error(`subscriber email to ${subs[i].email} failed`, r.reason));
   const bad = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
   return { total: subs.length, failed: results.filter((r) => r.status === "rejected").length, error: bad ? reason(bad.reason) : "" };
 }
@@ -731,7 +922,7 @@ async function notifySubscribers(repo: Repo, orgId: string, ev: Event, entitleme
   let allowance: Awaited<ReturnType<typeof subscriberAllowance>>;
   try { allowance = await subscriberAllowance(entitlements, orgId, all); }
   catch {
-    console.error("subscriber policy unavailable");
+    log.error("subscriber policy unavailable");
     return { total: all.length, failed: all.length, error: "subscriber policy unavailable", skipped: 0, denied: 0 };
   }
   const { send: subs, skipped, denied } = allowance;
@@ -749,7 +940,7 @@ async function notifySubscribers(repo: Repo, orgId: string, ev: Event, entitleme
 /** A manual incident update (investigating → identified → … → resolved) goes to the same subscribers. */
 export async function notifyIncidentUpdate(
   repo: Repo,
-  inc: { organizationId: string; monitorId: string | null; projectId?: string | null; auto?: boolean; title: string },
+  inc: { organizationId: string; monitorId: string | null; projectId: string; auto?: boolean; title: string },
   update: { status: string; body: string },
   entitlements: Entitlements = unmetered,
 ) {
@@ -760,7 +951,7 @@ export async function notifyIncidentUpdate(
     ({ send: subs } = await subscriberAllowance(entitlements, inc.organizationId, await repo.subscribersFor(inc.organizationId, inc.monitorId, inc.projectId)));
   } catch {
     // The update is already saved. Fail closed without turning a notification outage into a retry of the update.
-    console.error("incident update subscriber policy unavailable");
+    log.error("incident update subscriber policy unavailable");
     return;
   }
   const label = (lang: Lang) => tr(lang, update.status === "resolved" ? "Resolved" : update.status[0].toUpperCase() + update.status.slice(1));
@@ -769,7 +960,7 @@ export async function notifyIncidentUpdate(
     title: (lang) => `${label(lang)}: ${inc.title}`,
     body: () => update.body,
     badge: (lang) => ({ label: label(lang), tone: update.status === "resolved" ? "up" : update.status === "investigating" ? "down" : "warn" }),
-  }).catch((e) => console.error("incident update notify failed", e));
+  }).catch((e) => log.error("incident update notify failed", e));
 }
 
 /** How many times a reminder whose every mail failed is handed back before it is given up on. */
@@ -789,9 +980,9 @@ export async function sendMaintenanceReminders(repo: Repo, entitlements: Entitle
     } catch {
       // A temporary policy outage is not a denial. Send nothing, return this claim within the same bounded
       // retry budget as mail failures, and continue so one page cannot strand the rest of the claimed batch.
-      console.error("maintenance subscriber policy unavailable");
+      log.error("maintenance subscriber policy unavailable");
       const retry = await repo.withinLimit(`maint-reminder:${r.window.id}:${r.page.id}`, REMINDER_ATTEMPTS, 24 * 3600).catch(() => false);
-      if (retry) await repo.releaseMaintenanceReminder(r.window.id, r.page.id).catch((e) => console.error("maintenance reminder release failed", e));
+      if (retry) await repo.releaseMaintenanceReminder(r.window.id, r.page.id).catch((e) => log.error("maintenance reminder release failed", e));
       continue;
     }
     // the plan allows no more mail: nothing to send and nothing to retry, so the claim stays
@@ -801,11 +992,11 @@ export async function sendMaintenanceReminders(repo: Repo, entitlements: Entitle
       title: (lang) => tr(lang, "Scheduled maintenance: {name}", { name: r.window.name }),
       body: (lang) => `${tr(lang, "Scheduled maintenance for {title} starts soon. Checks keep running, but alerts are paused while it lasts.", { title: r.page.title })}\n\n${tr(lang, "Starts")}: ${utc(r.window.startsAt)}\n${tr(lang, "Ends")}: ${utc(r.window.endsAt)}`,
       badge: (lang) => ({ label: tr(lang, "Scheduled"), tone: "neutral" }),
-    }).catch((e) => { console.error("maintenance reminder failed", e); return null; });
+    }).catch((e) => { log.error("maintenance reminder failed", e); return null; });
     if (sent && sent.failed < sent.total) continue;
     // every mail failed: hand the claim back for another try, up to REMINDER_ATTEMPTS times
     const retry = await repo.withinLimit(`maint-reminder:${r.window.id}:${r.page.id}`, REMINDER_ATTEMPTS, 24 * 3600).catch(() => false);
-    if (retry) await repo.releaseMaintenanceReminder(r.window.id, r.page.id).catch((e) => console.error("maintenance reminder release failed", e));
+    if (retry) await repo.releaseMaintenanceReminder(r.window.id, r.page.id).catch((e) => log.error("maintenance reminder release failed", e));
   }
 }
 
@@ -816,8 +1007,32 @@ export async function mcpSubscriberRecipient(token: string): Promise<string> {
 }
 
 /** One already-leased durable task. Throws on transient errors so the task remains retriable. */
-export async function deliverMcpAlertTask(repo: Repo, task: McpAlertTask, entitlements: Entitlements, pushed: PushedDevices = new Map()) {
-  const current = await repo.incidentDetail(task.organizationId, task.event.incident.id);
+export async function deliverMcpAlertTask(repo: Repo, task: DurableAlertTask, entitlements: Entitlements, pushed: PushedDevices = new Map()) {
+  if (task.event.kind === "monitor.changed") {
+    if (!task.channelId) throw new Skipped("skipped: field changes only notify workspace channels");
+    const channels = await repo.channelsToAlert(task.organizationId, { channelIds: [task.channelId], projectId: task.event.monitor.projectId, withDisabled: true });
+    const channel = channels.find(channel => channel.id === task.channelId);
+    if (!channel?.enabled) throw new Skipped("skipped: channel removed or disabled");
+    if (entitlements.allowAlertChannel && await entitlements.allowAlertChannel(task.organizationId, {
+      projectId: task.event.monitor.projectId, monitorId: task.monitorId, incidentId: null,
+      kind: "monitor.changed", at: task.createdAt, channelId: channel.id,
+    }) !== true) throw new Skipped("skipped: not selected by alert routing policy");
+    if (channel.type === "email") {
+      if (task.quotaDecision === "denied") throw new Skipped(SKIPPED);
+      if (task.quotaDecision !== "granted") {
+        if (!(await repo.markMcpAlertQuota(task.id, task.leaseToken))) throw new Error("Alert lease lost");
+        const decision = (await withinEmails(entitlements, task.organizationId, [task])).skipped ? "denied" : "granted";
+        if (!(await repo.settleMcpAlertQuota(task.id, task.leaseToken, decision))) throw new Error("Quota decision not persisted");
+        if (decision === "denied") throw new Skipped(SKIPPED);
+      }
+    }
+    if (!(await repo.renewMcpAlertLease(task.id, task.leaseToken))) throw new Error("Alert lease lost");
+    const { fieldChangeNotice } = await import("./field-change-alerts");
+    const lang = await languageFor(repo, channel);
+    await deliverNotice(channel, fieldChangeNotice(task.event, task.id, lang), lang, repo, pushed);
+    return;
+  }
+  const current = await repo.incidentDetail(task.organizationId, task.event.incident.id, null);
   if (!current) throw new Skipped("skipped: incident removed");
   if ((task.event.kind === "incident.opened" && current.incident.resolvedAt) || (task.event.kind === "incident.resolved" && !current.incident.resolvedAt)) throw new Skipped("skipped: incident changed before delivery");
   const ev = await withProject(repo, task.organizationId, { ...task.event, incident: {

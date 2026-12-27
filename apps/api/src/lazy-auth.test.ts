@@ -16,7 +16,8 @@ describe("per-request auth", () => {
   it("is not built for requests that do not use it", async () => {
     built.count = 0;
     const app = createApp(openDatabase);
-    expect((await app.fetch(new Request("https://uptime.example/api/health"), env, ctx)).status).toBe(200);
+    // /api/live is the process-only endpoint: it answers without touching the (dead) database or auth
+    expect((await app.fetch(new Request("https://uptime.example/api/live"), env, ctx)).status).toBe(200);
     expect((await app.fetch(new Request("https://uptime.example/api/auth-providers"), env, ctx)).status).toBe(200);
     expect(built.count).toBe(0);
   });

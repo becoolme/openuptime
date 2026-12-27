@@ -1,13 +1,15 @@
 import { adoptProject, backToAll } from "../lib/nav";
 import { t } from "../lib/i18n";
 import { fmtTime } from "../lib/time";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { ago, api, type Incident } from "../lib/api";
 import { deliveryReason, deliveryState, stateClass } from "../lib/delivery";
 import IncidentDiagnosis from "./IncidentDiagnosis";
 import Segmented from "@openuptime/ui/segmented";
 import { SkeletonPage } from "./Skeleton";
+import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
+import { errorMessage } from "../lib/errors";
 
 const KIND: Record<string, string> = { "incident.opened": "Down alert", "incident.resolved": "Recovery alert", "incident.reminder": "Reminder", "incident.escalated": "Escalation", "incident.muted": "Down alert muted" };
 
@@ -34,15 +36,57 @@ export default function IncidentDetail({ id }: { id: string }) {
   const [faReason, setFaReason] = useState("");
   const [faOpen, setFaOpen] = useState(false);
   const [faBusy, faRun] = useBusy();
-  const load = () => api.incident(id).then((i) => { adoptProject(i.projectId); setInc(i); setStatus(i.status === "resolved" ? "resolved" : i.status); setRootCause(i.rootCause ?? ""); setPostmortem(i.postmortem ?? ""); setPublish(!!i.postmortemPublishedAt); });
-  useEffect(() => { load(); }, [id]);
-  if (!inc) return <SkeletonPage back={{ href: "/app/incidents", label: t("← Incidents") }} kpis={0} cards={2} />;
+  const [problem, setProblem] = useState<{ kind: LoadProblemKind; message: string } | null>(null);
+  const request = useRef(0);
+  const load = async (refresh = false) => {
+    const ask = ++request.current;
+    try {
+      const i = await api.incident(id);
+      if (ask !== request.current) return false;
+      adoptProject(i.projectId);
+      setInc(i);
+      setStatus(i.status === "resolved" ? "resolved" : i.status);
+      setRootCause(i.rootCause ?? "");
+      setPostmortem(i.postmortem ?? "");
+      setPublish(!!i.postmortemPublishedAt);
+      setProblem(null);
+      return true;
+    } catch (e) {
+      if (ask !== request.current) return false;
+      const message = errorMessage(e);
+      const kind = loadProblemKind(e);
+      if (refresh && kind !== "not-found") setErr(message);
+      else {
+        if (kind === "not-found") setInc(null);
+        setProblem({ kind, message });
+      }
+      return false;
+    }
+  };
+  useEffect(() => {
+    setInc(null);
+    setProblem(null);
+    setErr("");
+    void load();
+    return () => { request.current++; };
+  }, [id]);
+  if (!inc) {
+    if (problem) return (
+      <LoadProblem
+        back={{ href: "/app/incidents", label: t("← Incidents") }}
+        title={problem.kind === "not-found" ? t("Incident not found") : t("Could not load this incident")}
+        message={problem.kind === "not-found" ? t("It may have been deleted, or it is outside the active project.") : problem.message}
+        onRetry={() => { setProblem(null); void load(); }}
+      />
+    );
+    return <SkeletonPage back={{ href: "/app/incidents", label: t("← Incidents") }} kpis={0} cards={2} />;
+  }
 
   const resolved = inc.status === "resolved";
   const post = (s: Incident["status"], text: string, hidden = false) =>
     run(async () => {
       setErr("");
-      try { await api.postUpdate(id, { status: s, body: text, visibility: hidden ? "internal" : "public" }); setBody(""); setInternal(false); window.dispatchEvent(new Event("ou:changed")); await load(); } catch (x) { setErr((x as Error).message); }
+      try { await api.postUpdate(id, { status: s, body: text, visibility: hidden ? "internal" : "public" }); setBody(""); setInternal(false); window.dispatchEvent(new Event("ou:changed")); await load(true); } catch (x) { setErr(errorMessage(x)); }
     });
   // a resolution is what subscribers are mailed about, so it is always public
   const hidden = internal && status !== "resolved";
@@ -50,11 +94,11 @@ export default function IncidentDetail({ id }: { id: string }) {
   const falseAlarm = !!inc.falseAlarmAt;
   const markFalseAlarm = () => faRun(async () => {
     setErr("");
-    try { await api.markFalseAlarm(id, faReason.trim()); setFaOpen(false); setFaReason(""); await load(); } catch (x) { setErr((x as Error).message); }
+    try { await api.markFalseAlarm(id, faReason.trim()); setFaOpen(false); setFaReason(""); await load(true); } catch (x) { setErr(errorMessage(x)); }
   });
   const clearFalseAlarm = () => faRun(async () => {
     setErr("");
-    try { await api.clearFalseAlarm(id); await load(); } catch (x) { setErr((x as Error).message); }
+    try { await api.clearFalseAlarm(id); await load(true); } catch (x) { setErr(errorMessage(x)); }
   });
 
   return (
@@ -64,7 +108,7 @@ export default function IncidentDetail({ id }: { id: string }) {
         <h1 className="serif">{inc.title}</h1>
         <span className={`pill ${resolved ? "resolved" : "down"}`}>{t(inc.status)}</span>
         <div className="dh-acts">
-          {!inc.acknowledgedAt && !resolved && <button className="btn" disabled={acking} onClick={() => ack(() => api.ack(id).then(load).catch((e: Error) => setErr(e.message)))}>{acking ? t("Acknowledging…") : t("Acknowledge")}</button>}
+          {!inc.acknowledgedAt && !resolved && <button className="btn" disabled={acking} onClick={() => ack(() => api.ack(id).then(() => load(true)).catch((e: unknown) => setErr(errorMessage(e))))}>{acking ? t("Acknowledging…") : t("Acknowledge")}</button>}
           {!resolved && <button className="btn primary" disabled={busy} onClick={() => post("resolved", body.trim() || t("This incident has been resolved."))}>{t("Resolve")}</button>}
         </div>
       </div>
@@ -75,7 +119,7 @@ export default function IncidentDetail({ id }: { id: string }) {
         {inc.auto && <span className="chip">{t("Auto-detected")}</span>}
         {falseAlarm && <span className="chip">{t("False alarm")}</span>}
       </div>
-      {err && <p className="err">{err}</p>}
+      {err && <p className="err" role="alert">{err}</p>}
       <div className="cols">
         <div className="col">
           <form className="card cc" onSubmit={(e) => { e.preventDefault(); post(status, body, hidden); }}>
@@ -106,7 +150,7 @@ export default function IncidentDetail({ id }: { id: string }) {
             e.preventDefault();
             setSaved(false);
             save(async () => {
-              try { await api.saveWriteUp(id, { rootCause: rootCause.trim() || null, postmortem: postmortem.trim() || null, publishPostmortem: publish }); setSaved(true); await load(); } catch (x) { setErr((x as Error).message); }
+              try { await api.saveWriteUp(id, { rootCause: rootCause.trim() || null, postmortem: postmortem.trim() || null, publishPostmortem: publish }); setSaved(true); await load(true); } catch (x) { setErr(errorMessage(x)); }
             });
           }}>
             <div className="cc-h"><h3>{t("Root cause and postmortem")}</h3><span className="faint" style={{ fontSize: 13 }}>{t("Private until you publish it")}</span></div>

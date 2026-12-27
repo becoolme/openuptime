@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { configureProbes, isRegionConfigured, parseProbeRegions, availableRegions, combine, measure, runInRegion } from "./probes";
 import { signProbe, verifyProbe } from "./probe-protocol";
 import { effectiveRegions } from "./regions";
@@ -110,5 +110,25 @@ describe("measure and runInRegion", () => {
     const out = await measure(m);
     expect(out.results).toHaveLength(1);
     expect(out.results[0].region).toBe("auto");
+  });
+  it("puts a fresh nonce into every signed probe body", async () => {
+    configureProbes({ PROBE_REGIONS: '{"test":"https://probe.example.com/"}', PROBE_SECRET: "fixture" });
+    const bodies: string[] = [];
+    vi.stubGlobal("fetch", async (_url: unknown, init?: RequestInit) => {
+      if (init?.body) bodies.push(String(init.body));
+      return Response.json({ ok: true });
+    });
+    try {
+      const input = { type: "http" as const, target: "https://example.com/", method: "GET", expectedStatus: 200, timeoutMs: 1000 };
+      expect(await runInRegion("test", input)).toMatchObject({ outcome: { ok: true } });
+      expect(await runInRegion("test", input)).toMatchObject({ outcome: { ok: true } });
+      const nonces = bodies.map((body) => (JSON.parse(body) as { nonce?: string }).nonce);
+      expect(nonces).toHaveLength(2);
+      for (const nonce of nonces) expect(nonce).toMatch(/^[0-9a-f-]{36}$/);
+      expect(nonces[0]).not.toBe(nonces[1]);
+    } finally {
+      vi.unstubAllGlobals();
+      configureProbes({});
+    }
   });
 });

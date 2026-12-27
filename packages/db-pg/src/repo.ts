@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import {
   DEFAULT_ALERT_LOG_DAYS,
   PUSH_DEVICE_STALE_DAYS,
@@ -16,7 +17,9 @@ import {
   type Repo,
   type ImportResult,
   type Scope,
-  type McpAlertTask,
+  type DurableAlertTask,
+  type NewMcpAlertTask,
+  type NewFieldAlertTask,
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
@@ -40,6 +43,13 @@ const alertingOf = (p: AlertingRow & { alertingCustom: boolean }, ws: AlertingRo
 
 const inScope = (scope: Scope, col: Parameters<typeof inArray>[0]): SQL | undefined => (scope ? inArray(col, scope) : undefined);
 
+/** The monitor named for an incident is not in that incident's workspace. */
+class IncidentMonitorMissingError extends Error {
+  constructor() {
+    super("incident monitor missing");
+  }
+}
+
 /** True when the last "resolved" update of the incident was written by a person (not by the checks); survives the account being deleted. */
 const resolvedByPerson = (incidentId: Parameters<typeof inArray>[0]): SQL =>
   sql`coalesce((select u.by_person from incident_update u where u.incident_id = ${incidentId} and u.status = 'resolved' order by u.created_at desc limit 1), false)`;
@@ -52,6 +62,32 @@ const notMcpOutbox = sql`not exists (select 1 from mcp_alert_outbox q where q.id
 
 /** Seconds into its interval at which a monitor is checked: stable per monitor, spread evenly across monitors. */
 const phaseSec = sql`mod(('x' || substr(md5(${schema.monitor.id}::text), 1, 8))::bit(32)::bigint, ${schema.monitor.intervalSec})`;
+
+/** Legacy MCP and independent HTTP notifications share recipient leases, quotas and retry history. */
+async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldAlertTask)[]) {
+  if (!tasks.length) return;
+  // Deterministic IDs make retries idempotent without serializing thousands of subscriber inserts.
+  const pending = await Promise.all(tasks.map(async task => ({ ...task, id: await mcpTaskId(task.eventKey, task.recipient) })));
+  pending.sort((a, b) => a.id.localeCompare(b.id));
+  const ids = [...new Set(tasks.flatMap(task => task.channelId ? [task.channelId] : []))];
+  const channels = ids.length ? await db.select({ id: schema.alertChannel.id, orgId: schema.alertChannel.organizationId, name: schema.alertChannel.name, type: schema.alertChannel.type })
+    .from(schema.alertChannel).where(inArray(schema.alertChannel.id, ids)) : [];
+  const byId = new Map(channels.map(channel => [channel.id, channel]));
+  await db.transaction(async tx => {
+    for (let offset = 0; offset < pending.length; offset += 200) {
+      const batch = pending.slice(offset, offset + 200);
+      await tx.insert(schema.alertDelivery).values(batch.map(task => {
+        const found = task.channelId ? byId.get(task.channelId) : undefined;
+        const channel = found?.orgId === task.organizationId ? found : undefined;
+        return { id: task.id, organizationId: task.organizationId, projectId: task.event.monitor.projectId, channelId: task.channelId,
+          channelName: channel?.name ?? (task.channelId ? "Removed channel" : "Status page subscriber"), channelType: channel?.type ?? "email",
+          kind: task.event.kind, incidentId: task.event.kind === "monitor.changed" ? null : task.event.incident.id, monitorName: task.event.monitor.name, ok: false, status: "pending" as const, attempts: 0 };
+      })).onConflictDoNothing({ target: schema.alertDelivery.id });
+      await tx.insert(schema.mcpAlertOutbox).values(batch.map(task => ({ ...task, deliveryId: task.id })))
+        .onConflictDoNothing({ target: [schema.mcpAlertOutbox.eventKey, schema.mcpAlertOutbox.recipient] });
+    }
+  });
+}
 
 /** Postgres implementation of the storage contract, on drizzle + postgres.js. */
 export function createRepo(db: DbExecutor): Repo {
@@ -76,17 +112,10 @@ export function createRepo(db: DbExecutor): Repo {
     return r.map((x) => x.id);
   }
 
-  /** The project a page belongs to; a page without one falls back to the workspace's oldest project, as incident numbering does. */
-  async function pageProjectId(page: { organizationId: string; projectId: string | null }) {
-    if (page.projectId) return page.projectId;
-    const [p] = await db.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, page.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
-    return p?.id ?? null;
-  }
-
   /** Incidents shown on a page: those of its own monitors, plus manual ones (no monitor) of the page's own project. */
-  function pageScope(orgId: string, projectId: string | null, monitorIds: string[] | SQLWrapper) {
+  function pageScope(orgId: string, projectId: string, monitorIds: string[] | SQLWrapper) {
     // declared by hand for the whole project; an automatic incident whose monitor was deleted is not one
-    const manual = and(isNull(schema.incident.monitorId), eq(schema.incident.auto, false), projectId ? eq(schema.incident.projectId, projectId) : isNull(schema.incident.projectId));
+    const manual = and(isNull(schema.incident.monitorId), eq(schema.incident.auto, false), eq(schema.incident.projectId, projectId));
     const own = Array.isArray(monitorIds) ? (monitorIds.length ? inArray(schema.incident.monitorId, monitorIds) : undefined) : inArray(schema.incident.monitorId, monitorIds);
     return and(eq(schema.incident.organizationId, orgId), own ? or(manual, own) : manual);
   }
@@ -114,20 +143,42 @@ export function createRepo(db: DbExecutor): Repo {
   async function allocateNumber(tx: Tx, inc: { organizationId: string; monitorId?: string | null; projectId?: string | null }) {
     let projectId = inc.projectId ?? null;
     if (inc.monitorId) {
-      const [m] = await tx.select({ projectId: schema.monitor.projectId }).from(schema.monitor).where(eq(schema.monitor.id, inc.monitorId));
-      projectId = m?.projectId ?? projectId;
+      const [m] = await tx
+        .select({ projectId: schema.monitor.projectId })
+        .from(schema.monitor)
+        .where(and(eq(schema.monitor.id, inc.monitorId), eq(schema.monitor.organizationId, inc.organizationId)));
+      if (!m) throw new IncidentMonitorMissingError();
+      projectId = m.projectId;
+    }
+    if (projectId) {
+      const [owned] = await tx
+        .select({ id: schema.project.id })
+        .from(schema.project)
+        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, inc.organizationId)));
+      if (!owned) throw new Error("incident project missing");
+      projectId = owned.id;
     }
     if (!projectId) {
-      const [p] = await tx.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, inc.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
-      projectId = p?.id ?? null;
+      const oldest = () => tx.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, inc.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
+      [projectId] = await oldest().then((r) => r.map((x) => x.id));
+      if (!projectId) {
+        // Every workspace normally has its first project already; create it inside this transaction when an old or manually
+        // assembled workspace does not, rather than writing an incident no project can own.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"project:" + inc.organizationId}))`);
+        [projectId] = await oldest().then((r) => r.map((x) => x.id));
+        if (!projectId) {
+          const [created] = await tx.insert(schema.project).values({ organizationId: inc.organizationId, name: "Default" }).returning({ id: schema.project.id });
+          projectId = created.id;
+        }
+      }
     }
-    if (!projectId) return { projectId: null, number: null };
     const [p] = await tx
       .update(schema.project)
       .set({ incidentSeq: sql`${schema.project.incidentSeq} + 1` })
       .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, inc.organizationId)))
       .returning({ n: schema.project.incidentSeq });
-    return p ? { projectId, number: p.n } : { projectId: null, number: null };
+    if (!p) throw new Error("incident project missing");
+    return { projectId, number: p.n };
   }
 
   /** Count one run in the monitor's hourly rollup. */
@@ -151,6 +202,90 @@ export function createRepo(db: DbExecutor): Repo {
           latencyN: sql`${schema.checkRollup.latencyN} + ${latencyMs == null ? 0 : 1}`,
         },
       });
+  }
+
+  /**
+   * The lock every path that can raise a workspace's active-monitor count takes (create, import, resume), so the
+   * count it checks and the writes that follow stay atomic against each other.
+   */
+  const monitorCapLock = async (tx: Tx, orgId: string) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"monitor-cap:" + orgId}))`);
+  };
+
+  /** Active monitors as the plan cap counts them: not paused, and not a server's own monitor. Callers hold `monitorCapLock`. */
+  async function countedMonitors(tx: Tx, orgId: string) {
+    const [{ n }] = await tx
+      .select({ n: count() })
+      .from(schema.monitor)
+      .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.status} <> 'paused'`, sql`${schema.monitor.id} not in (select monitor_id from server where organization_id = ${orgId} and monitor_id is not null)`));
+    return n;
+  }
+
+  /**
+   * The body of `updateMonitor`, on a caller's transaction so the cap check can share it. With `maxActive` set, a
+   * patch that would start counting a monitor that does not count yet is refused under the row lock, before any write.
+   */
+  async function applyMonitorPatch(tx: Tx, orgId: string, id: string, scope: Scope, patch: Parameters<Repo["updateMonitor"]>[3], maxActive?: number | null) {
+    const [current] = await tx.select().from(schema.monitor)
+      .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId))).for("update");
+    if (!current) return null;
+    if (maxActive !== undefined && maxActive !== null) {
+      const [server] = await tx.select({ id: schema.server.id }).from(schema.server).where(and(eq(schema.server.monitorId, id), eq(schema.server.organizationId, orgId)));
+      const before = current.status !== "paused" && !server;
+      const afterStatus = patch.status ?? (patch.paused === true ? "paused" : patch.paused === false && current.status === "paused" ? "pending" : current.status);
+      if (!before && afterStatus !== "paused" && !server) {
+        const active = await countedMonitors(tx, orgId);
+        if (active + 1 > maxActive) return { limit: { active, max: maxActive } };
+      }
+    }
+    // Only actual changes to measurement or freshness invalidate observation coverage.
+    const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
+    const effective = { ...patch };
+    if (patch.mcpConfig && patch.mcpConfig.oauth === undefined) {
+      // Retain the locked current token: the form may predate an OAuth refresh rotation.
+      effective.mcpConfig = { ...patch.mcpConfig, oauth: current.mcpConfig?.oauth ?? null };
+    } else if (patch.mcpConfig?.oauth?.mode === "refresh_token" && !patch.mcpConfig.oauth.refreshToken) {
+      // Clients never echo the rotating token back (a copy is stale after the next check): an omitted one means
+      // "keep the stored token", read here under the row lock so a concurrent rotation is never overwritten.
+      const stored = current.mcpConfig?.oauth;
+      const { refreshToken: _omitted, ...oauth } = patch.mcpConfig.oauth;
+      effective.mcpConfig = { ...patch.mcpConfig, oauth: stored?.mode === "refresh_token" && stored.refreshToken ? { ...oauth, refreshToken: stored.refreshToken } : oauth };
+    }
+    if (patch.paused !== undefined && !changedPause) {
+      // The route derives these controls from paused; repeating the current value is not a resume.
+      delete effective.status;
+      delete effective.nextCheckAt;
+    }
+    const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
+    const comparable = (key: string, value: unknown) => JSON.stringify(
+      key === "regions" && Array.isArray(value) ? [...value].sort()
+        : key === "mcpConfig" ? comparableMcpConfig(value as import("@openuptime/repo").McpConfig | null | undefined) : value,
+      (_name, part) => part && typeof part === "object" && !Array.isArray(part)
+        ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part,
+    );
+    const changed = Object.entries(effective).some(([key, value]) => measured.includes(key)
+      && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+    const resetExpiry = (effective.target !== undefined && effective.target !== current.target) || (effective.domainExpiryWarnDays !== undefined && effective.domainExpiryWarnDays !== current.domainExpiryWarnDays);
+    // The baseline is approval of this server's contract, not of a probe's arguments or assertions.
+    // Editing a check (including switching schema checks off/on) must not silently approve a changed schema.
+    const resetMcpBaseline = current.type === "mcp" && Object.entries(effective).some(([key, value]) => ["target", "headers"].includes(key)
+      && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+    const resetMcpObservation = resetMcpBaseline || (current.type === "mcp" && effective.mcpConfig !== undefined
+      && comparable("mcpConfig", effective.mcpConfig) !== comparable("mcpConfig", current.mcpConfig));
+    // Field values depend on what is requested, not on when or where: pausing, the interval or regions keep the
+    // baseline, so a change made while paused is still reported on the first check after resuming.
+    const resetFieldBaseline = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key)
+      && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+      .where(eq(schema.monitor.id, id)).returning();
+    if (changed) {
+      const at = await coverageTime(tx, id);
+      await tx.insert(schema.monitorObservation).values({
+        monitorId: id, observedAt: at,
+        state: row.paused ? "paused" : "unknown", revision: row.coverageRevision,
+      });
+    }
+    return row;
   }
 
   const repo: Repo = {
@@ -197,7 +332,7 @@ export function createRepo(db: DbExecutor): Repo {
       await db
         .insert(schema.oauthResource)
         .values({ id: crypto.randomUUID(), identifier, name, allowedScopes: scopes, createdAt: now, updatedAt: now })
-        .onConflictDoUpdate({ target: schema.oauthResource.identifier, set: { allowedScopes: scopes, updatedAt: now }, setWhere: sql`${schema.oauthResource.allowedScopes} is distinct from ${sql.raw(`array[${scopes.map((x) => `'${x.replace(/'/g, "''")}'`).join(",")}]::text[]`)}` });
+        .onConflictDoUpdate({ target: schema.oauthResource.identifier, set: { allowedScopes: scopes, updatedAt: now }, setWhere: sql`${schema.oauthResource.allowedScopes} is distinct from ${sql.param(scopes, schema.oauthResource.allowedScopes)}::text[]` });
     },
     async workspacesOf(userId) {
       return db
@@ -268,8 +403,8 @@ export function createRepo(db: DbExecutor): Repo {
     async counts(o, p) {
       const r = await rows<Record<string, number>>(db.execute(sql`select
         (select count(*)::int from monitor where organization_id = ${o} and project_id = ${p}) as monitors,
-        (select count(*)::int from incident i left join monitor m on m.id = i.monitor_id
-           where i.organization_id = ${o} and i.status <> 'resolved' and (m.project_id = ${p} or i.monitor_id is null)) as incidents,
+        (select count(*)::int from incident i
+           where i.organization_id = ${o} and i.status <> 'resolved' and i.project_id = ${p}) as incidents,
         (select count(*)::int from status_page where organization_id = ${o} and project_id = ${p}) as "status-pages",
         (select count(*)::int from alert_channel where organization_id = ${o} and (project_id = ${p} or project_id is null)) as alerting`));
       return r[0] as never;
@@ -311,11 +446,14 @@ export function createRepo(db: DbExecutor): Repo {
       for (const id of ids) await db.delete(schema.organization).where(eq(schema.organization.id, id));
     },
     async createPersonalWorkspace(w) {
-      await db.insert(schema.organization).values({ id: w.id, name: w.name, slug: w.slug, createdAt: new Date() });
-      await db.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: new Date() });
-      await ensureDefaultProject(w.id);
+      await db.transaction(async (tx) => {
+        const at = new Date();
+        await tx.insert(schema.organization).values({ id: w.id, name: w.name, slug: w.slug, createdAt: at });
+        await tx.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: at });
+        await tx.insert(schema.project).values({ organizationId: w.id, name: "Default" });
+      });
       // alerts need somewhere to go from the first monitor on: the owner's own address, when it is verified
-      await repo.addDefaultEmailChannels({ orgId: w.id }).catch((e) => console.error("default email channel failed", e));
+      await repo.addDefaultEmailChannels({ orgId: w.id }).catch((e) => log.error("default email channel failed", e));
     },
     async preferredWorkspace(userId) {
       const mine = await db
@@ -355,11 +493,10 @@ export function createRepo(db: DbExecutor): Repo {
           db.execute(sql`select project_id, count(*)::int as monitors, (count(*) filter (where status = 'down'))::int as down
             from monitor where organization_id = ${orgId} and project_id in (${ids}) group by project_id`),
         ),
-        // an incident belongs to the project that numbered it; one without falls back to its monitor's project
         rows<{ project_id: string; n: number }>(
-          db.execute(sql`select coalesce(i.project_id, m.project_id) as project_id, count(*)::int as n
-            from incident i left join monitor m on m.id = i.monitor_id
-            where i.organization_id = ${orgId} and i.status <> 'resolved' and coalesce(i.project_id, m.project_id) in (${ids}) group by 1`),
+          db.execute(sql`select i.project_id, count(*)::int as n
+            from incident i
+            where i.organization_id = ${orgId} and i.status <> 'resolved' and i.project_id in (${ids}) group by 1`),
         ),
       ]);
       return list.map((p) => {
@@ -393,14 +530,14 @@ export function createRepo(db: DbExecutor): Repo {
       const [first] = await db.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, orgId)).orderBy(asc(schema.project.createdAt)).limit(1);
       return first ? first.id : ensureDefaultProject(orgId);
     },
-    ensureDefaultProject,
 
     // ── monitors ───────────────────────────────────────────────────────────────
     async listMonitors(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);
       if (!ids.length) return [];
       const since = new Date(Date.now() - 864e5);
-      const [list, series] = await Promise.all([
+      const firstHour = new Date((Math.floor(Date.now() / 36e5) - 23) * 36e5);
+      const [list, series, hours] = await Promise.all([
         db
           .select({
             m: schema.monitor,
@@ -422,14 +559,30 @@ export function createRepo(db: DbExecutor): Repo {
               where m.organization_id = ${orgId} and m.project_id in (${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)}) and r.checked_at >= ${since.toISOString()}::timestamptz
             ) x where rn <= 30 order by monitor_id, rn desc`),
         ),
+        // the same rollups per hour, for the 24-hour uptime bars
+        db
+          .select({ monitorId: schema.checkRollup.monitorId, bucket: schema.checkRollup.bucket, total: schema.checkRollup.total, ok: schema.checkRollup.ok })
+          .from(schema.checkRollup)
+          .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkRollup.monitorId))
+          .where(and(eq(schema.monitor.organizationId, orgId), inArray(schema.monitor.projectId, ids), gte(schema.checkRollup.bucket, firstHour))),
       ]);
       const spark = new Map<string, (number | null)[]>();
       for (const r of series) (spark.get(r.monitor_id) ?? spark.set(r.monitor_id, []).get(r.monitor_id)!).push(r.latency_ms);
+      // 24 hourly slots, oldest first, the current hour last: the share of checks that passed, null for an hour without checks
+      const thisHour = Math.floor(Date.now() / 36e5);
+      const hourly = new Map<string, (number | null)[]>();
+      for (const r of hours) {
+        const slot = 23 - (thisHour - Math.floor(new Date(r.bucket).getTime() / 36e5));
+        if (slot < 0 || slot > 23 || !r.total) continue;
+        const row = hourly.get(r.monitorId) ?? hourly.set(r.monitorId, Array<number | null>(24).fill(null)).get(r.monitorId)!;
+        row[slot] = r.ok / r.total;
+      }
       return list.map(({ m, total, okCount, avgLatency }) => ({
         ...m,
         uptime24h: total ? Math.round((okCount / total) * 10000) / 100 : null,
         avgLatency24h: avgLatency,
         spark: spark.get(m.id) ?? [],
+        hourly: hourly.get(m.id) ?? Array<number | null>(24).fill(null),
       }));
     },
     exportMonitors: (orgId, projectId) =>
@@ -445,7 +598,12 @@ export function createRepo(db: DbExecutor): Repo {
         .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId)));
       return m ?? null;
     },
-    async monitorDetail(monitorId) {
+    async monitorDetail(orgId, monitorId, scope) {
+      const [owned] = await db
+        .select({ id: schema.monitor.id })
+        .from(schema.monitor)
+        .where(and(eq(schema.monitor.id, monitorId), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId)));
+      if (!owned) return null;
       const day = new Date(Date.now() - 864e5).toISOString();
       const week = new Date(Date.now() - 7 * 864e5).toISOString();
       const [results, statRows, p95Rows, incidents, regionRows] = await Promise.all([
@@ -471,7 +629,7 @@ export function createRepo(db: DbExecutor): Repo {
             from check_result where monitor_id = ${monitorId} and checked_at >= ${day}::timestamptz group by region order by region`),
         ),
       ]);
-      const st = { ...(statRows[0] ?? {}), ...(p95Rows[0] ?? {}) };
+      const st = { ...statRows[0], ...p95Rows[0] };
       const pct = (ok: number | null, n: number | null) => (n ? Math.round(((ok ?? 0) / n) * 10000) / 100 : null);
       return {
         results,
@@ -494,14 +652,25 @@ export function createRepo(db: DbExecutor): Repo {
       const [row] = await db.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
       return row;
     },
-    async createMonitors(orgId, projectId, inputs) {
-      if (inputs.length) await db.insert(schema.monitor).values(inputs.map((v) => ({ ...v, organizationId: orgId, projectId })));
+    async createMonitorWithinCap(orgId, projectId, input, maxActive) {
+      if (maxActive === null) {
+        const [row] = await db.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
+        return row;
+      }
+      return db.transaction(async (tx) => {
+        await monitorCapLock(tx, orgId);
+        const active = await countedMonitors(tx, orgId);
+        if (active + 1 > maxActive) return { limit: { active, max: maxActive } };
+        const [row] = await tx.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
+        return row;
+      });
     },
     async importMonitors(orgId, projectId, inputs, options) {
       return db.transaction(async (tx) => {
-        // A read-only preview never writes or reserves ids. Executions serialize within a workspace;
-        // the unique index remains a second safeguard against duplicate source identities.
-        if (!options.preview) await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"monitor-import:" + orgId}))`);
+        // A read-only preview never writes or reserves ids. Executions take the same per-workspace cap lock as
+        // single creates and resumes, so no path can raise the count past the cap under another; the unique index
+        // remains a second safeguard against duplicate source identities.
+        if (!options.preview) await monitorCapLock(tx, orgId);
         const existing = await tx.select({ id: schema.monitor.id, source: schema.monitor.importSource, sourceId: schema.monitor.importSourceId, name: schema.monitor.name, target: schema.monitor.target })
           .from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId)));
         const seen = new Map(existing.map((r) => [r.id as string, { name: r.name, target: r.target }]));
@@ -516,7 +685,7 @@ export function createRepo(db: DbExecutor): Repo {
         });
         const requested = results.filter((r) => r.status === "ready").length;
         if (options.maxActive !== null) {
-          const [{ n }] = await tx.select({ n: count() }).from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.status} <> 'paused'`));
+          const n = await countedMonitors(tx, orgId);
           if (requested && n + requested > options.maxActive) return { rows: results, limit: { active: n, max: options.maxActive, requested } };
         }
         if (!options.preview && requested) {
@@ -542,67 +711,29 @@ export function createRepo(db: DbExecutor): Repo {
       });
     },
     async updateMonitor(orgId, id, scope, patch) {
+      const row = await db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
+      return row && "limit" in row ? null : row; // no cap was passed, so a limit cannot occur
+    },
+    async updateMonitorWithinCap(orgId, id, scope, patch, maxActive) {
+      if (maxActive === null) return db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
       return db.transaction(async (tx) => {
-        const [current] = await tx.select().from(schema.monitor)
-          .where(and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId))).for("update");
-        if (!current) return null;
-        // Only actual changes to measurement or freshness invalidate observation coverage.
-        const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
-        const effective = { ...patch };
-        if (patch.mcpConfig && patch.mcpConfig.oauth === undefined) {
-          // Retain the locked current token: the form may predate an OAuth refresh rotation.
-          effective.mcpConfig = { ...patch.mcpConfig, oauth: current.mcpConfig?.oauth ?? null };
-        } else if (patch.mcpConfig?.oauth?.mode === "refresh_token" && !patch.mcpConfig.oauth.refreshToken) {
-          // Clients never echo the rotating token back (a copy is stale after the next check): an omitted one means
-          // "keep the stored token", read here under the row lock so a concurrent rotation is never overwritten.
-          const stored = current.mcpConfig?.oauth;
-          const { refreshToken: _omitted, ...oauth } = patch.mcpConfig.oauth;
-          effective.mcpConfig = { ...patch.mcpConfig, oauth: stored?.mode === "refresh_token" && stored.refreshToken ? { ...oauth, refreshToken: stored.refreshToken } : oauth };
-        }
-        if (patch.paused !== undefined && !changedPause) {
-          // The route derives these controls from paused; repeating the current value is not a resume.
-          delete effective.status;
-          delete effective.nextCheckAt;
-        }
-        const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "apiFlow", "headers", "wsMessage", "mcpConfig"];
-        const comparable = (key: string, value: unknown) => JSON.stringify(
-          key === "regions" && Array.isArray(value) ? [...value].sort()
-            : key === "mcpConfig" ? comparableMcpConfig(value as import("@openuptime/repo").McpConfig | null | undefined) : value,
-          (_name, part) => part && typeof part === "object" && !Array.isArray(part)
-            ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part,
-        );
-        const changed = Object.entries(effective).some(([key, value]) => measured.includes(key)
-          && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-        const resetExpiry = (effective.target !== undefined && effective.target !== current.target) || (effective.domainExpiryWarnDays !== undefined && effective.domainExpiryWarnDays !== current.domainExpiryWarnDays);
-        // The baseline is approval of this server's contract, not of a probe's arguments or assertions.
-        // Editing a check (including switching schema checks off/on) must not silently approve a changed schema.
-        const resetMcpBaseline = current.type === "mcp" && Object.entries(effective).some(([key, value]) => ["target", "headers"].includes(key)
-          && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-        const resetMcpObservation = resetMcpBaseline || (current.type === "mcp" && effective.mcpConfig !== undefined
-          && comparable("mcpConfig", effective.mcpConfig) !== comparable("mcpConfig", current.mcpConfig));
-        const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
-          .where(eq(schema.monitor.id, id)).returning();
-        if (changed) {
-          const at = await coverageTime(tx, id);
-          await tx.insert(schema.monitorObservation).values({
-            monitorId: id, observedAt: at,
-            state: row.paused ? "paused" : "unknown", revision: row.coverageRevision,
-          });
-        }
-        return row;
+        await monitorCapLock(tx, orgId);
+        return applyMonitorPatch(tx, orgId, id, scope, patch, maxActive);
       });
     },
     async deleteMonitor(orgId, id, scope) {
       const mine = and(eq(schema.monitor.id, id), eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId));
       await db.transaction(async (tx) => {
+        // Lock the monitor before its incidents, the same order a check result takes, so deletion cannot deadlock with one.
+        const [owned] = await tx.select({ id: schema.monitor.id }).from(schema.monitor).where(mine).for("update");
+        if (!owned) return;
         // an outage of a monitor that no longer exists can never recover, so it is closed here rather than left open
-        const owned = tx.select({ id: schema.monitor.id }).from(schema.monitor).where(mine);
-        const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: new Date() }).where(and(inArray(schema.incident.monitorId, owned), isNull(schema.incident.resolvedAt))).returning({ id: schema.incident.id });
+        const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: new Date() }).where(and(eq(schema.incident.monitorId, owned.id), isNull(schema.incident.resolvedAt))).returning({ id: schema.incident.id });
         // the timeline says why it ended, as it does when checks pass again
         if (closed.length) await tx.insert(schema.incidentUpdate).values(closed.map((inc) => ({ incidentId: inc.id, status: "resolved" as const, body: "The monitor was deleted." })));
         // a server's monitor is the server's offline alert: deleting it deletes the server too, never leaves it unwatched
-        await tx.delete(schema.server).where(inArray(schema.server.monitorId, owned));
-        await tx.delete(schema.monitor).where(mine);
+        await tx.delete(schema.server).where(eq(schema.server.monitorId, owned.id));
+        await tx.delete(schema.monitor).where(eq(schema.monitor.id, owned.id));
       });
     },
     async ownedMonitorIds(orgId, ids, scope) {
@@ -644,19 +775,6 @@ export function createRepo(db: DbExecutor): Repo {
         await tx.update(schema.monitor).set({ status, consecutiveSlow, statusChangedAt: at }).where(eq(schema.monitor.id, m.id));
         return resolved;
       });
-    },
-
-    async recordHeartbeatSuccess(id) {
-      const [row] = await db.update(schema.monitor).set({
-        // Decide from the locked current row. A later miss must not be overwritten by a delayed ping handler.
-        status: sql`case when ${schema.monitor.status} = 'down' then ${schema.monitor.status} else 'up'::monitor_status end`,
-        statusChangedAt: sql`case when ${schema.monitor.status} not in ('down', 'up') then now() else ${schema.monitor.statusChangedAt} end`,
-        consecutiveSuccesses: sql`least(${schema.monitor.consecutiveSuccesses} + 1, ${schema.monitor.recoveryThreshold})`,
-        consecutiveFailures: 0,
-        lastCheckedAt: new Date(),
-        nextCheckAt: sql`now() + make_interval(secs => ${schema.monitor.intervalSec} + ${schema.monitor.graceSec})`,
-      }).where(and(eq(schema.monitor.id, id), eq(schema.monitor.paused, false))).returning();
-      return row ?? null;
     },
 
     // ── checking ───────────────────────────────────────────────────────────────
@@ -789,6 +907,29 @@ export function createRepo(db: DbExecutor): Repo {
         await db.delete(t).where(and(eq(t.monitorId, snapshot.id), eq(t.leaseToken, leaseToken)));
       }
     },
+    async withMonitorResult(snapshot, apply) {
+      return db.transaction(async (tx) => {
+        const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
+          eq(schema.monitor.organizationId, snapshot.organizationId))).for("update");
+        if (!current) return null;
+        // Every result/state/incident write in apply uses this same transaction and row lock.
+        // The caller performs external notifications only after this promise commits.
+        return apply(createRepo(tx), current);
+      });
+    },
+    async withFieldResult(snapshot, apply) {
+      return db.transaction(async tx => {
+        const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
+          eq(schema.monitor.organizationId, snapshot.organizationId))).for("update");
+        if (!current || current.type !== "http" || current.paused || current.coverageRevision !== (snapshot.coverageRevision ?? 0)
+          || current.runGeneration !== (snapshot.runGeneration ?? 0)
+          || current.changeGeneration !== (snapshot.changeGeneration ?? 0)) return null;
+        return apply(createRepo(tx), current);
+      });
+    },
+    async setFieldBaseline(id, values, generation) {
+      await db.update(schema.monitor).set({ changeBaseline: values, changeGeneration: generation + 1 }).where(eq(schema.monitor.id, id));
+    },
     async withMcpResult(snapshot, apply) {
       return db.transaction(async (tx) => {
         const [current] = await tx.select().from(schema.monitor).where(and(eq(schema.monitor.id, snapshot.id),
@@ -896,30 +1037,8 @@ export function createRepo(db: DbExecutor): Repo {
         severity: row.mcp?.changes.length || row.mcp?.drift?.some(d => d.severity === "breaking") ? "breaking" : row.mcp?.drift?.some(d => d.severity === "warning") ? "warning" : "info",
         changes: row.mcp?.changes ?? [], drift: row.mcp?.drift ?? [] })) } satisfies McpHistory;
     },
-    async enqueueMcpAlerts(tasks) {
-      if (!tasks.length) return;
-      // Deterministic IDs make retries idempotent without serializing thousands of subscriber inserts.
-      const pending = await Promise.all(tasks.map(async task => ({ ...task, id: await mcpTaskId(task.eventKey, task.recipient) })));
-      pending.sort((a, b) => a.id.localeCompare(b.id));
-      const ids = [...new Set(tasks.flatMap(task => task.channelId ? [task.channelId] : []))];
-      const channels = ids.length ? await db.select({ id: schema.alertChannel.id, orgId: schema.alertChannel.organizationId, name: schema.alertChannel.name, type: schema.alertChannel.type })
-        .from(schema.alertChannel).where(inArray(schema.alertChannel.id, ids)) : [];
-      const byId = new Map(channels.map(channel => [channel.id, channel]));
-      await db.transaction(async tx => {
-        for (let offset = 0; offset < pending.length; offset += 200) {
-          const batch = pending.slice(offset, offset + 200);
-          await tx.insert(schema.alertDelivery).values(batch.map(task => {
-            const found = task.channelId ? byId.get(task.channelId) : undefined;
-            const channel = found?.orgId === task.organizationId ? found : undefined;
-            return { id: task.id, organizationId: task.organizationId, projectId: task.event.monitor.projectId, channelId: task.channelId,
-              channelName: channel?.name ?? (task.channelId ? "Removed channel" : "Status page subscriber"), channelType: channel?.type ?? "email",
-              kind: task.event.kind, incidentId: task.event.incident.id, monitorName: task.event.monitor.name, ok: false, status: "pending" as const, attempts: 0 };
-          })).onConflictDoNothing({ target: schema.alertDelivery.id });
-          await tx.insert(schema.mcpAlertOutbox).values(batch.map(task => ({ ...task, deliveryId: task.id })))
-            .onConflictDoNothing({ target: [schema.mcpAlertOutbox.eventKey, schema.mcpAlertOutbox.recipient] });
-        }
-      });
-    },
+    enqueueMcpAlerts: tasks => enqueueAlerts(db, tasks),
+    enqueueFieldAlerts: tasks => enqueueAlerts(db, tasks),
     async claimMcpAlerts(limit, monitorId, options) {
       const maxAttempts = Math.max(1, options?.maxAttempts ?? 3);
       return db.transaction(async tx => {
@@ -955,7 +1074,7 @@ export function createRepo(db: DbExecutor): Repo {
               ${monitorId ? sql`and q.monitor_id = ${monitorId}` : sql``}
               and not exists (select 1 from mcp_alert_outbox prior where prior.monitor_id = q.monitor_id and prior.recipient = q.recipient
                 and prior.sequence < q.sequence and prior.status in ('pending','leased'))
-            order by q.sequence limit ${Math.min(100, Math.max(1, limit))} for update of q skip locked)`)).returning() as McpAlertTask[];
+            order by q.sequence limit ${Math.min(100, Math.max(1, limit))} for update of q skip locked)`)).returning() as DurableAlertTask[];
       });
     },
     async finishMcpAlert(id, leaseToken, result) {
@@ -1004,8 +1123,8 @@ export function createRepo(db: DbExecutor): Repo {
         .where(
           and(
             eq(schema.maintenanceWindow.organizationId, m.organizationId),
-            // a window belongs to one project (null = the whole workspace); it never reaches another project's monitors
-            m.projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, m.projectId)) : isNull(schema.maintenanceWindow.projectId),
+            // a window belongs to one project and never reaches another project's monitors
+            eq(schema.maintenanceWindow.projectId, m.projectId),
             lte(schema.maintenanceWindow.startsAt, now),
             gte(schema.maintenanceWindow.endsAt, now),
             or(sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`, sql`${m.id} = any(${schema.maintenanceWindow.monitorIds})`),
@@ -1030,12 +1149,32 @@ export function createRepo(db: DbExecutor): Repo {
       await db.delete(schema.checkRollup).where(lte(schema.checkRollup.bucket, new Date(Date.now() - ROLLUP_RETENTION_DAYS * 864e5)));
       // counters only matter within their window (the longest is an hour)
       await db.execute(sql`delete from rate_limit where window_start < now() - interval '1 day'`);
+      // idempotency claims are replayable for a day (see claimIdempotencyKey); older ones have served their purpose
+      await db.delete(schema.idempotencyKey).where(lt(schema.idempotencyKey.createdAt, new Date(Date.now() - 864e5)));
       await db.execute(sql`delete from alert_delivery d
         where d.created_at < now() - make_interval(days => coalesce((select s.alert_log_retention_days from workspace_setting s where s.organization_id = d.organization_id), ${DEFAULT_ALERT_LOG_DAYS}))
           and not exists (select 1 from mcp_alert_outbox q where q.delivery_id = d.id and q.status in ('pending', 'leased'))`);
       // a phone that has not opened the app (which re-registers on launch) for half a year is gone or has a stale token
       await db.delete(schema.pushDevice).where(lte(schema.pushDevice.lastSeenAt, new Date(Date.now() - PUSH_DEVICE_STALE_DAYS * 864e5)));
       await purgeServerMetrics(db);
+    },
+    async claimPeriodicWork(key, o) {
+      // rate_limit doubles as a tiny lease table here: count 1 means leased, with window_start holding the lease
+      // deadline; count 0 means idle, with window_start holding the last successful finish. The conflict UPDATE's
+      // WHERE is what makes concurrent workers disagree without overwriting one another.
+      const rows = await db.execute(sql`
+        insert into rate_limit (key, window_start, count)
+        values (${key}, now() + make_interval(secs => ${o.leaseSec}), 1)
+        on conflict (key) do update set
+          window_start = now() + make_interval(secs => ${o.leaseSec}),
+          count = 1
+        where (rate_limit.count = 0 and rate_limit.window_start <= now() - make_interval(secs => ${o.windowSec}))
+           or (rate_limit.count = 1 and rate_limit.window_start <= now())
+        returning key`);
+      return rows.length > 0;
+    },
+    async finishPeriodicWork(key, ok) {
+      await db.execute(sql`update rate_limit set count = 0, window_start = case when ${ok} then now() else 'epoch'::timestamptz end where key = ${key}`);
     },
     async withinLimit(key, limit, windowSec) {
       const t = schema.rateLimit;
@@ -1060,38 +1199,42 @@ export function createRepo(db: DbExecutor): Repo {
     async listIncidents(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);
       if (!ids.length) return [];
-      const r = await db
-        .select({ i: schema.incident, monitorName: schema.monitor.name })
-        .from(schema.incident)
-        .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
-        // an incident belongs to the project that numbered it; one without (it predates numbering) falls back to its monitor
-        .where(and(eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, ids), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, ids), isNull(schema.incident.monitorId))))))
-        .orderBy(desc(schema.incident.startedAt))
-        .limit(100);
+      const inScope = and(eq(schema.incident.organizationId, orgId), inArray(schema.incident.projectId, ids));
+      const query = (open: boolean, limit: number) =>
+        db
+          .select({ i: schema.incident, monitorName: schema.monitor.name })
+          .from(schema.incident)
+          .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
+          .where(open ? and(inScope, isNull(schema.incident.resolvedAt)) : inScope)
+          .orderBy(desc(schema.incident.startedAt))
+          .limit(limit);
+      // the newest 100, plus every open one older than those, so a client never has to page to find what is still open
+      const [recent, open] = await Promise.all([query(false, 100), query(true, 500)]);
+      const seen = new Set(recent.map((x) => x.i.id));
+      const r = recent.concat(open.filter((x) => !seen.has(x.i.id)));
       return r.map((x) => ({ ...x.i, monitorName: x.monitorName }));
     },
     async incidentVisible(orgId, id, scope) {
-      if (!scope) return true;
       const [row] = await db
         .select({ id: schema.incident.id })
         .from(schema.incident)
-        .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
-        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, scope), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, scope), isNull(schema.incident.monitorId))))));
+        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId), scope ? inArray(schema.incident.projectId, scope) : undefined));
       return !!row;
     },
-    async incidentDetail(orgId, id) {
+    async incidentDetail(orgId, id, scope) {
+      if (!(await repo.incidentVisible(orgId, id, scope))) return null;
       const [inc] = await db.select().from(schema.incident).where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)));
       if (!inc) return null;
-      const [updates, monitor, assignee, checks] = await Promise.all([
+      const monitor = inc.monitorId
+        ? await db.select({ id: schema.monitor.id, name: schema.monitor.name, status: schema.monitor.status, target: schema.monitor.target, type: schema.monitor.type })
+            .from(schema.monitor).where(and(eq(schema.monitor.id, inc.monitorId), eq(schema.monitor.organizationId, orgId))).then((r) => r[0] ?? null)
+        : null;
+      const [updates, assignee, checks] = await Promise.all([
         db.select().from(schema.incidentUpdate).where(eq(schema.incidentUpdate.incidentId, inc.id)).orderBy(asc(schema.incidentUpdate.createdAt)),
-        inc.monitorId
-          ? db.select({ id: schema.monitor.id, name: schema.monitor.name, status: schema.monitor.status, target: schema.monitor.target, type: schema.monitor.type })
-              .from(schema.monitor).where(eq(schema.monitor.id, inc.monitorId)).then((r) => r[0] ?? null)
-          : null,
         inc.assigneeId
           ? db.select({ name: schema.user.name, email: schema.user.email }).from(schema.user).where(eq(schema.user.id, inc.assigneeId)).then((r) => r[0] ?? null)
           : null,
-        inc.monitorId
+        inc.monitorId && monitor
           ? db.select({ id: schema.checkResult.id, ok: schema.checkResult.ok, statusCode: schema.checkResult.statusCode, latencyMs: schema.checkResult.latencyMs, error: schema.checkResult.error, checkedAt: schema.checkResult.checkedAt, falseAlarm: sql<boolean>`${schema.checkResult.falseAlarmIncidentId} is not null` })
               .from(schema.checkResult)
               // the checks a person corrected stay listed, flagged, so the false alarm can be reviewed
@@ -1129,19 +1272,22 @@ export function createRepo(db: DbExecutor): Repo {
           return row;
         });
       } catch (e) {
-        if (e === lost) return null;
+        // The monitor may be deleted while its last check is still finishing; there is then nothing left to incident.
+        if (e === lost || e instanceof IncidentMonitorMissingError) return null;
         throw e;
       }
     },
     async postIncidentUpdate(orgId, id, u) {
-      const [incident] = await db
-        .update(schema.incident)
-        .set({ status: u.status, resolvedAt: u.status === "resolved" ? new Date() : null, ...(u.status === "resolved" ? { nextReminderAt: null, nextEscalationAt: null } : { postmortemPublishedAt: sql`case when ${schema.incident.resolvedAt} is not null then null else ${schema.incident.postmortemPublishedAt} end` }) })
-        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)))
-        .returning();
-      if (!incident) return null;
-      const [update] = await db.insert(schema.incidentUpdate).values({ incidentId: id, status: u.status, body: u.body, authorId: u.authorId, byPerson: !!u.authorId, visibility: u.visibility }).returning();
-      return { incident, update };
+      return db.transaction(async (tx) => {
+        const [incident] = await tx
+          .update(schema.incident)
+          .set({ status: u.status, resolvedAt: u.status === "resolved" ? new Date() : null, ...(u.status === "resolved" ? { nextReminderAt: null, nextEscalationAt: null } : { postmortemPublishedAt: sql`case when ${schema.incident.resolvedAt} is not null then null else ${schema.incident.postmortemPublishedAt} end` }) })
+          .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)))
+          .returning();
+        if (!incident) return null;
+        const [update] = await tx.insert(schema.incidentUpdate).values({ incidentId: id, status: u.status, body: u.body, authorId: u.authorId, byPerson: !!u.authorId, visibility: u.visibility }).returning();
+        return { incident, update };
+      });
     },
     async updateIncidentWriteUp(orgId, id, w) {
       const set: Partial<typeof schema.incident.$inferInsert> = {};
@@ -1306,22 +1452,16 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async resolveIncident(id, body) {
       // only the caller that flips it from open to resolved gets true (and so sends the recovery alert)
-      const [done] = await db
-        .update(schema.incident)
-        .set({ status: "resolved", resolvedAt: new Date(), nextReminderAt: null, nextEscalationAt: null })
-        .where(and(eq(schema.incident.id, id), isNull(schema.incident.resolvedAt)))
-        .returning({ id: schema.incident.id });
-      if (!done) return false;
-      await db.insert(schema.incidentUpdate).values({ incidentId: id, status: "resolved", body });
-      return true;
-    },
-    async incidentMuted(id) {
-      const [muted] = await db
-        .select({ id: schema.alertDelivery.id })
-        .from(schema.alertDelivery)
-        .where(and(eq(schema.alertDelivery.incidentId, id), eq(schema.alertDelivery.kind, "incident.muted")))
-        .limit(1);
-      return !!muted;
+      return db.transaction(async (tx) => {
+        const [done] = await tx
+          .update(schema.incident)
+          .set({ status: "resolved", resolvedAt: new Date(), nextReminderAt: null, nextEscalationAt: null })
+          .where(and(eq(schema.incident.id, id), isNull(schema.incident.resolvedAt)))
+          .returning({ id: schema.incident.id });
+        if (!done) return false;
+        await tx.insert(schema.incidentUpdate).values({ incidentId: id, status: "resolved", body });
+        return true;
+      });
     },
 
     // ── alerting ───────────────────────────────────────────────────────────────
@@ -1349,9 +1489,11 @@ export function createRepo(db: DbExecutor): Repo {
       return row ?? null;
     },
     async deleteChannel(orgId, id, scope) {
-      await db
+      const rows = await db
         .delete(schema.alertChannel)
-        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)));
+        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)))
+        .returning({ id: schema.alertChannel.id });
+      return rows.length > 0;
     },
     async autoEnabledChannelIds(orgId, projectId) {
       const rows = await db
@@ -1360,11 +1502,11 @@ export function createRepo(db: DbExecutor): Repo {
         .where(and(eq(schema.alertChannel.organizationId, orgId), or(eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)), eq(schema.alertChannel.autoEnable, true), eq(schema.alertChannel.enabled, true)));
       return rows.map((r) => r.id);
     },
-    monitorsUsingChannel: (orgId, channelId) =>
+    monitorsUsingChannel: (orgId, channelId, scope) =>
       db
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
-        .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`)),
+        .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.monitor.projectId))),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
@@ -1429,8 +1571,8 @@ export function createRepo(db: DbExecutor): Repo {
             eq(schema.alertChannel.organizationId, orgId),
             o.withDisabled ? undefined : eq(schema.alertChannel.enabled, true),
             o.channelIds.length ? inArray(schema.alertChannel.id, o.channelIds) : undefined,
-            // without an explicit list, only the monitor's own project (plus any workspace-wide legacy channel) is alerted
-            !o.channelIds.length && o.projectId ? or(eq(schema.alertChannel.projectId, o.projectId), isNull(schema.alertChannel.projectId)) : undefined,
+            // only the monitor's own project (plus workspace-wide channels) is alerted, whether or not channels were named
+            o.projectId ? or(eq(schema.alertChannel.projectId, o.projectId), isNull(schema.alertChannel.projectId)) : undefined,
           ),
         ),
     channelsByIds: (orgId, ids) =>
@@ -1439,14 +1581,14 @@ export function createRepo(db: DbExecutor): Repo {
       if (!list.length) return;
       // best effort: a failure to write the log must never break alerting
       const values = list.map((r) => ({ ...r, status: r.status ?? (r.ok ? ("sent" as const) : ("failed" as const)), nextAttemptAt: null }));
-      await db.insert(schema.alertDelivery).values(values).catch((e) => console.error("alert log write failed", e));
+      await db.insert(schema.alertDelivery).values(values).catch((e) => log.error("alert log write failed", e));
     },
     async queueDeliveries(list) {
       if (!list.length) return [];
       try {
         return (await db.insert(schema.alertDelivery).values(list.map((r) => ({ ...r, ok: false, status: "pending" as const, attempts: 0 }))).returning()) as AlertDelivery[];
       } catch (e) {
-        console.error("alert log write failed", e);
+        log.error("alert log write failed", { err: e });
         return [];
       }
     },
@@ -1546,12 +1688,14 @@ export function createRepo(db: DbExecutor): Repo {
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
-    incidentDeliveries: (orgId, incidentId) =>
+    incidentDeliveries: (orgId, incidentId, scope) =>
       db
-        .select()
+        .select({ delivery: schema.alertDelivery })
         .from(schema.alertDelivery)
+        .innerJoin(schema.incident, and(eq(schema.incident.id, schema.alertDelivery.incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
         .where(and(eq(schema.alertDelivery.organizationId, orgId), eq(schema.alertDelivery.incidentId, incidentId)))
-        .orderBy(asc(schema.alertDelivery.createdAt)) as unknown as Promise<AlertDelivery[]>,
+        .orderBy(asc(schema.alertDelivery.createdAt))
+        .then((rows) => rows.map((r) => r.delivery) as AlertDelivery[]),
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
@@ -1576,7 +1720,7 @@ export function createRepo(db: DbExecutor): Repo {
       const underMaintenance = sql`exists (
         select 1 from maintenance_window w
         where w.organization_id = ${schema.monitor.organizationId}
-          and (w.project_id is null or w.project_id = ${schema.monitor.projectId})
+          and w.project_id = ${schema.monitor.projectId}
           and w.starts_at <= now() and w.ends_at >= now()
           and (cardinality(w.monitor_ids) = 0 or ${schema.monitor.id} = any(w.monitor_ids))
       )`;
@@ -1600,7 +1744,7 @@ export function createRepo(db: DbExecutor): Repo {
             if (skip) {
               if (!skipped.has(c.monitor.id)) {
                 // a failing check of the skip rule must not hold the reminder back: when in doubt, send it
-                skipped.set(c.monitor.id, await skip(c.monitor).catch((e) => (console.error("reminder skip check failed, not skipping", e), false)));
+                skipped.set(c.monitor.id, await skip(c.monitor).catch((e) => (log.error("reminder skip check failed, not skipping", e), false)));
               }
               if (skipped.get(c.monitor.id)) continue;
             }
@@ -1625,7 +1769,7 @@ export function createRepo(db: DbExecutor): Repo {
         }
       } catch (e) {
         // rows already claimed have used up their repeat: hand them back to be sent rather than lose them with the error
-        console.error("claiming reminders stopped early", e);
+        log.error("claiming reminders stopped early", { err: e });
       }
       return out as unknown as ReminderDue[];
     },
@@ -1694,11 +1838,10 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ email: schema.statusSubscriber.email, locale: schema.statusSubscriber.locale, token: schema.statusSubscriber.token, slug: schema.statusPage.slug, title: schema.statusPage.title, hideBranding: schema.statusPage.hideBranding, monitorIds: schema.statusSubscriber.monitorIds })
         .from(schema.statusSubscriber)
         .innerJoin(schema.statusPage, eq(schema.statusPage.id, schema.statusSubscriber.statusPageId));
-      // a manual incident has no monitor: it reaches only the pages of its own project (a page without one counts as the oldest project's)
+      // a manual incident has no monitor: it reaches only the pages of its own project
       if (!monitorId) {
-        const pid = projectId ?? null;
-        const pageProject = sql`coalesce(${schema.statusPage.projectId}, (select p.id from project p where p.organization_id = ${schema.statusPage.organizationId} order by p.created_at, p.id limit 1))`;
-        return base.where(and(eq(schema.statusPage.organizationId, orgId), isNotNull(schema.statusSubscriber.confirmedAt), sql`${pageProject} is not distinct from ${pid}::uuid`));
+        if (!projectId) return [];
+        return base.where(and(eq(schema.statusPage.organizationId, orgId), isNotNull(schema.statusSubscriber.confirmedAt), eq(schema.statusPage.projectId, projectId)));
       }
       return base
         .innerJoin(
@@ -1778,8 +1921,15 @@ export function createRepo(db: DbExecutor): Repo {
     },
 
     // ── status pages ───────────────────────────────────────────────────────────
-    listStatusPages: (orgId, projectId) =>
-      db.select().from(schema.statusPage).where(and(eq(schema.statusPage.organizationId, orgId), eq(schema.statusPage.projectId, projectId))),
+    async listStatusPages(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      return db
+        .select()
+        .from(schema.statusPage)
+        .where(and(eq(schema.statusPage.organizationId, orgId), inArray(schema.statusPage.projectId, ids)))
+        .orderBy(asc(schema.statusPage.createdAt));
+    },
     async getStatusPage(orgId, id, scope) {
       const [page] = await db
         .select()
@@ -1792,14 +1942,27 @@ export function createRepo(db: DbExecutor): Repo {
       return !!t;
     },
     async createStatusPage(orgId, projectId, p) {
-      const [page] = await db.insert(schema.statusPage).values({ ...p, organizationId: orgId, projectId }).returning();
-      return page;
+      const [page] = await db.insert(schema.statusPage).values({ ...p, organizationId: orgId, projectId }).onConflictDoNothing({ target: schema.statusPage.slug }).returning();
+      return page ?? null;
     },
-    async updateStatusPage(id, patch) {
-      if (Object.keys(patch).length) await db.update(schema.statusPage).set(patch).where(eq(schema.statusPage.id, id));
+    async updateStatusPage(orgId, id, scope, patch) {
+      if (!Object.keys(patch).length) {
+        const [page] = await db.select({ id: schema.statusPage.id }).from(schema.statusPage).where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)));
+        return !!page;
+      }
+      const [page] = await db
+        .update(schema.statusPage)
+        .set(patch)
+        .where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+        .returning({ id: schema.statusPage.id });
+      return !!page;
     },
-    async deleteStatusPage(id) {
-      await db.delete(schema.statusPage).where(eq(schema.statusPage.id, id));
+    async deleteStatusPage(orgId, id, scope) {
+      const [page] = await db
+        .delete(schema.statusPage)
+        .where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+        .returning({ id: schema.statusPage.id });
+      return !!page;
     },
     pageComponents: (pageId) =>
       db
@@ -1808,23 +1971,40 @@ export function createRepo(db: DbExecutor): Repo {
         .where(eq(schema.statusPageComponent.statusPageId, pageId))
         .orderBy(asc(schema.statusPageComponent.position)),
     async setPageComponents(pageId, orgId, comps, scope) {
-      await db.delete(schema.statusPageComponent).where(eq(schema.statusPageComponent.statusPageId, pageId));
-      if (!comps.length) return;
-      const ok = new Set(await repo.ownedMonitorIds(orgId, comps.map((x) => x.monitorId), scope));
-      const list = comps
-        .filter((x) => ok.has(x.monitorId))
-        .map((x, position) => ({ statusPageId: pageId, monitorId: x.monitorId, position, ...(x.groupName ? { groupName: x.groupName } : {}) }));
-      if (list.length) await db.insert(schema.statusPageComponent).values(list);
+      return db.transaction(async (tx) => {
+        const [page] = await tx
+          .select({ id: schema.statusPage.id })
+          .from(schema.statusPage)
+          .where(and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+          .for("update");
+        if (!page) return false;
+        await tx.delete(schema.statusPageComponent).where(eq(schema.statusPageComponent.statusPageId, pageId));
+        if (!comps.length) return true;
+        const owned = comps.length
+          ? await tx
+              .select({ id: schema.monitor.id })
+              .from(schema.monitor)
+              .where(and(eq(schema.monitor.organizationId, orgId), inArray(schema.monitor.id, comps.map((x) => x.monitorId)), inScope(scope, schema.monitor.projectId)))
+          : [];
+        const ok = new Set(owned.map((x) => x.id));
+        const list = comps
+          .filter((x) => ok.has(x.monitorId))
+          .map((x, position) => ({ statusPageId: pageId, monitorId: x.monitorId, position, ...(x.groupName ? { groupName: x.groupName } : {}) }));
+        if (list.length) await tx.insert(schema.statusPageComponent).values(list);
+        return true;
+      });
     },
-    listSubscribers: (pageId) =>
+    listSubscribers: (orgId, pageId, scope) =>
       db
         .select({ id: schema.statusSubscriber.id, email: schema.statusSubscriber.email, confirmedAt: schema.statusSubscriber.confirmedAt, createdAt: schema.statusSubscriber.createdAt })
         .from(schema.statusSubscriber)
+        .innerJoin(schema.statusPage, and(eq(schema.statusPage.id, schema.statusSubscriber.statusPageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
         .where(eq(schema.statusSubscriber.statusPageId, pageId))
         .orderBy(desc(schema.statusSubscriber.createdAt))
         .limit(1000),
-    async deleteSubscriber(pageId, subscriberId) {
-      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId)));
+    async deleteSubscriber(orgId, pageId, subscriberId, scope) {
+      const visible = and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId));
+      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId), sql`exists (select 1 from ${schema.statusPage} where ${visible})`));
     },
 
     async statusPageBySlug(slug) {
@@ -1832,7 +2012,7 @@ export function createRepo(db: DbExecutor): Repo {
       return page ?? null;
     },
     async statusBoard(page) {
-      const projectId = await pageProjectId(page);
+      const projectId = page.projectId;
       // Everything below selects the page's monitors itself, so the reads run together instead of one after another.
       const shown = db
         .select({ id: schema.statusPageComponent.monitorId })
@@ -1910,7 +2090,7 @@ export function createRepo(db: DbExecutor): Repo {
         .from(schema.incident)
         .where(
           and(
-            pageScope(page.organizationId, await pageProjectId(page), await pageMonitorIds(page.id)),
+            pageScope(page.organizationId, page.projectId, await pageMonitorIds(page.id)),
             // a false alarm stays inside the team
             isNull(schema.incident.falseAlarmAt),
             o.before ? lt(schema.incident.startedAt, o.before) : undefined,
@@ -1952,14 +2132,14 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async pageMaintenance(page, o) {
       const ids = await pageMonitorIds(page.id);
-      const projectId = await pageProjectId(page);
+      const projectId = page.projectId;
       return db
         .select()
         .from(schema.maintenanceWindow)
         .where(
           and(
             eq(schema.maintenanceWindow.organizationId, page.organizationId),
-            projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, projectId)) : isNull(schema.maintenanceWindow.projectId),
+            eq(schema.maintenanceWindow.projectId, projectId),
             o.since ? gte(schema.maintenanceWindow.endsAt, o.since) : undefined,
             ids.length
               ? or(sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`, sql`${schema.maintenanceWindow.monitorIds} && ${sql.raw("array[")}${sql.join(ids.map((i) => sql`${i}::uuid`), sql`, `)}${sql.raw("]")}`)
@@ -1978,11 +2158,7 @@ export function createRepo(db: DbExecutor): Repo {
           schema.statusPage,
           and(
             eq(schema.statusPage.organizationId, schema.maintenanceWindow.organizationId),
-            or(
-              isNull(schema.maintenanceWindow.projectId),
-              // a page without a project belongs to the workspace's oldest one, as everywhere else
-              eq(schema.maintenanceWindow.projectId, sql`coalesce(${schema.statusPage.projectId}, (select p.id from project p where p.organization_id = ${schema.statusPage.organizationId} order by p.created_at, p.id limit 1))`),
-            ),
+            eq(schema.maintenanceWindow.projectId, schema.statusPage.projectId),
           ),
         )
         .where(
@@ -2088,6 +2264,41 @@ export function createRepo(db: DbExecutor): Repo {
       if (!r) return null;
       const [page] = await db.select({ slug: schema.statusPage.slug }).from(schema.statusPage).where(eq(schema.statusPage.id, r.pageId));
       return page?.slug ?? null;
+    },
+
+    // ── idempotency ──────────────────────────────────────────────────────────────
+    async claimIdempotencyKey(input) {
+      const keys = [eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key)];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const inserted = await db.insert(schema.idempotencyKey).values(input)
+          .onConflictDoNothing({ target: [schema.idempotencyKey.scope, schema.idempotencyKey.organizationId, schema.idempotencyKey.method, schema.idempotencyKey.path, schema.idempotencyKey.key] })
+          .returning({ id: schema.idempotencyKey.id });
+        if (inserted.length) return { claimed: true as const, claimId: inserted[0].id };
+        const [existing] = await db.select().from(schema.idempotencyKey).where(and(...keys));
+        if (!existing) continue; // the winner released it between the two calls: claim again
+        const ageMs = Date.now() - existing.createdAt.getTime();
+        const reusable = existing.state === "in_progress" ? ageMs > 5 * 60_000 : ageMs > 24 * 3_600_000;
+        if (reusable) {
+          // A completed claim is replayable for a day; an in-progress one whose worker died must not block retries for good.
+          await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, existing.id), eq(schema.idempotencyKey.createdAt, existing.createdAt)));
+          continue;
+        }
+        return {
+          claimed: false as const,
+          record: { state: existing.state, requestHash: existing.requestHash, responseStatus: existing.responseStatus, responseBody: existing.responseBody, responseContentType: existing.responseContentType, createdAt: existing.createdAt },
+        };
+      }
+      // Lost three races in a row: answer as in-progress on this very request; the caller can simply retry.
+      return { claimed: false as const, record: { state: "in_progress" as const, requestHash: input.requestHash, responseStatus: null, responseBody: null, responseContentType: null, createdAt: new Date() } };
+    },
+    async completeIdempotencyKey(input, claimId, result) {
+      // scoped to this caller's claim row: a claim an abandoned predecessor left behind must not complete its replacement
+      await db.update(schema.idempotencyKey)
+        .set({ state: "completed", responseStatus: result.status, responseBody: result.body, responseContentType: result.contentType, completedAt: new Date() })
+        .where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
+    },
+    async releaseIdempotencyKey(input, claimId) {
+      await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
     },
   };
   return repo;

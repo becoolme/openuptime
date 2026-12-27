@@ -33,6 +33,12 @@ describe("the changelog", () => {
       }
     }
   });
+  it("keeps every entry within the five-point cap", () => {
+    for (const e of ENTRIES) {
+      expect(e.points.length, e.id).toBeGreaterThanOrEqual(1);
+      expect(e.points.length, e.id).toBeLessThanOrEqual(5);
+    }
+  });
   it("is newest first", () => {
     const dates = ENTRIES.map((e) => e.date);
     expect(dates).toEqual([...dates].sort().reverse());

@@ -1,8 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { testDatabase } from "./test-db";
 import { createDb, createRepo, schema as s } from "./index";
-import { getTableColumns, getTableName, is } from "drizzle-orm";
-import { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { readFileSync, readdirSync } from "node:fs";
 import { migrations } from "./migrations.generated";
 
@@ -13,7 +11,7 @@ const ids: string[] = [];
 beforeAll(async () => {
   test = await testDatabase();
   await test.db.insert(s.organization).values({ id: org, name: org, slug: org, createdAt: new Date() });
-  projectId = await test.repo.ensureDefaultProject(org);
+  projectId = await test.repo.resolveProject(org);
   for (let i = 0; i < 3; i++) ids.push((await test.db.insert(s.monitor).values({ name: `cost-${i}`, organizationId: org, projectId, target: "https://1.1.1.1/" }).returning())[0].id);
   for (const id of ids) await test.binding.prepare(`with recursive hours(x) as (select 0 union all select x+1 from hours where x < 23)
     insert into check_rollup (monitor_id, bucket, total, ok, latency_sum, latency_n)

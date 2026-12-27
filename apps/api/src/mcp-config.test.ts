@@ -14,7 +14,7 @@ describe("MCP probe observation limits", () => {
   });
   it("bounds the entire serialized observation including schema and drift metadata", () => {
     const value = observation("short");
-    value.tools[0].inputSchema = { type: "object", ...{ large: "x".repeat(4 * 1024 * 1024) } };
+    Object.assign(value.tools[0].inputSchema, { large: "x".repeat(4 * 1024 * 1024) });
     const parsed = mcpObservationSchema.safeParse(value);
     expect(parsed.success).toBe(false);
     if (!parsed.success) expect(parsed.error.issues.some(issue => issue.message.includes("4 MiB"))).toBe(true);

@@ -14,8 +14,8 @@ export interface Entitlements {
   canNotifySubscriber?(workspaceId: string, subscriber: SubscriberTarget): Promise<boolean>;
   /** Optional routing policy for each eligible channel. Only true approves; failed decisions retry at the original time. */
   allowAlertChannel?(workspaceId: string, input: {
-    projectId: string | null; monitorId: string | null; incidentId: string;
-    kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated";
+    projectId: string | null; monitorId: string | null; incidentId: string | null;
+    kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated" | "monitor.changed";
     at: Date; channelId: string;
   }): Promise<boolean>;
   /**
@@ -31,6 +31,8 @@ export interface Entitlements {
   emailBalance(workspaceId: string): Promise<CreditBalance | null>;
   /** The plan the workspace is on, with its hard limits. null when this deployment has no plans. */
   plan(workspaceId: string): Promise<Plan | null>;
+  /** Runs once an hour, right before expired data is purged. An edition uses it to bring stored settings inside its plans. */
+  hourly?(): Promise<void>;
   /** Runs every five minutes with the reminders and reports. An edition uses it for work of its own on that cadence. */
   everyFiveMinutes?(): Promise<void>;
 }

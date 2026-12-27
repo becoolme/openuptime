@@ -73,7 +73,7 @@ const shown = async <T extends { config: unknown }>(c: Parameters<typeof isManag
 
 export const channels = new Hono<AppEnv>()
   .get("/", async (c) => c.json(await shown(c, await c.get("repo").listChannels(c.get("orgId"), await listedProjects(c)))))
-  .post("/", zValidator("json", body), async (c) => {
+  .post("/", requireManager, zValidator("json", body), async (c) => {
     const v = c.req.valid("json");
     if (v.type === "push" && !apnsConfigured()) return c.json({ error: "Push notifications are not set up on this server. Configure APNs first (see the self-hosting docs).", code: "push_not_configured" }, 400);
     if (v.type === "browser" && !webPushConfigured()) return c.json({ error: "Browser notifications are not set up on this server. Configure the browser push keys first (see the self-hosting docs).", code: "browser_push_not_configured" }, 400);
@@ -126,9 +126,9 @@ export const channels = new Hono<AppEnv>()
     return row ? c.json(row) : c.json({ error: "Not found" }, 404);
   })
   // sends a harmless test message so people can verify the destination before an outage
-  .post("/:id/test", uuidParams, async (c) => {
+  .post("/:id/test", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
-    // each call makes an outbound request to a destination of the caller's choosing
+    // manager-only too: even this fixed message is an outbound delivery to the channel's destination
     if (!(await repo.withinLimit(`chtest:${c.get("userId")}`, 20, 600))) return c.json({ error: "Too many test messages, try again in a few minutes" }, 429);
     const ch = await repo.getChannel(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!ch) return c.json({ error: "Not found" }, 404);
@@ -146,12 +146,13 @@ export const channels = new Hono<AppEnv>()
   .delete("/:id", uuidParams, requireManager, async (c) => {
     const repo = c.get("repo");
     const id = c.req.param("id");
+    if (!(await repo.getChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     // a channel some monitors still alert through is only removed once they have let go of it
-    const using = await repo.monitorsUsingChannel(c.get("orgId"), id);
+    const using = await repo.monitorsUsingChannel(c.get("orgId"), id, c.get("projectScope"));
     if (using.length) {
       const names = using.slice(0, 5).map((m) => m.name).join(", ") + (using.length > 5 ? ", …" : "");
       return c.json({ error: `This channel is used by ${using.length} monitor${using.length === 1 ? "" : "s"} (${names}). Turn it off on ${using.length === 1 ? "that monitor" : "those monitors"} before removing it.`, code: "channel_in_use", monitors: using }, 409);
     }
-    await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope"));
+    if (!(await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     return c.body(null, 204);
   });

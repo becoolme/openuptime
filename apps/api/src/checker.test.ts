@@ -1,12 +1,20 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MAX_BODY_BYTES, runCheck, type CheckInput } from "./checker";
+import { MAX_BODY_BYTES, MAX_EXCHANGE_BYTES, runCheck, type CheckInput } from "./checker";
 import { configureNetGuard } from "./netguard";
 
 // these tests talk to servers on 127.0.0.1; the guard has its own tests in netguard.test.ts
 beforeAll(() => configureNetGuard({ ALLOW_PRIVATE_TARGETS: "true" }));
 afterAll(() => configureNetGuard({}));
+
+describe("unknown check types", () => {
+  it("fails closed instead of reporting the target up", async () => {
+    const r = await runCheck({ type: "bogus" as never, target: "https://93.184.216.34/", method: "GET", expectedStatus: 200, timeoutMs: 1000 });
+    expect(r).toMatchObject({ ok: false, error: "unsupported type" });
+    expect(typeof r.latencyMs).toBe("number");
+  });
+});
 
 describe("http keyword checks", () => {
   const server = createServer((req, res) => {
@@ -81,7 +89,10 @@ describe("database probes", () => {
   const servers: import("node:net").Server[] = [];
   async function fake(h: Handler) {
     const { createServer: tcp } = await import("node:net");
-    const s = tcp(h);
+    const s = tcp((socket) => {
+      socket.on("error", () => {});
+      h(socket);
+    });
     await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
     servers.push(s);
     return `127.0.0.1:${(s.address() as AddressInfo).port}`;
@@ -123,6 +134,22 @@ describe("database probes", () => {
     expect((await probe("redis", noauth)).ok).toBe(true);
     expect((await probe("redis", bad)).ok).toBe(false);
   });
+
+  it("redis: stops a newline-free stream at the byte cap", async () => {
+    const t = await fake((s) => {
+      const timer = setInterval(() => {
+        if (!s.destroyed) s.write("x".repeat(4096));
+      }, 1);
+      s.once("close", () => clearInterval(timer));
+      s.once("error", () => clearInterval(timer));
+    });
+    const started = Date.now();
+    const r = await probe("redis", t);
+    expect(r.ok).toBe(false);
+    expect(r.error).toBe(`Reply is larger than ${MAX_EXCHANGE_BYTES / 1024} KiB`);
+    expect(Date.now() - started).toBeLessThan(1500);
+  });
+
   it("fails when nothing listens", async () => {
     expect((await probe("redis", "127.0.0.1:1")).ok).toBe(false);
   });

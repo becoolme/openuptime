@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import { zValidator } from "@hono/zod-validator";
 import type { PushDevice } from "@openuptime/repo";
 import { Hono } from "hono";
@@ -64,7 +65,7 @@ export const push = new Hono<AppEnv>()
       if (!c.get("projectScope")) {
         for (const orgId of await repo.managedOrgsWithoutPushChannel(userId, v.platform === "web" ? "browser" : "push")) {
           if (granted instanceof Map && !granted.has(orgId)) continue;
-          await repo.createChannel(orgId, null, { type: v.platform === "web" ? "browser" : "push", name: v.platform === "web" ? "Browser notifications" : "Mobile app", config: {}, enabled: true, autoEnable: true }).catch((e) => console.error("could not create the push channel", (e as Error).message));
+          await repo.createChannel(orgId, null, { type: v.platform === "web" ? "browser" : "push", name: v.platform === "web" ? "Browser notifications" : "Mobile app", config: {}, enabled: true, autoEnable: true }).catch((e) => log.error("could not create the push channel", (e as Error).message));
         }
       }
     }

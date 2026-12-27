@@ -4,12 +4,12 @@ import { unmetered, type Entitlements } from "./entitlements";
 
 /** Runs inside the monitor-result transaction. All destinations exist durably before that transaction commits. */
 export async function enqueueMcpAlert(repo: Repo, orgId: string, event: Parameters<typeof dispatchAlert>[2], channelIds: string[], observationId: string) {
-  if (!event.monitor.id) throw new Error("MCP event needs a monitor");
+  if (!event.monitor.id || !event.monitor.projectId) throw new Error("MCP event needs a monitor");
   // Explicit projection is deliberate: the scheduler's Monitor also carries credentials and tool arguments.
   const safe: McpAlertEvent = {
     kind: event.kind,
     incident: { id: event.incident.id, title: event.incident.title, startedAt: event.incident.startedAt?.toISOString(), resolvedAt: event.incident.resolvedAt?.toISOString() ?? null },
-    monitor: { id: event.monitor.id, projectId: event.monitor.projectId ?? null, name: event.monitor.name, target: event.monitor.target, type: "mcp" },
+    monitor: { id: event.monitor.id, projectId: event.monitor.projectId, name: event.monitor.name, target: event.monitor.target, type: "mcp" },
     ...(event.reason ? { reason: event.reason.slice(0, 2000) } : {}), ...(event.slow ? { slow: true } : {}), ...(event.schemaDrift ? { schemaDrift: true } : {}), ...(event.reopened ? { reopened: true } : {}),
   };
   const base = { eventKey: `${event.monitor.id}:${observationId}:${event.kind}:${event.incident.id}`, organizationId: orgId, monitorId: event.monitor.id, event: safe };
@@ -39,7 +39,7 @@ export async function drainMcpAlerts(repo: Repo, entitlements: Entitlements = un
         const lastAttempt = task.attempts + 1 >= MAX_ATTEMPTS;
         // Provider errors may include credentials or payloads: persist only a fixed error category.
         await repo.finishMcpAlert(task.id, task.leaseToken, { status: skipped ? "skipped" : lastAttempt ? "failed" : "retry",
-          error: skipped ? error.message : "MCP alert delivery unavailable", retryInSec: Math.min(3600, 60 * 2 ** Math.min(task.attempts, 6)) });
+          error: skipped ? error.message : task.event.kind === "monitor.changed" ? "Field change alert delivery unavailable" : "MCP alert delivery unavailable", retryInSec: Math.min(3600, 60 * 2 ** Math.min(task.attempts, 6)) });
       }
     }));
     if (completed.some(result => result.status === "rejected")) throw new Error("MCP outbox could not persist delivery state");

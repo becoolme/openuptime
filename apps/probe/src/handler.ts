@@ -1,13 +1,15 @@
 import { mcpConfigSchema, mcpToolsSchema } from "../../api/src/mcp-config";
 import { HTTP_METHODS, HTTP_REQUEST_CAPABILITY, requestBodyProblem } from "../../api/src/http-request";
 import { runCheck, type CheckInput } from "../../api/src/checker";
+import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, changePathsSchema, fieldConfigProblem } from "../../api/src/field-changes";
 import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, jsonAssertionsSchema } from "../../api/src/json-assert";
 import { KEYWORD_MODES, KEYWORD_REGEX_CAPABILITY, keywordProblem, MAX_KEYWORD_LENGTH } from "../../api/src/keyword";
 import { API_FLOW_CAPABILITY, apiFlowSchema } from "../../api/src/api-flow";
 import { targetProblem } from "../../api/src/netguard";
 import { parseStatusSpec, STATUS_SPEC_CAPABILITY } from "../../api/src/status-spec";
 import { ICMP_PING_CAPABILITY, pingAvailable } from "../../api/src/ping";
-import { ENVELOPE_HEADER, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
+import { ENVELOPE_HEADER, MAX_SKEW_SEC, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
+import { metrics } from "@openuptime/kit/metrics";
 
 /** Any request whose length is not vouched for by a valid envelope signature: every non-MCP check fits. */
 export const SMALL_BODY_BYTES = 64 * 1024;
@@ -16,6 +18,40 @@ export const SMALL_BODY_BYTES = 64 * 1024;
  * the remaining room covers the configuration and headers). Only MCP checks may use more than SMALL_BODY_BYTES.
  */
 export const MAX_BODY_BYTES = 5 * 1024 * 1024;
+
+/**
+ * Checks one probe instance runs at once before it answers 429. Each scheduler run already sends up to 20, and several
+ * runs (queue consumers, API replicas) share a probe, so the cap sits well above one run's batch.
+ */
+export const MAX_CONCURRENT_CHECKS = 64;
+
+let runningChecks = 0;
+
+const seenSignatures = new Map<string, number>();
+let nextSignaturePrune = 0;
+
+function pruneSeenSignatures(now: number) {
+  for (const [signature, until] of seenSignatures) if (until <= now) seenSignatures.delete(signature);
+}
+
+function reserveSignature(timestamp: string, signature: string): (() => void) | null {
+  const now = Date.now();
+  if (now >= nextSignaturePrune) {
+    pruneSeenSignatures(now);
+    nextSignaturePrune = now + 30_000;
+  }
+  const key = signature.toLowerCase();
+  if ((seenSignatures.get(key) ?? 0) > now) return null;
+  const until = (Number(timestamp) + MAX_SKEW_SEC + 2) * 1000;
+  seenSignatures.set(key, until);
+  return () => seenSignatures.delete(key);
+}
+
+function enterCheck(): boolean {
+  if (runningChecks >= MAX_CONCURRENT_CHECKS) return false;
+  runningChecks++;
+  return true;
+}
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
@@ -51,6 +87,10 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
   if (entries.length > 50 || entries.some(([k, v]) => typeof v !== "string" || k.length > 100 || v.length > (o.type === "mcp" && k.toLowerCase() === "authorization" ? 8200 : 2000))) return { error: "headers are not acceptable" };
   const wsMessage = o.wsMessage ?? null;
   if (wsMessage !== null && (typeof wsMessage !== "string" || wsMessage.length > 2000)) return { error: "wsMessage must be a string" };
+  const changePaths = changePathsSchema.safeParse(o.changePaths ?? []);
+  if (!changePaths.success) return { error: "changePaths are not acceptable" };
+  const fieldProblem = fieldConfigProblem({ type: String(o.type), method: String(method), changePaths: changePaths.data });
+  if (fieldProblem) return { error: fieldProblem };
   const jsonAssertions = jsonAssertionsSchema.safeParse(o.jsonAssertions ?? []);
   if (!jsonAssertions.success) return { error: "jsonAssertions are not acceptable" };
   const apiFlow = o.type === "http" && o.apiFlow != null ? apiFlowSchema.safeParse(o.apiFlow) : null;
@@ -65,12 +105,22 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
     input: {
       type: o.type, target: o.target, method, expectedStatus: expectedStatus as number, acceptedStatuses: acceptedStatuses as string | null, timeoutMs: timeoutMs as number,
       keyword: keyword as string | null, keywordMode, expectedLocation: expectedLocation as string | null, headers: Object.fromEntries(entries) as Record<string, string>,
-      wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data,
+      wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data, changePaths: changePaths.data,
       ...(apiFlow?.success ? { apiFlow: apiFlow.data } : {}),
       ...(mcpConfig?.success ? { mcpConfig: mcpConfig.data } : {}),
       ...(mcpBaseline?.success ? { mcpBaseline: mcpBaseline.data } : {}),
     },
   };
+}
+
+/** Compares digests, so the time taken says nothing about how much of the secret matched. */
+async function sameSecret(given: string | null, expected: string): Promise<boolean> {
+  if (!given) return false;
+  const digest = async (v: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(v)));
+  const [a, b] = await Promise.all([digest(given), digest(expected)]);
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];
+  return diff === 0;
 }
 
 /**
@@ -79,44 +129,79 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
  * function is deployed to.
  */
 export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string }): Promise<Response> {
-  if (req.method === "GET") return json(200, { ok: true, region: o.region ?? null, capabilities: [HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
+  // Liveness is process-only. Readiness is "can accept signed checks": without a secret this probe refuses every
+  // check, so it must not report ready. They are answered at the root (the Node server) and under a Vercel region
+  // function (/api/probe/<region>/live); a plain GET elsewhere keeps answering the capability list the scheduler
+  // discovers probes with. Metrics need the probe secret as a bearer token, so a public probe does not publish them.
+  const path = new URL(req.url).pathname;
+  const at = (name: string) => path === `/${name}` || new RegExp(`^/api/probe/[A-Za-z0-9_-]+/${name}$`).test(path);
+  if (req.method === "GET" && at("live")) return json(200, { ok: true, region: o.region ?? null });
+  if (req.method === "GET" && at("ready")) return o.secret
+    ? json(200, { ok: true, ready: true, region: o.region ?? null })
+    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET configured" });
+  if (req.method === "GET" && at("metrics")) {
+    if (!o.secret || !(await sameSecret(req.headers.get("authorization"), `Bearer ${o.secret}`))) {
+      return json(401, { error: "Send the probe secret as a bearer token" });
+    }
+    return new Response(metrics.render(), { status: 200, headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" } });
+  }
+  if (req.method === "GET") return json(200, { ok: true, region: o.region ?? null, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
   if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint" });
-  if (!o.secret) return json(503, { error: "Probe has no PROBE_SECRET configured" });
+  if (!o.secret) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "no_secret" }); return json(503, { error: "Probe has no PROBE_SECRET configured" }); }
   const declared = req.headers.get("content-length");
   const length = declared !== null && /^\d{1,10}$/.test(declared) ? Number(declared) : null;
-  if (length !== null && length > MAX_BODY_BYTES) return json(413, { error: "Request too large" });
+  if (length !== null && length > MAX_BODY_BYTES) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
   // Nothing is buffered for a request that cannot be the scheduler's: stale or missing timestamp, no signature.
   const timestamp = req.headers.get(TIMESTAMP_HEADER), signature = req.headers.get(SIGNATURE_HEADER);
-  if (!probeHeadersPlausible({ timestamp, signature })) return json(401, { error: "Bad or expired signature" });
+  if (!probeHeadersPlausible({ timestamp, signature })) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
+  if (runningChecks >= MAX_CONCURRENT_CHECKS) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "busy" }); return json(429, { error: "Probe is busy", code: "probe_busy" }); }
   // A large body is read only when the scheduler signed its exact length; anyone else gets the small limit.
   const vouched = length !== null && length > SMALL_BODY_BYTES
     && await verifyProbeEnvelope(o.secret, { timestamp, envelope: req.headers.get(ENVELOPE_HEADER), byteLength: length });
-  if (length !== null && length > SMALL_BODY_BYTES && !vouched) return json(413, { error: "Request too large" });
+  if (length !== null && length > SMALL_BODY_BYTES && !vouched) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
   const limit = vouched ? length! : SMALL_BODY_BYTES;
   const reader = req.body?.getReader();
   if (!reader) return json(400, { error: "Body is required" });
-  let text = "", bytes = 0;
-  const decoder = new TextDecoder();
+  let bytes = 0;
+  let store = new Uint8Array(4096);
   try {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > limit) return json(413, { error: "Request too large" });
-      text += decoder.decode(value, { stream: true });
+      if (bytes > limit) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
+      if (bytes > store.length) {
+        const next = new Uint8Array(Math.min(limit, Math.max(bytes, store.length * 2)));
+        next.set(store.subarray(0, bytes - value.byteLength));
+        store = next;
+      }
+      store.set(value, bytes - value.byteLength);
     }
-    text += decoder.decode();
   } finally { void reader.cancel().catch(() => {}); }
-  const verified = await verifyProbe(o.secret, { timestamp, signature, body: text });
-  if (!verified) return json(401, { error: "Bad or expired signature" });
+  const text = new TextDecoder().decode(store.subarray(0, bytes));
+  const release = reserveSignature(timestamp!, signature!);
+  if (!release) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
+  let verified = false;
+  try {
+    verified = await verifyProbe(o.secret, { timestamp, signature, body: text });
+  } finally {
+    if (!verified) release();
+  }
+  if (!verified) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return json(400, { error: "Body is not valid JSON" }); }
   const parsed = parseCheck(raw);
   if ("error" in parsed) return json(400, { error: parsed.error });
-  if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") return json(413, { error: "Request too large" });
-  // a signed request is still not allowed to aim the probe at a private address
-  const blocked = await targetProblem(parsed.input.type, parsed.input.target);
-  if (blocked) return json(400, { error: blocked, code: "target_not_allowed" });
-  const outcome = await runCheck(parsed.input);
-  return json(200, outcome);
+  if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
+  if (!enterCheck()) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "busy" }); return json(429, { error: "Probe is busy", code: "probe_busy" }); }
+  try {
+    // a signed request is still not allowed to aim the probe at a private address
+    const blocked = await targetProblem(parsed.input.type, parsed.input.target);
+    if (blocked) return json(400, { error: blocked, code: "target_not_allowed" });
+    const outcome = await runCheck(parsed.input);
+    metrics.inc("openuptime_probe_checks_total", 1, { type: parsed.input.type, outcome: outcome.ok ? "ok" : outcome.inconclusive ? "inconclusive" : "failed" });
+    return json(200, outcome);
+  } finally {
+    runningChecks--;
+  }
 }

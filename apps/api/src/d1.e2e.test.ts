@@ -59,7 +59,7 @@ describe("D1 deployment", () => {
     expect(created.status, await created.clone().text()).toBe(201);
     const monitor = await created.json() as { id: string };
     const stored = await repo.getMonitor(org, monitor.id, null);
-    expect(stored).not.toBeNull(); await checkOne(repo, stored!, unmetered, false);
+    expect(stored?.projectId).toBe(projectId); await checkOne(repo, stored!, unmetered, false);
     expect((await repo.getMonitor(org, monitor.id, null))?.status).toBe("down");
     expect(await repo.hasOpenIncident(monitor.id, false)).toBe(true);
     const heartbeat = await request(`/api/heartbeat/${stored!.heartbeatToken}`, "POST");

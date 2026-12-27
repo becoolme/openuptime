@@ -1,3 +1,4 @@
+import { createContext, useContext } from "react";
 import { zh } from "./zh";
 
 export type Locale = "en" | "zh-CN";
@@ -24,4 +25,17 @@ export function translate(locale: Locale, s: string): string {
 export function t(s: string): string {
   const lang = typeof document === "undefined" ? "en" : document.documentElement.lang;
   return translate(lang === "zh-CN" ? "zh-CN" : "en", s);
+}
+
+/**
+ * The locale the server rendered the page in, handed down by the page's root island. During SSR there is no
+ * document, so server-rendered components must read the locale from this context instead of <html>.
+ */
+export const LocaleContext = createContext<Locale | null>(null);
+
+/** Translate inside components that may render on the server: an explicit locale wins, then the context, then the document. */
+export function useT(override?: Locale | null): (s: string) => string {
+  const ctx = useContext(LocaleContext);
+  const locale = override ?? ctx;
+  return (s: string) => (locale ? translate(locale, s) : t(s));
 }

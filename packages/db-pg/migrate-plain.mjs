@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import postgres from "postgres";
 import { validateMigrationHistory } from "./src/migration-history.mjs";
+import { splitMigrationSql } from "./src/migration-sql.mjs";
 
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is required");
@@ -28,11 +29,14 @@ try {
   }
   const applied = await sql.begin(async (tx) => {
     const tags = [];
+    // bound the lock wait and each statement (local to this transaction), as in src/migrate.ts, so a stuck
+    // migration fails instead of blocking every other migrator indefinitely
+    await tx`select set_config('lock_timeout', '30s', true), set_config('statement_timeout', '300s', true)`;
     await tx`select pg_advisory_xact_lock(hashtext('openuptime:migrate'))`;
     await tx`create table if not exists public.__drizzle_migrations (id serial primary key, hash text not null, created_at bigint)`;
     const history = await tx`select created_at, hash from public.__drizzle_migrations order by id`;
     for (const e of validateMigrationHistory(migrations, history)) {
-      for (const stmt of e.sql.split("--> statement-breakpoint")) if (stmt.trim()) await tx.unsafe(stmt);
+      for (const stmt of splitMigrationSql(e.sql)) if (stmt.trim()) await tx.unsafe(stmt);
       await tx`insert into public.__drizzle_migrations (hash, created_at) values (${createHash("sha256").update(e.sql).digest("hex")}, ${e.when})`;
       tags.push(e.tag);
     }

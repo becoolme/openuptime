@@ -7,4 +7,9 @@ dist
 *.log
 .DS_Store
 apps/web/public/sitemap.xml
+apps/web/public/index.html
+apps/web/public/zh-Hans.html
+apps/web/public/ja.html
+apps/web/public/es.html
+apps/web/public/robots.txt
 .vercel

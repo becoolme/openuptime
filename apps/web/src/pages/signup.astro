@@ -1,5 +1,8 @@
 ---
+export const prerender = false;
 import Base from "../layouts/Base.astro";
 import AuthForm from "../components/AuthForm";
+import { translate } from "../lib/i18n";
+const lang = Astro.locals.lang ?? "en";
 ---
-<Base noindex title="Sign up · OpenUptime"><AuthForm client:only="react" mode="signup" /></Base>
+<Base noindex title={`${translate(lang, "Sign up")} · OpenUptime`}><AuthForm client:load mode="signup" lang={lang} /></Base>

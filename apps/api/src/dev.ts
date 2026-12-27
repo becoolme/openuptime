@@ -1,3 +1,5 @@
+import { log } from "@openuptime/kit/logger";
+import { expectSchedulerTicks } from "./metrics";
 import { serve } from "@hono/node-server";
 import { openDatabase } from "@openuptime/db-pg";
 import { createApp } from "./app";
@@ -16,8 +18,9 @@ configureApns(env);
 const app = createApp(openDatabase);
 const port = Number(process.env.PORT ?? 8787);
 
-serve({ fetch: (req) => app.fetch(req, env), port }, () => console.log(`api → http://localhost:${port}`));
+serve({ fetch: (req) => app.fetch(req, env), port }, () => log.info("api listening", { port }));
 
-// local stand-in for the Workers cron trigger
+// local stand-in for the Workers cron trigger; this process runs the loop, so readiness watches its ticks
+expectSchedulerTicks();
 const { repo } = openDatabase(env.DATABASE_URL!, { max: 5 });
-setInterval(() => runDueChecks(repo).catch((e) => console.error("scheduler", e)), 15_000);
+setInterval(() => runDueChecks(repo).catch((e) => log.error("scheduler tick failed", { err: e })), 15_000);

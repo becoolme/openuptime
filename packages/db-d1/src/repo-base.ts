@@ -60,17 +60,10 @@ export function baseRepo(db: Db) {
     return r.map((x) => x.id);
   }
 
-  /** The project a page belongs to; a page without one falls back to the workspace's oldest project, as incident numbering does. */
-  async function pageProjectId(page: { organizationId: string; projectId: string | null }) {
-    if (page.projectId) return page.projectId;
-    const [p] = await db.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, page.organizationId)).orderBy(asc(schema.project.createdAt), asc(schema.project.id)).limit(1);
-    return p?.id ?? null;
-  }
-
   /** Incidents shown on a page: those of its own monitors, plus manual ones (no monitor) of the page's own project. */
-  function pageScope(orgId: string, projectId: string | null, monitorIds: string[] | SQLWrapper) {
+  function pageScope(orgId: string, projectId: string, monitorIds: string[] | SQLWrapper) {
     // declared by hand for the whole project; an automatic incident whose monitor was deleted is not one
-    const manual = and(isNull(schema.incident.monitorId), eq(schema.incident.auto, false), projectId ? eq(schema.incident.projectId, projectId) : isNull(schema.incident.projectId));
+    const manual = and(isNull(schema.incident.monitorId), eq(schema.incident.auto, false), eq(schema.incident.projectId, projectId));
     const own = Array.isArray(monitorIds) ? (monitorIds.length ? inArray(schema.incident.monitorId, monitorIds) : undefined) : inArray(schema.incident.monitorId, monitorIds);
     return and(eq(schema.incident.organizationId, orgId), own ? or(manual, own) : manual);
   }
@@ -323,7 +316,7 @@ export function baseRepo(db: Db) {
       const [first] = await db.select({ id: schema.project.id }).from(schema.project).where(eq(schema.project.organizationId, orgId)).orderBy(asc(schema.project.createdAt)).limit(1);
       return first ? first.id : ensureDefaultProject(db, orgId);
     },
-    ensureDefaultProject: (orgId: string) => ensureDefaultProject(db, orgId),
+
 
     // ── monitors ───────────────────────────────────────────────────────────────
     exportMonitors: (orgId, projectId) =>
@@ -342,9 +335,6 @@ export function baseRepo(db: Db) {
     async createMonitor(orgId, projectId, input) {
       const [row] = await db.insert(schema.monitor).values({ ...input, organizationId: orgId, projectId }).returning();
       return row;
-    },
-    async createMonitors(orgId, projectId, inputs) {
-      await batch(db, inputs.map(v => insertWhere(schema.monitor, { ...v, organizationId: orgId, projectId })));
     },
     async ownedMonitorIds(orgId, ids, scope) {
       if (!ids.length) return [];
@@ -372,20 +362,6 @@ export function baseRepo(db: Db) {
       return !cur || cur.paused ? null : { successes: cur.successes, ready: cur.successes >= cur.threshold };
     },
 
-    async recordHeartbeatSuccess(id) {
-      const [row] = await db.update(schema.monitor).set({
-        // Decide from the locked current row. A later miss must not be overwritten by a delayed ping handler.
-        status: sql`case when ${schema.monitor.status} = 'down' then ${schema.monitor.status} else 'up' end`,
-        statusChangedAt: sql`case when ${schema.monitor.status} not in ('down', 'up') then ${clock} else ${schema.monitor.statusChangedAt} end`,
-        consecutiveSuccesses: sql`min(${schema.monitor.consecutiveSuccesses} + 1, ${schema.monitor.recoveryThreshold})`,
-        consecutiveFailures: 0,
-        lastCheckedAt: new Date(),
-        nextCheckAt: sql`${clock} + (${schema.monitor.intervalSec} + ${schema.monitor.graceSec}) * 1000`,
-      }).where(and(eq(schema.monitor.id, id), eq(schema.monitor.paused, false))).returning();
-      return row ?? null;
-    },
-
-    // ── checking ───────────────────────────────────────────────────────────────
     claimDue: (limit, lookaheadSec = 0) =>
       db
         .update(schema.monitor)
@@ -495,7 +471,7 @@ export function baseRepo(db: Db) {
           and(
             eq(schema.maintenanceWindow.organizationId, m.organizationId),
             // a window belongs to one project (null = the whole workspace); it never reaches another project's monitors
-            m.projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, m.projectId)) : isNull(schema.maintenanceWindow.projectId),
+            eq(schema.maintenanceWindow.projectId, m.projectId),
             lte(schema.maintenanceWindow.startsAt, now),
             gte(schema.maintenanceWindow.endsAt, now),
             or(sql`json_array_length(${schema.maintenanceWindow.monitorIds}) = 0`, sql`${m.id} in (select value from json_each(${schema.maintenanceWindow.monitorIds}))`),
@@ -503,6 +479,52 @@ export function baseRepo(db: Db) {
         )
         .limit(1);
       return !!w;
+    },
+    async claimIdempotencyKey(input) {
+      const keys = [eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key)];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const inserted = await db.insert(schema.idempotencyKey).values(input)
+          .onConflictDoNothing({ target: [schema.idempotencyKey.scope, schema.idempotencyKey.organizationId, schema.idempotencyKey.method, schema.idempotencyKey.path, schema.idempotencyKey.key] })
+          .returning({ id: schema.idempotencyKey.id });
+        if (inserted.length) return { claimed: true as const, claimId: inserted[0].id };
+        const [existing] = await db.select().from(schema.idempotencyKey).where(and(...keys));
+        if (!existing) continue; // the winner released it between the two calls: claim again
+        const ageMs = Date.now() - existing.createdAt.getTime();
+        const reusable = existing.state === "in_progress" ? ageMs > 5 * 60_000 : ageMs > 24 * 3_600_000;
+        if (reusable) {
+          // A completed claim is replayable for a day; an in-progress one whose worker died must not block retries for good.
+          await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, existing.id), eq(schema.idempotencyKey.state, existing.state), eq(schema.idempotencyKey.createdAt, existing.createdAt)));
+          continue;
+        }
+        return {
+          claimed: false as const,
+          record: { state: existing.state, requestHash: existing.requestHash, responseStatus: existing.responseStatus, responseBody: existing.responseBody, responseContentType: existing.responseContentType, createdAt: existing.createdAt },
+        };
+      }
+      // Lost three races in a row: answer as in-progress on this very request; the caller can simply retry.
+      return { claimed: false as const, record: { state: "in_progress" as const, requestHash: input.requestHash, responseStatus: null, responseBody: null, responseContentType: null, createdAt: new Date() } };
+    },
+    async completeIdempotencyKey(input, claimId, result) {
+      // scoped to this caller's claim row: a claim an abandoned predecessor left behind must not complete its replacement
+      await db.update(schema.idempotencyKey)
+        .set({ state: "completed", responseStatus: result.status, responseBody: result.body, responseContentType: result.contentType, completedAt: new Date() })
+        .where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
+    },
+    async releaseIdempotencyKey(input, claimId) {
+      await db.delete(schema.idempotencyKey).where(and(eq(schema.idempotencyKey.id, claimId), eq(schema.idempotencyKey.scope, input.scope), eq(schema.idempotencyKey.organizationId, input.organizationId), eq(schema.idempotencyKey.method, input.method), eq(schema.idempotencyKey.path, input.path), eq(schema.idempotencyKey.key, input.key), eq(schema.idempotencyKey.state, "in_progress")));
+    },
+    async claimPeriodicWork(key, o) {
+      // count 1 holds the lease deadline, count 0 holds the last successful finish.
+      const rows = await db.all(sql`
+        insert into rate_limit (key, window_start, count) values (${key}, ${clock} + ${o.leaseSec * 1000}, 1)
+        on conflict (key) do update set window_start = excluded.window_start, count = 1
+        where (rate_limit.count = 0 and rate_limit.window_start <= ${clock} - ${o.windowSec * 1000})
+           or (rate_limit.count = 1 and rate_limit.window_start <= ${clock})
+        returning key`);
+      return rows.length > 0;
+    },
+    async finishPeriodicWork(key, ok) {
+      await db.run(sql`update rate_limit set count = 0, window_start = ${ok ? clock : 0} where key = ${key}`);
     },
     async withinLimit(key, limit, windowSec) {
       const t = schema.rateLimit;
@@ -527,26 +549,30 @@ export function baseRepo(db: Db) {
     async listIncidents(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);
       if (!ids.length) return [];
-      const r = await db
-        .select({ i: schema.incident, monitorName: schema.monitor.name })
-        .from(schema.incident)
-        .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
-        // an incident belongs to the project that numbered it; one without (it predates numbering) falls back to its monitor
-        .where(and(eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, ids), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, ids), isNull(schema.incident.monitorId))))))
-        .orderBy(desc(schema.incident.startedAt))
-        .limit(100);
+      const inScope = and(eq(schema.incident.organizationId, orgId), inArray(schema.incident.projectId, ids));
+      const query = (open: boolean, limit: number) =>
+        db
+          .select({ i: schema.incident, monitorName: schema.monitor.name })
+          .from(schema.incident)
+          .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
+          .where(open ? and(inScope, isNull(schema.incident.resolvedAt)) : inScope)
+          .orderBy(desc(schema.incident.startedAt))
+          .limit(limit);
+      // the newest 100, plus every open one older than those, so a client never has to page to find what is still open
+      const [recent, open] = await Promise.all([query(false, 100), query(true, 500)]);
+      const seen = new Set(recent.map((x) => x.i.id));
+      const r = recent.concat(open.filter((x) => !seen.has(x.i.id)));
       return r.map((x) => ({ ...x.i, monitorName: x.monitorName }));
     },
     async incidentVisible(orgId, id, scope) {
-      if (!scope) return true;
       const [row] = await db
         .select({ id: schema.incident.id })
         .from(schema.incident)
-        .leftJoin(schema.monitor, eq(schema.monitor.id, schema.incident.monitorId))
-        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId), or(inArray(schema.incident.projectId, scope), and(isNull(schema.incident.projectId), or(inArray(schema.monitor.projectId, scope), isNull(schema.incident.monitorId))))));
+        .where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId), scope ? inArray(schema.incident.projectId, scope) : undefined));
       return !!row;
     },
-    async incidentDetail(orgId, id) {
+    async incidentDetail(orgId, id, scope) {
+      if (!(await repo.incidentVisible(orgId, id, scope))) return null;
       const [inc] = await db.select().from(schema.incident).where(and(eq(schema.incident.id, id), eq(schema.incident.organizationId, orgId)));
       if (!inc) return null;
       const [updates, monitor, assignee, checks] = await Promise.all([
@@ -628,16 +654,6 @@ export function baseRepo(db: Db) {
         .from(schema.incident)
         .where(and(eq(schema.incident.monitorId, monitorId), isNull(schema.incident.resolvedAt), slow ? isSlow : sql`not ${isSlow}`));
     },
-    async incidentMuted(id) {
-      const [muted] = await db
-        .select({ id: schema.alertDelivery.id })
-        .from(schema.alertDelivery)
-        .where(and(eq(schema.alertDelivery.incidentId, id), eq(schema.alertDelivery.kind, "incident.muted")))
-        .limit(1);
-      return !!muted;
-    },
-
-    // ── alerting ───────────────────────────────────────────────────────────────
     listChannels: (orgId, projectId) =>
       // the project's own channels plus the workspace-wide ones (no project)
       db.select().from(schema.alertChannel).where(and(eq(schema.alertChannel.organizationId, orgId), or(Array.isArray(projectId) ? inArray(schema.alertChannel.projectId, projectId) : eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)))),
@@ -662,9 +678,11 @@ export function baseRepo(db: Db) {
       return row ?? null;
     },
     async deleteChannel(orgId, id, scope) {
-      await db
+      const rows = await db
         .delete(schema.alertChannel)
-        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)));
+        .where(and(eq(schema.alertChannel.id, id), eq(schema.alertChannel.organizationId, orgId), inScope(scope, schema.alertChannel.projectId)))
+        .returning({ id: schema.alertChannel.id });
+      return rows.length > 0;
     },
     async autoEnabledChannelIds(orgId, projectId) {
       const rows = await db
@@ -673,11 +691,11 @@ export function baseRepo(db: Db) {
         .where(and(eq(schema.alertChannel.organizationId, orgId), or(Array.isArray(projectId) ? inArray(schema.alertChannel.projectId, projectId) : eq(schema.alertChannel.projectId, projectId), isNull(schema.alertChannel.projectId)), eq(schema.alertChannel.autoEnable, true), eq(schema.alertChannel.enabled, true)));
       return rows.map((r) => r.id);
     },
-    monitorsUsingChannel: (orgId, channelId) =>
+    monitorsUsingChannel: (orgId, channelId, scope) =>
       db
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
-        .where(and(eq(schema.monitor.organizationId, orgId), sql`exists (select 1 from json_each(${schema.monitor.channelIds}) where value = ${channelId})`)),
+        .where(and(eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId), sql`exists (select 1 from json_each(${schema.monitor.channelIds}) where value = ${channelId})`)),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
@@ -839,12 +857,14 @@ export function baseRepo(db: Db) {
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
-    incidentDeliveries: (orgId, incidentId) =>
+    incidentDeliveries: (orgId, incidentId, scope) =>
       db
-        .select()
+        .select({ delivery: schema.alertDelivery })
         .from(schema.alertDelivery)
+        .innerJoin(schema.incident, and(eq(schema.incident.id, schema.alertDelivery.incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
         .where(and(eq(schema.alertDelivery.organizationId, orgId), eq(schema.alertDelivery.incidentId, incidentId)))
-        .orderBy(asc(schema.alertDelivery.createdAt)) as unknown as Promise<AlertDelivery[]>,
+        .orderBy(asc(schema.alertDelivery.createdAt))
+        .then((rows) => rows.map((r) => r.delivery) as AlertDelivery[]),
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
@@ -869,7 +889,7 @@ export function baseRepo(db: Db) {
       const underMaintenance = sql`exists (
         select 1 from maintenance_window w
         where w.organization_id = ${schema.monitor.organizationId}
-          and (w.project_id is null or w.project_id = ${schema.monitor.projectId})
+          and w.project_id = ${schema.monitor.projectId}
           and w.starts_at <= ${clock} and w.ends_at >= ${clock}
           and (json_array_length(w.monitor_ids) = 0 or ${schema.monitor.id} in (select value from json_each(w.monitor_ids)))
       )`;
@@ -987,11 +1007,10 @@ export function baseRepo(db: Db) {
         .select({ email: schema.statusSubscriber.email, locale: schema.statusSubscriber.locale, token: schema.statusSubscriber.token, slug: schema.statusPage.slug, title: schema.statusPage.title, hideBranding: schema.statusPage.hideBranding, monitorIds: schema.statusSubscriber.monitorIds })
         .from(schema.statusSubscriber)
         .innerJoin(schema.statusPage, eq(schema.statusPage.id, schema.statusSubscriber.statusPageId));
-      // a manual incident has no monitor: it reaches only the pages of its own project (a page without one counts as the oldest project's)
+      // a manual incident has no monitor: it reaches only the pages of its own project
       if (!monitorId) {
-        const pid = projectId ?? null;
-        const pageProject = sql`coalesce(${schema.statusPage.projectId}, (select p.id from project p where p.organization_id = ${schema.statusPage.organizationId} order by p.created_at, p.id limit 1))`;
-        return base.where(and(eq(schema.statusPage.organizationId, orgId), isNotNull(schema.statusSubscriber.confirmedAt), sql`${pageProject} is ${pid}`));
+        if (!projectId) return [];
+        return base.where(and(eq(schema.statusPage.organizationId, orgId), isNotNull(schema.statusSubscriber.confirmedAt), eq(schema.statusPage.projectId, projectId)));
       }
       return base
         .innerJoin(
@@ -1039,8 +1058,15 @@ export function baseRepo(db: Db) {
     },
 
     // ── status pages ───────────────────────────────────────────────────────────
-    listStatusPages: (orgId, projectId) =>
-      db.select().from(schema.statusPage).where(and(eq(schema.statusPage.organizationId, orgId), eq(schema.statusPage.projectId, projectId))),
+    async listStatusPages(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      return db
+        .select()
+        .from(schema.statusPage)
+        .where(and(eq(schema.statusPage.organizationId, orgId), inArray(schema.statusPage.projectId, ids)))
+        .orderBy(asc(schema.statusPage.createdAt));
+    },
     async getStatusPage(orgId, id, scope) {
       const [page] = await db
         .select()
@@ -1053,14 +1079,27 @@ export function baseRepo(db: Db) {
       return !!t;
     },
     async createStatusPage(orgId, projectId, p) {
-      const [page] = await db.insert(schema.statusPage).values({ ...p, organizationId: orgId, projectId }).returning();
-      return page;
+      const [page] = await db.insert(schema.statusPage).values({ ...p, organizationId: orgId, projectId }).onConflictDoNothing({ target: schema.statusPage.slug }).returning();
+      return page ?? null;
     },
-    async updateStatusPage(id, patch) {
-      if (Object.keys(patch).length) await db.update(schema.statusPage).set(patch).where(eq(schema.statusPage.id, id));
+    async updateStatusPage(orgId, id, scope, patch) {
+      if (!Object.keys(patch).length) {
+        const [page] = await db.select({ id: schema.statusPage.id }).from(schema.statusPage).where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)));
+        return !!page;
+      }
+      const [page] = await db
+        .update(schema.statusPage)
+        .set(patch)
+        .where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+        .returning({ id: schema.statusPage.id });
+      return !!page;
     },
-    async deleteStatusPage(id) {
-      await db.delete(schema.statusPage).where(eq(schema.statusPage.id, id));
+    async deleteStatusPage(orgId, id, scope) {
+      const [page] = await db
+        .delete(schema.statusPage)
+        .where(and(eq(schema.statusPage.id, id), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
+        .returning({ id: schema.statusPage.id });
+      return !!page;
     },
     pageComponents: (pageId) =>
       db
@@ -1069,20 +1108,29 @@ export function baseRepo(db: Db) {
         .where(eq(schema.statusPageComponent.statusPageId, pageId))
         .orderBy(asc(schema.statusPageComponent.position)),
     async setPageComponents(pageId, orgId, comps, scope) {
-      const ok = new Set(await repo.ownedMonitorIds(orgId, comps.map(x => x.monitorId), scope));
+      const page = db.select({ id: schema.statusPage.id }).from(schema.statusPage)
+        .where(and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)));
+      const allowed = await repo.ownedMonitorIds(orgId, comps.map(x => x.monitorId), scope);
+      const ok = new Set(allowed);
       const list = comps.filter(x => ok.has(x.monitorId)).map((x, position) => ({ statusPageId: pageId, monitorId: x.monitorId, position, groupName: x.groupName ?? "" }));
-      await batch(db, [db.delete(schema.statusPageComponent).where(eq(schema.statusPageComponent.statusPageId, pageId)).getSQL(),
-        ...list.map(value => insertWhere(schema.statusPageComponent, value))]);
+      const [visible] = await batch(db, [
+        page.getSQL(),
+        db.delete(schema.statusPageComponent).where(inArray(schema.statusPageComponent.statusPageId, page)).getSQL(),
+        ...list.map(value => insertWhere(schema.statusPageComponent, value, sql`exists (${page.getSQL()})`)),
+      ]);
+      return visible.length > 0;
     },
-    listSubscribers: (pageId) =>
+    listSubscribers: (orgId, pageId, scope) =>
       db
         .select({ id: schema.statusSubscriber.id, email: schema.statusSubscriber.email, confirmedAt: schema.statusSubscriber.confirmedAt, createdAt: schema.statusSubscriber.createdAt })
         .from(schema.statusSubscriber)
+        .innerJoin(schema.statusPage, and(eq(schema.statusPage.id, schema.statusSubscriber.statusPageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId)))
         .where(eq(schema.statusSubscriber.statusPageId, pageId))
         .orderBy(desc(schema.statusSubscriber.createdAt))
         .limit(1000),
-    async deleteSubscriber(pageId, subscriberId) {
-      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId)));
+    async deleteSubscriber(orgId, pageId, subscriberId, scope) {
+      const visible = and(eq(schema.statusPage.id, pageId), eq(schema.statusPage.organizationId, orgId), inScope(scope, schema.statusPage.projectId));
+      await db.delete(schema.statusSubscriber).where(and(eq(schema.statusSubscriber.id, subscriberId), eq(schema.statusSubscriber.statusPageId, pageId), sql`exists (select 1 from ${schema.statusPage} where ${visible})`));
     },
 
     async statusPageBySlug(slug) {
@@ -1095,7 +1143,7 @@ export function baseRepo(db: Db) {
         .from(schema.incident)
         .where(
           and(
-            pageScope(page.organizationId, await pageProjectId(page), await pageMonitorIds(page.id)),
+            pageScope(page.organizationId, page.projectId, await pageMonitorIds(page.id)),
             o.before ? lt(schema.incident.startedAt, o.before) : undefined,
             // open at some point in [from, to): started before its end and not resolved before its start
             isNull(schema.incident.falseAlarmAt),
@@ -1136,14 +1184,13 @@ export function baseRepo(db: Db) {
     },
     async pageMaintenance(page, o) {
       const ids = await pageMonitorIds(page.id);
-      const projectId = await pageProjectId(page);
       return db
         .select()
         .from(schema.maintenanceWindow)
         .where(
           and(
             eq(schema.maintenanceWindow.organizationId, page.organizationId),
-            projectId ? or(isNull(schema.maintenanceWindow.projectId), eq(schema.maintenanceWindow.projectId, projectId)) : isNull(schema.maintenanceWindow.projectId),
+            eq(schema.maintenanceWindow.projectId, page.projectId),
             o.since ? gte(schema.maintenanceWindow.endsAt, o.since) : undefined,
             ids.length
               ? or(sql`json_array_length(${schema.maintenanceWindow.monitorIds}) = 0`, sql`exists (select 1 from json_each(${schema.maintenanceWindow.monitorIds}) where value in (select value from json_each(${JSON.stringify(ids)})))`)
@@ -1162,11 +1209,7 @@ export function baseRepo(db: Db) {
           schema.statusPage,
           and(
             eq(schema.statusPage.organizationId, schema.maintenanceWindow.organizationId),
-            or(
-              isNull(schema.maintenanceWindow.projectId),
-              // a page without a project belongs to the workspace's oldest one, as everywhere else
-              eq(schema.maintenanceWindow.projectId, sql`coalesce(${schema.statusPage.projectId}, (select p.id from project p where p.organization_id = ${schema.statusPage.organizationId} order by p.created_at, p.id limit 1))`),
-            ),
+            eq(schema.maintenanceWindow.projectId, schema.statusPage.projectId),
           ),
         )
         .where(
@@ -1273,6 +1316,6 @@ export function baseRepo(db: Db) {
       const [page] = await db.select({ slug: schema.statusPage.slug }).from(schema.statusPage).where(eq(schema.statusPage.id, r.pageId));
       return page?.slug ?? null;
     },
-  } satisfies Pick<Repo, "isMember" | "hasPendingInvitation" | "memberRole" | "anyWorkspaceOf" | "hasOAuthConsent" | "ensureOAuthResource" | "workspacesOf" | "organization" | "userProfile" | "setUserLocale" | "localeByEmail" | "ownerLocale" | "exportAccount" | "counts" | "activeMonitorCount" | "ownedWorkspaces" | "deleteWorkspaces" | "createPersonalWorkspace" | "preferredWorkspace" | "listProjects" | "countProjects" | "projectOverview" | "createProject" | "renameProject" | "deleteProject" | "resolveProject" | "exportMonitors" | "getMonitor" | "createMonitor" | "createMonitors" | "ownedMonitorIds" | "monitorByHeartbeatToken" | "recordRecoveryProgress" | "recordHeartbeatSuccess" | "claimDue" | "monitorsByIds" | "beginRuns" | "releaseClaims" | "recordObservation" | "recordHeartbeatObservation" | "timeCoverage" | "acceptDomainExpiry" | "rotateMcpRefreshToken" | "renewMcpAlertLease" | "settleMcpAlertQuota" | "markMcpAlertQuota" | "setMonitorState" | "underMaintenance" | "withinLimit" | "listIncidents" | "incidentVisible" | "incidentDetail" | "updateIncidentWriteUp" | "acknowledgeIncident" | "hasOpenIncident" | "hadIncidentSince" | "outageHandledByPerson" | "openIncidents" | "incidentMuted" | "listChannels" | "getChannel" | "createChannel" | "updateChannel" | "deleteChannel" | "autoEnabledChannelIds" | "monitorsUsingChannel" | "upsertPushDevice" | "listPushDevices" | "deletePushDevice" | "pushDevicesForOrganization" | "deletePushDeviceByToken" | "managedOrgsWithoutPushChannel" | "channelsToAlert" | "channelsByIds" | "logDeliveries" | "queueDeliveries" | "claimDelivery" | "markDeliveryEmailQuotaAttempt" | "finishDelivery" | "claimRetries" | "pendingHousekeeping" | "sweepStuckDeliveries" | "incidentDeliveries" | "scheduleFollowUps" | "claimReminders" | "claimEscalations" | "getDefaultAlerting" | "saveDefaultAlerting" | "getProjectAlerting" | "saveProjectAlerting" | "listDeliveries" | "subscribersFor" | "getSettings" | "saveSettings" | "listMaintenance" | "endMaintenance" | "deleteMaintenance" | "listStatusPages" | "getStatusPage" | "slugTaken" | "createStatusPage" | "updateStatusPage" | "deleteStatusPage" | "pageComponents" | "setPageComponents" | "listSubscribers" | "deleteSubscriber" | "statusPageBySlug" | "pageIncidents" | "subscriberCount" | "addSubscriber" | "pageMaintenance" | "claimMaintenanceReminders" | "releaseMaintenanceReminder" | "claimMonthlyReports" | "monthlyReport" | "ownerContacts" | "confirmSubscriber" | "removeSubscriber" | "ensureDefaultProject">;
+  } satisfies Pick<Repo, "isMember" | "hasPendingInvitation" | "memberRole" | "anyWorkspaceOf" | "hasOAuthConsent" | "ensureOAuthResource" | "workspacesOf" | "organization" | "userProfile" | "setUserLocale" | "localeByEmail" | "ownerLocale" | "exportAccount" | "counts" | "activeMonitorCount" | "ownedWorkspaces" | "deleteWorkspaces" | "createPersonalWorkspace" | "preferredWorkspace" | "listProjects" | "countProjects" | "projectOverview" | "createProject" | "renameProject" | "deleteProject" | "resolveProject" | "exportMonitors" | "getMonitor" | "createMonitor" | "ownedMonitorIds" | "monitorByHeartbeatToken" | "recordRecoveryProgress" | "claimDue" | "monitorsByIds" | "beginRuns" | "releaseClaims" | "recordObservation" | "recordHeartbeatObservation" | "timeCoverage" | "acceptDomainExpiry" | "rotateMcpRefreshToken" | "renewMcpAlertLease" | "settleMcpAlertQuota" | "markMcpAlertQuota" | "setMonitorState" | "underMaintenance" | "claimPeriodicWork" | "finishPeriodicWork" | "claimIdempotencyKey" | "completeIdempotencyKey" | "releaseIdempotencyKey" | "withinLimit" | "listIncidents" | "incidentVisible" | "incidentDetail" | "updateIncidentWriteUp" | "acknowledgeIncident" | "hasOpenIncident" | "hadIncidentSince" | "outageHandledByPerson" | "openIncidents" | "listChannels" | "getChannel" | "createChannel" | "updateChannel" | "deleteChannel" | "autoEnabledChannelIds" | "monitorsUsingChannel" | "upsertPushDevice" | "listPushDevices" | "deletePushDevice" | "pushDevicesForOrganization" | "deletePushDeviceByToken" | "managedOrgsWithoutPushChannel" | "channelsToAlert" | "channelsByIds" | "logDeliveries" | "queueDeliveries" | "claimDelivery" | "markDeliveryEmailQuotaAttempt" | "finishDelivery" | "claimRetries" | "pendingHousekeeping" | "sweepStuckDeliveries" | "incidentDeliveries" | "scheduleFollowUps" | "claimReminders" | "claimEscalations" | "getDefaultAlerting" | "saveDefaultAlerting" | "getProjectAlerting" | "saveProjectAlerting" | "listDeliveries" | "subscribersFor" | "getSettings" | "saveSettings" | "listMaintenance" | "endMaintenance" | "deleteMaintenance" | "listStatusPages" | "getStatusPage" | "slugTaken" | "createStatusPage" | "updateStatusPage" | "deleteStatusPage" | "pageComponents" | "setPageComponents" | "listSubscribers" | "deleteSubscriber" | "statusPageBySlug" | "pageIncidents" | "subscriberCount" | "addSubscriber" | "pageMaintenance" | "claimMaintenanceReminders" | "releaseMaintenanceReminder" | "claimMonthlyReports" | "monthlyReport" | "ownerContacts" | "confirmSubscriber" | "removeSubscriber">;
   return repo;
 }

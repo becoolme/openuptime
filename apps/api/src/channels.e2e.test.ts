@@ -153,4 +153,53 @@ describe.skipIf(!url)("alert channels: auto-enable and in-use deletion", () => {
     await call("PATCH", `/monitors/${elsewhere.id}`, { channelIds: [] }, other.id);
     expect((await call("DELETE", `/channels/${auto.id}`)).status).toBe(204);
   });
+
+  it("keeps channel creation and test sends behind the manager role", async () => {
+    await raw("/internal/migrate", { method: "POST", headers: { "x-cron-secret": "cron" } });
+    const db = openDatabase(url!, { max: 1 });
+    const quiet = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const signup = async (label: string) => {
+        const email = `${label}-${crypto.randomUUID()}@example.com`;
+        const r = await raw("/api/auth/sign-up/email", {
+          method: "POST", headers: { "content-type": "application/json" },
+          body: JSON.stringify({ email, password: "correct horse battery", name: label }),
+        });
+        expect(r.status).toBe(200);
+        const body = (await r.json()) as { user: { id: string } };
+        return { id: body.user.id, email, cookie: r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
+      };
+      const call = async (cookie: string, method: string, path: string, body?: unknown) => {
+        const r = await raw(`/api${path}`, { method, headers: { cookie, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: r.status, body: (await r.json().catch(() => null)) as any, cookie: r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
+      };
+      const owner = await signup("channel-owner");
+      const member = await signup("channel-member");
+      const me = (await call(owner.cookie, "GET", "/me")).body;
+      const orgId = me.organization.id;
+      await db.query("insert into member (id, organization_id, user_id, role, created_at) values ($1, $2, $3, 'member', now())", [crypto.randomUUID(), orgId, member.id]);
+      const active = await call(member.cookie, "POST", "/auth/organization/set-active", { organizationId: orgId });
+      const memberCookie = active.cookie || member.cookie;
+
+      const channel = { type: "email", name: "Members cannot add this", config: { to: "ops@example.com" } };
+      expect((await call(memberCookie, "POST", "/channels", channel)).status).toBe(403);
+      const created = await call(owner.cookie, "POST", "/channels", channel);
+      expect(created.status).toBe(201);
+      expect((await call(memberCookie, "POST", `/channels/${created.body.id}/test`)).status).toBe(403);
+      expect((await call(owner.cookie, "POST", `/channels/${created.body.id}/test`)).status).toBe(200);
+
+      // a project-limited key does not widen a member's role either
+      const key = await call(memberCookie, "POST", "/auth/api-key/create", { name: "member project key", metadata: { organizationId: orgId, projectIds: [me.projectId] } });
+      expect(key.status).toBe(200);
+      const keyCall = async (method: string, path: string, body?: unknown) => {
+        const r = await raw(`/api${path}`, { method, headers: { "x-api-key": key.body.key, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+        return { status: r.status, body: (await r.json().catch(() => null)) as any };
+      };
+      expect((await keyCall("POST", "/channels", channel)).status).toBe(403);
+      expect((await keyCall("POST", `/channels/${created.body.id}/test`)).status).toBe(403);
+    } finally {
+      quiet.mockRestore();
+      await db.close(1);
+    }
+  });
 });

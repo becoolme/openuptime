@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { api } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import PageHeader from "@openuptime/ui/page-header";
 
 export default function Settings() {
@@ -30,8 +31,8 @@ export default function Settings() {
   async function save(e: React.SyntheticEvent) {
     e.preventDefault();
     setErr("");
-    const res = await run(() => authClient.organization.update({ data: { name } }).catch((e: Error) => ({ error: { message: e.message } })));
-    if (res?.error) return setErr(res.error.message ?? "Could not save");
+    const res = await run(() => authClient.organization.update({ data: { name } }).catch((e: unknown) => ({ error: e as { message?: string; code?: string } })));
+    if (res?.error) return setErr(errorMessage(res.error, "Could not save"));
     setSaved(true);
     setTimeout(() => location.reload(), 600);
   }
@@ -43,7 +44,7 @@ export default function Settings() {
           <h3>{t("General")}</h3>
           <p className="muted">{t("The name your team sees across OpenUptime.")}</p>
           <label className="fld">{t("Workspace name")}<input className="in" required value={name} onChange={(e) => setName(e.target.value)} /></label>
-          {err && <p className="err">{err}</p>}
+          {err && <p className="err" role="alert">{err}</p>}
           <div><button className="btn primary" disabled={busy || saved || name === orig}>{busy ? t("Saving…") : saved ? t("Saved ✓") : t("Save changes")}</button></div>
         </form>
         <form className="card sect" onSubmit={async (e) => {
@@ -58,7 +59,7 @@ export default function Settings() {
           <h3>{t("Alert log")}</h3>
           <p className="muted">{t("How long to keep the history of sent alerts. Older entries are deleted automatically.")}</p>
           <label className="fld">{t("Retention (days)")}<input className="in" type="number" min={1} max={365} required value={days} onChange={(e) => setDays(Number(e.target.value))} /></label>
-          {daysErr && <p className="err">{daysErr}</p>}
+          {daysErr && <p className="err" role="alert">{daysErr}</p>}
           <div><button className="btn primary" disabled={daysBusy || days === daysOrig || !Number.isInteger(days) || days < 1 || days > 365}>{daysBusy ? t("Saving…") : daysSaved ? t("Saved ✓") : t("Save changes")}</button></div>
         </form>
         <form className="card sect" onSubmit={async (e) => {
@@ -73,7 +74,7 @@ export default function Settings() {
           <h3>{t("Check history")}</h3>
           <p className="muted">{t("How long to keep individual check results (the response log of each monitor). Uptime percentages are summarised hourly and kept for a year, so shortening this does not change them.")}</p>
           <label className="fld">{t("Retention (days)")}<input className="in" type="number" min={1} max={365} required value={cdays} onChange={(e) => setCdays(Number(e.target.value))} /></label>
-          {cErr && <p className="err">{cErr}</p>}
+          {cErr && <p className="err" role="alert">{cErr}</p>}
           <div><button className="btn primary" disabled={cBusy || cdays === cdaysOrig || !Number.isInteger(cdays) || cdays < 1 || cdays > 365}>{cBusy ? t("Saving…") : cSaved ? t("Saved ✓") : t("Save changes")}</button></div>
         </form>
         <div className="card sect">
@@ -89,7 +90,7 @@ export default function Settings() {
             }} />
             {t("Email me a report every month")}
           </label>
-          {reportErr && <p className="err">{reportErr}</p>}
+          {reportErr && <p className="err" role="alert">{reportErr}</p>}
         </div>
         <div className="card sect">
           <h3>{t("Runtime")}</h3>

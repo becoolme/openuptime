@@ -72,7 +72,7 @@ export default function MonitorImport({ raw, onClose, onImported }: { raw: strin
       <p>{report.preview ? t("No monitors have been created.") : t("Import complete.")} {t("Ready")}: {report.ready} · {t("Imported")}: {report.created} · {t("Duplicates")}: {report.duplicates}</p>
       {report.destination.projectName && <p className="muted">{t("Destination project")}: <strong>{report.destination.projectName}</strong></p>}
       <p className="muted">{t("Destination auto-enabled channels")}: {report.autoChannelCount}</p>
-      {report.capacity && <p className="err">{t("Import exceeds the active monitor limit")}: {report.capacity.active} + {report.capacity.requested} &gt; {report.capacity.max}</p>}
+      {report.capacity && <p className="err" role="alert">{t("Import exceeds the active monitor limit")}: {report.capacity.active} + {report.capacity.requested} &gt; {report.capacity.max}</p>}
       <div style={{ maxHeight: "45vh", overflow: "auto" }}><table style={{ width: "100%" }}><thead><tr><th>{t("Monitor")}</th><th>{t("Status")}</th><th>{t("Details")}</th></tr></thead><tbody>
         {report.report.map((r) => <tr key={r.index}><td>#{r.index + 1} {r.name}{r.sourceId && <div className="muted mono" style={{ fontSize: 11, overflowWrap: "anywhere" }}>{r.source}/{r.sourceId}</div>}</td><td>{t(({ ready: "Ready", created: "Imported", duplicate: "Duplicates", skipped: "skipped" } as Record<string, string>)[r.status] ?? r.status)}</td><td>{r.error ? message(r.error) : null}{r.existing && <div className="muted">{t("Already imported as")}: {r.existing.name} ({r.existing.target})</div>}<ul>{r.warnings.map((w) => <li key={w}>{message(w)}</li>)}</ul></td></tr>)}
       </tbody></table></div>

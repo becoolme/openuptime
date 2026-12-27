@@ -1,6 +1,6 @@
 import type { Repo } from "@openuptime/repo";
 import { SERVER_METRIC_RETENTION_DAYS, DEFAULT_ALERT_LOG_DAYS, DEFAULT_CHECK_RETENTION_DAYS, PUSH_DEVICE_STALE_DAYS, ROLLUP_RETENTION_DAYS } from "@openuptime/repo";
-import { eq, sql } from "drizzle-orm";
+import { sql } from "drizzle-orm";
 import { type Db, batch, clock, insertWhere } from "./client";
 import * as s from "./schema";
 
@@ -23,6 +23,12 @@ export function checkQueries(r: Parameters<Repo["recordCheck"]>[0], at: number) 
 }
 const PURGE_BATCH = 10;
 
+export function regionQueries(monitorId: string, results: Parameters<Repo["recordRegionResults"]>[1], summary: Parameters<Repo["recordRegionResults"]>[2], at: number) {
+  return [...results.flatMap(r => [insertWhere(s.checkResult, { ...r, monitorId, checkedAt: new Date(at) }), region(monitorId, r, at)]),
+    rollup(s.checkRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 3600000) * 3600000),
+    rollup(s.checkDailyRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 86400000) * 86400000)];
+}
+
 export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionResults" | "purgeExpired" | "endStuckWork"> {
   return {
     async recordCheck(r) {
@@ -32,9 +38,7 @@ export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionRes
     async recordRegionResults(monitorId, results, summary) {
       if (!results.length) return;
       const at = Date.now();
-      await batch(db, [...results.flatMap(r => [insertWhere(s.checkResult, { ...r, monitorId, checkedAt: new Date(at) }), region(monitorId, r, at)]),
-        rollup(s.checkRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 3600000) * 3600000),
-        rollup(s.checkDailyRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 86400000) * 86400000)]);
+      await batch(db, regionQueries(monitorId, results, summary, at));
     },
     async purgeExpired() {
       // Seek each monitor's expiry range; a workspace with long retention does not force a scan of all raw checks.
@@ -57,6 +61,7 @@ export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionRes
         sql`delete from check_rollup where rowid in (select rowid from check_rollup where bucket < ${clock} - ${ROLLUP_RETENTION_DAYS * 86400000} order by bucket limit 10000)`,
         sql`delete from check_daily_rollup where rowid in (select rowid from check_daily_rollup where bucket < ${clock} - ${ROLLUP_RETENTION_DAYS * 86400000} order by bucket limit 10000)`,
         sql`delete from check_region_rollup where rowid in (select rowid from check_region_rollup where bucket < ${clock} - ${ROLLUP_RETENTION_DAYS * 86400000} order by bucket limit 10000)`,
+        sql`delete from idempotency_key where id in (select id from idempotency_key where created_at < ${clock} - 86400000 limit 10000)`,
         sql`delete from rate_limit where key in (select key from rate_limit where window_start < ${clock} - 86400000 limit 10000)`,
         sql`delete from rdap_cache where key in (select key from rdap_cache where expires_at < ${clock} - 604800000 limit 10000)`,
         sql`delete from push_device where id in (select id from push_device where last_seen_at < ${clock} - ${PUSH_DEVICE_STALE_DAYS * 86400000} limit 10000)`,

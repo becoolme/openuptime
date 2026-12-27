@@ -72,7 +72,7 @@ export function createMcpServer(options: McpServerOptions) {
   const withContext = (t: Tool) => (context && !t.public ? t.schema.extend(context.shape) : t.schema);
 
   const describe = (t: Tool) => {
-    const { $schema, ...inputSchema } = z.toJSONSchema(withContext(t), { io: "input" }) as Record<string, unknown>;
+    const { $schema: _$schema, ...inputSchema } = z.toJSONSchema(withContext(t), { io: "input" }) as Record<string, unknown>;
     return {
       name: t.name,
       description: t.description,

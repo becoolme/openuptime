@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { PushDevice, Repo } from "@openuptime/repo";
 import { tr, isLang, type Lang } from "./mail-i18n";
 
@@ -174,6 +175,34 @@ export function buildPayload(ev: PushEvent, orgId: string, lang: Lang, critical 
 
 // ---- sending ---------------------------------------------------------------------------------------------------------
 
+export type PushNotice = {
+  kind: string;
+  monitor: { id?: string; name: string };
+  title: string;
+  body: string;
+  vars?: Record<string, string>;
+};
+
+/** Certificate notices have no incident and never request critical interruption. */
+export function buildNoticePayload(n: PushNotice, orgId: string, lang: Lang) {
+  return {
+    aps: {
+      alert: { title: clip(tr(lang, n.title, n.vars), 180), body: clip(tr(lang, n.body, n.vars), 300) },
+      sound: "default",
+      "thread-id": n.monitor.id ?? "notices",
+      "interruption-level": "active",
+    },
+    incidentId: null,
+    monitorId: n.monitor.id ?? null,
+    organizationId: orgId,
+    kind: n.kind,
+  };
+}
+
+export async function sendNoticePush(repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], n: PushNotice, orgId: string) {
+  await sendNotifications(repo, devices, `notice:${n.monitor.id ?? "workspace"}`, (lang) => buildNoticePayload(n, orgId, lang));
+}
+
 /** APNs reasons that mean the token will never work again. */
 const DEAD = new Set(["Unregistered", "BadDeviceToken", "DeviceTokenNotForTopic"]);
 
@@ -213,6 +242,10 @@ async function sendOne(cfg: ApnsConfig, jwt: string, device: PushDevice, payload
  * was tried failed for a reason worth retrying (or the sender is misconfigured); the message never holds a token or key.
  */
 export async function sendPush(repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], ev: PushEvent, orgId: string) {
+  await sendNotifications(repo, devices, ev.incident.id, (lang, critical) => buildPayload(ev, orgId, lang, critical));
+}
+
+async function sendNotifications(repo: Pick<Repo, "deletePushDeviceByToken">, devices: PushDevice[], collapseId: string, payload: (lang: Lang, critical: boolean) => unknown) {
   if (!devices.length) return;
   const cfg = config;
   if (!cfg) throw new Error("Push notifications are not configured on this server");
@@ -222,18 +255,17 @@ export async function sendPush(repo: Pick<Repo, "deletePushDeviceByToken">, devi
   } catch {
     throw new Error("APNs key could not be used (check APNS_KEY)");
   }
-  const collapseId = ev.incident.id;
   const expiresAt = Math.floor(Date.now() / 1000) + 3600;
   const results = await Promise.all(
     devices.map(async (d) => {
       const lang: Lang = isLang(d.locale) ? d.locale : "en";
-      const r = await sendOne(cfg, jwt, d, buildPayload(ev, orgId, lang, d.critical), collapseId, expiresAt);
-      if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => console.error("could not remove a dead push device", (e as Error).message));
+      const r = await sendOne(cfg, jwt, d, payload(lang, d.critical), collapseId, expiresAt);
+      if (r.outcome === "dead") await repo.deletePushDeviceByToken(d.token).catch((e) => log.error("could not remove a dead push device", { err: e }));
       return r;
     }),
   );
   const failed = results.filter((r) => r.outcome === "failed");
   const okOrDead = results.length - failed.length;
   if (failed.length && !okOrDead) throw new Error(`${failed[0].detail}${failed.length > 1 ? ` (${failed.length} devices)` : ""}`);
-  if (failed.length) console.error(`push: ${failed.length}/${results.length} devices failed (${failed[0].detail})`);
+  if (failed.length) log.error("push delivery failures", { failed: failed.length, total: results.length, firstDetail: failed[0].detail });
 }

@@ -1,6 +1,6 @@
 import type { Repo, NewIncident, NewIncidentUpdate } from "@openuptime/repo";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { type Db, batch, clock, decode, insertWhere } from "./client";
+import { type Db, batch, decode, insertWhere } from "./client";
 import * as s from "./schema";
 
 export function incidentRepo(db: Db): Pick<Repo, "createIncident" | "openAutoIncident" | "postIncidentUpdate" | "reopenIncident" | "resolveIncident"> {

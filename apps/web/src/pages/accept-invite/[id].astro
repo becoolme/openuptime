@@ -2,5 +2,7 @@
 export const prerender = false;
 import Base from "../../layouts/Base.astro";
 import AcceptInvite from "../../components/AcceptInvite";
+import { translate } from "../../lib/i18n";
+const lang = Astro.locals.lang ?? "en";
 ---
-<Base noindex title="Accept invitation · OpenUptime"><AcceptInvite client:only="react" id={Astro.params.id!} /></Base>
+<Base noindex title={`${translate(lang, "Accept invitation")} · OpenUptime`}><AcceptInvite client:load id={Astro.params.id!} lang={lang} /></Base>

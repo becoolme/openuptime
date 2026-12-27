@@ -1,11 +1,11 @@
-import type { Repo, NewMcpAlertTask, McpAlertTask, McpHistory, McpCheckDiagnostics } from "@openuptime/repo";
+import type { Repo, NewMcpAlertTask, NewFieldAlertTask, DurableAlertTask, McpHistory, McpCheckDiagnostics } from "@openuptime/repo";
 import { and, desc, eq, gt, gte, isNotNull, lt, sql, type SQL } from "drizzle-orm";
 import { type Db, inArray, batch, clock, insertWhere, decode, assertion, clearAssertion, isConflict } from "./client";
 import * as s from "./schema";
-import { completeMcpDiscovery, mcpSchemaHash, mcpTaskId } from "./mcp-data";
-import { mcpResult } from "./mcp-result";
+import { completeMcpDiscovery, mcpTaskId } from "./mcp-data";
+import { resultWriter } from "./mcp-result";
 
-export async function outboxQueries(db: Db, tasks: NewMcpAlertTask[]): Promise<SQL[]> {
+export async function outboxQueries(db: Db, tasks: (NewMcpAlertTask | NewFieldAlertTask)[]): Promise<SQL[]> {
   const ids = [...new Set(tasks.flatMap(t => t.channelId ? [t.channelId] : []))];
   const channels = ids.length ? await db.select().from(s.alertChannel).where(inArray(s.alertChannel.id, ids)) : [];
   const byId = new Map(channels.map(c => [c.id, c]));
@@ -14,12 +14,13 @@ export async function outboxQueries(db: Db, tasks: NewMcpAlertTask[]): Promise<S
     const channel = found?.organizationId === t.organizationId ? found : undefined;
     return [insertWhere(s.alertDelivery, { id, organizationId: t.organizationId, projectId: t.event.monitor.projectId, channelId: t.channelId,
       channelName: channel?.name ?? (t.channelId ? "Removed channel" : "Status page subscriber"), channelType: channel?.type ?? "email", kind: t.event.kind,
-      incidentId: t.event.incident.id, monitorName: t.event.monitor.name, ok: false, status: "pending", attempts: 0 }, sql`1`, sql`on conflict do nothing`),
+      incidentId: "incident" in t.event ? t.event.incident.id : null, monitorName: t.event.monitor.name, ok: false, status: "pending", attempts: 0 }, sql`1`, sql`on conflict do nothing`),
     insertWhere(s.mcpAlertOutbox, { ...t, id, deliveryId: id }, sql`1`, sql`on conflict do nothing`)];
   }))).flat();
 }
 export function mcpRepo(db: Db, repo: () => Repo): Pick<Repo,
-  "withMcpOAuth" | "withMcpResult" | "acceptMcpObservation" | "acceptMcpBaseline" | "resetMcpBaseline" | "mcpHistory" | "enqueueMcpAlerts" | "claimMcpAlerts" | "finishMcpAlert"> {
+  "withMonitorResult" | "withFieldResult" | "enqueueFieldAlerts" | "setFieldBaseline" | "withMcpOAuth" | "withMcpResult" | "acceptMcpObservation" | "acceptMcpBaseline" | "resetMcpBaseline" | "mcpHistory" | "enqueueMcpAlerts" | "claimMcpAlerts" | "finishMcpAlert"> {
+  const commitResult = resultWriter(db, repo);
   return {
     async withMcpOAuth(snapshot, apply) {
       const token = crypto.randomUUID(); const t = s.mcpOAuthLease;
@@ -35,10 +36,17 @@ export function mcpRepo(db: Db, repo: () => Repo): Pick<Repo,
         return await apply(repo(), current);
       } finally { await db.delete(t).where(and(eq(t.monitorId, snapshot.id), eq(t.leaseToken, token))); }
     },
-    withMcpResult: (snapshot, apply) => mcpResult(db, repo(), snapshot, apply),
+    withMonitorResult: (snapshot, apply) => commitResult(snapshot, apply, "monitor"),
+    withFieldResult: (snapshot, apply) => commitResult(snapshot, apply, "fields"),
+    async setFieldBaseline(id, values, generation) {
+      await db.update(s.monitor).set({ changeBaseline: values, changeGeneration: generation + 1 })
+        .where(and(eq(s.monitor.id, id), eq(s.monitor.changeGeneration, generation)));
+    },
+    async enqueueFieldAlerts(tasks) { await batch(db, await outboxQueries(db, tasks)); },
+    withMcpResult: (snapshot, apply) => commitResult(snapshot, apply),
     async acceptMcpObservation(snapshot, observation, options = {}) {
       // The same staged path is used for standalone callers and scheduler transactions.
-      return (await mcpResult(db, repo(), snapshot, tx => tx.acceptMcpObservation(snapshot, observation, options))) ?? false;
+      return (await commitResult(snapshot, tx => tx.acceptMcpObservation(snapshot, observation, options))) ?? false;
     },
     async acceptMcpBaseline(orgId, id, scope, expected) {
       const current = await repo().getMonitor(orgId, id, scope);
@@ -106,7 +114,7 @@ export function mcpRepo(db: Db, repo: () => Repo): Pick<Repo,
             and not exists (select 1 from mcp_alert_outbox prior where prior.monitor_id = q.monitor_id and prior.recipient = q.recipient and prior.sequence < q.sequence and prior.status in ('pending','leased'))
             order by q.sequence limit ${Math.min(100, Math.max(1, limit))}) returning *`,
       ]);
-      return decode(s.mcpAlertOutbox, rows) as McpAlertTask[];
+      return decode(s.mcpAlertOutbox, rows) as DurableAlertTask[];
     },
     async finishMcpAlert(id, leaseToken, result) {
       const status = result.status === "retry" ? "pending" : result.status;

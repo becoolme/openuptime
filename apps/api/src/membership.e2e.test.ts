@@ -7,7 +7,7 @@ const origin = "http://localhost:8787";
 const env = { DATABASE_URL: url, BETTER_AUTH_SECRET: "membership-test-secret-not-for-production", BETTER_AUTH_URL: origin, WEB_ORIGIN: origin };
 
 describe.skipIf(!url)("workspace membership", () => {
-  it("revokes reads and writes for removed members, including cached sessions", async () => {
+  it("revokes reads and writes for removed members at once", async () => {
     const db = openDatabase(url!, { max: 1 });
     await db.migrate();
     const app = createApp(openDatabase);

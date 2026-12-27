@@ -1,9 +1,12 @@
+import { log } from "@openuptime/kit/logger";
+import { inc, setGauge } from "./metrics";
 import { prepareMcpOAuth, addOAuthTiming } from "./mcp-oauth";
 import { mcpToolsEqual } from "./mcp-monitor-schema";
 import { mcpObservationSchema } from "./mcp-config";
 import { readCapped } from "./netguard";
 import { sanitizeDiagnosis, sanitizeSteps } from "./diagnosis";
 import { HTTP_REQUEST_CAPABILITY } from "./http-request";
+import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, fieldValuesSchema, canonicalValue } from "./field-changes";
 import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, needsAssertV2 } from "./json-assert";
 import { STATUS_SPEC_CAPABILITY } from "./status-spec";
 import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
@@ -62,9 +65,9 @@ export function configureProbes(env: { PROBE_REGIONS?: string; PROBE_SECRET?: st
   if (key === configured) return;
   configured = key;
   const parsed = parseProbeRegions(env.PROBE_REGIONS);
-  for (const p of parsed.problems) console.warn(`probes: ${p}`);
+  for (const p of parsed.problems) log.warn(`probes: ${p}`);
   secret = env.PROBE_SECRET?.trim() ?? "";
-  if (parsed.regions.length && !secret) console.warn("probes: PROBE_REGIONS is set but PROBE_SECRET is not; regions stay disabled");
+  if (parsed.regions.length && !secret) log.warn("probes: PROBE_REGIONS is set but PROBE_SECRET is not; regions stay disabled");
   regions = new Map(secret ? parsed.regions.map((r) => [r.id, r] as const) : []);
 }
 
@@ -81,7 +84,7 @@ export const isRegionConfigured = (id: string) => id === AUTO || regions.has(id)
 export type RegionRun = { region: string; outcome: CheckOutcome } | { region: string; unreachable: string };
 
 const outcomeOf = (v: unknown): CheckOutcome | null => {
-  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown } | null;
+  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown; fieldValues?: unknown } | null;
   if (!o || typeof o.ok !== "boolean") return null;
   // a probe's diagnosis is checked and cut to size like everything else it sends; older probes send none
   const diagnosis = o.ok ? undefined : sanitizeDiagnosis(o.diagnosis);
@@ -89,6 +92,7 @@ const outcomeOf = (v: unknown): CheckOutcome | null => {
   return {
     ...(diagnosis ? { diagnosis } : {}),
     ...(steps ? { steps } : {}),
+    ...(o.ok && o.fieldValues && fieldValuesSchema.safeParse(o.fieldValues).success ? { fieldValues: fieldValuesSchema.parse(o.fieldValues) } : {}),
     ok: o.ok,
     ...(typeof o.degraded === "boolean" ? { degraded: o.degraded } : {}),
     ...(o.mcp && mcpObservationSchema.safeParse(o.mcp).success ? { mcp: mcpObservationSchema.parse(o.mcp) } : {}),
@@ -121,11 +125,18 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     return outcome.inconclusive ? { region, unreachable: input.type === "ping" && outcome.error ? outcome.error : "This location is offline" } : { region, outcome };
   }
   const probe = regions.get(region);
-  if (!probe) return { region, unreachable: "Region is not configured on this deployment" };
+  // Every path below that does not produce an outcome from the probe itself counts as unreachable for it.
+  // The label is clamped to configured-looking ids, so a stray region string can never grow the registry.
+  const probeLabel = REGION_ID.test(region) ? region : "unconfigured";
+  const lost = (unreachable: string): RegionRun => { inc("openuptime_probe_unreachable_total", 1, { region: probeLabel }); return { region, unreachable }; };
+  const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region: probeLabel }); return { region, outcome }; };
+  if (!probe) return lost("Region is not configured on this deployment");
   const body = JSON.stringify({
+    nonce: crypto.randomUUID(),
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,
     keyword: input.keyword ?? null, keywordMode: input.keywordMode ?? "contains", expectedLocation: input.expectedLocation ?? null, headers: input.headers ?? {},
     wsMessage: input.wsMessage ?? null, requestBody: input.requestBody ?? null,
+    ...(input.type === "http" && input.changePaths?.length ? { changePaths: input.changePaths } : {}),
     ...(input.type === "http" && input.jsonAssertions?.length ? { jsonAssertions: input.jsonAssertions } : {}),
     ...(input.type === "http" && input.acceptedStatuses ? { acceptedStatuses: input.acceptedStatuses } : {}),
     ...(input.type === "http" && input.apiFlow?.steps.length ? { apiFlow: input.apiFlow } : {}),
@@ -136,12 +147,14 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       const health = await fetch(probe.url, { redirect: "manual", signal: AbortSignal.timeout(5000) });
       const advertised: unknown = health.ok ? JSON.parse(await readCapped(health, 4096)) : null;
       if (!health.ok) void health.body?.cancel();
-      if (!Array.isArray((advertised as {capabilities?: unknown} | null)?.capabilities) || !(advertised as {capabilities: unknown[]}).capabilities.includes(MCP_MONITOR_CAPABILITY)) return { region, unreachable: "Probe upgrade required for MCP monitoring" };
+      if (!Array.isArray((advertised as {capabilities?: unknown} | null)?.capabilities) || !(advertised as {capabilities: unknown[]}).capabilities.includes(MCP_MONITOR_CAPABILITY)) return lost("Probe upgrade required for MCP monitoring");
     }
     // Old probes ignore unknown fields: verify support BEFORE sending a payload. A positive answer is remembered
     // briefly so every check does not pay for a second request; a rolled-back probe is noticed within CAPABILITY_TTL_MS.
     const needs: [string, string][] = [];
     if (input.type === "http" && (input.requestBody || !["GET", "HEAD", "POST"].includes(input.method))) needs.push([HTTP_REQUEST_CAPABILITY, "Probe upgrade required for HTTP request bodies and methods"]);
+    if (input.type === "http" && input.changePaths?.includes("$")) needs.push([BODY_CHANGES_CAPABILITY, "Probe upgrade required for whole-response change alerts"]);
+    if (input.type === "http" && input.changePaths?.length) needs.push([FIELD_CHANGES_CAPABILITY, "Probe upgrade required for field change alerts"]);
     if (input.type === "http" && input.jsonAssertions?.length) needs.push([JSON_ASSERT_CAPABILITY, "Probe upgrade required for JSON assertions"]);
     if (input.type === "http" && input.jsonAssertions?.some(needsAssertV2)) needs.push([JSON_ASSERT_V2_CAPABILITY, "Probe upgrade required for typed JSON assertions and assertions limited to a status"]);
     if (input.type === "http" && input.acceptedStatuses) needs.push([STATUS_SPEC_CAPABILITY, "Probe upgrade required for status lists and ranges"]);
@@ -158,7 +171,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       for (const [cap, missing] of unknown) {
         if (!Array.isArray(advertised) || !advertised.includes(cap)) {
           capable.delete(`${probe.url} ${cap}`);
-          return { region, unreachable: missing };
+          return lost(missing);
         }
         capable.set(`${probe.url} ${cap}`, Date.now() + CAPABILITY_TTL_MS);
       }
@@ -174,16 +187,16 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     });
     if (!res.ok) {
       await res.body?.cancel();
-      return { region, unreachable: `Probe answered ${res.status}` };
+      return lost(`Probe answered ${res.status}`);
     }
     const answer = await (async () => { try { return JSON.parse(await readCapped(res, input.type === "mcp" ? 5 * 1024 * 1024 : 64 * 1024)); } catch { return null; } })();
     // the probe could not even reach the internet: that says nothing about the target, same as a probe we cannot reach
-    if ((answer as { inconclusive?: unknown } | null)?.inconclusive === true) return { region, unreachable: "Probe is offline" };
+    if ((answer as { inconclusive?: unknown } | null)?.inconclusive === true) return lost("Probe is offline");
     const outcome = outcomeOf(answer);
-    return outcome && (input.type !== "mcp" || outcome.mcp) ? { region, outcome } : { region, unreachable: "Probe answered with something that is not a result" };
+    return outcome && (input.type !== "mcp" || outcome.mcp) ? answered(outcome) : lost("Probe answered with something that is not a result");
   } catch (e) {
     const err = e as Error;
-    return { region, unreachable: err.name === "TimeoutError" ? "Probe did not answer in time" : `Probe unreachable: ${err.message}` };
+    return lost(err.name === "TimeoutError" ? "Probe did not answer in time" : `Probe unreachable: ${err.message}`);
   }
 }
 
@@ -209,6 +222,7 @@ export function combine(runs: RegionRun[], minFailing = 0): Measured | null {
   const results: RegionResult[] = answered.map(regionResult);
   if (answered.length === 1) {
     const { region: _, ...out } = answered[0];
+    if (runs.length > 1) delete out.fieldValues;
     return { out, results };
   }
   const failed = answered.filter((a) => !a.ok);
@@ -226,7 +240,10 @@ export function combine(runs: RegionRun[], minFailing = 0): Measured | null {
   const latencyMs = lat.length ? Math.round(lat.reduce((n, v) => n + v, 0) / lat.length) : undefined;
   const best = answered.find((a) => a.ok)!;
   return {
-    out: { ok: true, statusCode: best.statusCode, latencyMs },
+    out: { ok: true, statusCode: best.statusCode, latencyMs,
+      // Compare only a complete, agreeing set of healthy regions; partial runs must not move the baseline.
+      ...(answered.length === runs.length && answered.every(a => a.ok && a.fieldValues && canonicalValue(a.fieldValues) === canonicalValue(best.fieldValues)) ? { fieldValues: best.fieldValues } : {}),
+    },
     results,
     ...(failed.length ? { note: `${failed.length} of ${answered.length} regions failed, ${needed} needed` } : {}),
   };
@@ -250,8 +267,8 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
     return { out, results: [regionResult({ region: AUTO, ...out })] };
   }
   const runs = await Promise.all(regions.map((r) => runInRegion(r, m, repo)));
-  const lost = runs.flatMap((r) => ("unreachable" in r ? [`${r.region}: ${r.unreachable}`] : []));
-  if (lost.length) console.warn(`probes unavailable for ${m.id}: ${lost.join("; ")}`);
+  const unavailable = runs.flatMap((r) => ("unreachable" in r ? [{ region: r.region, reason: r.unreachable }] : []));
+  if (unavailable.length) log.warn("probes unavailable", { monitorId: m.id, unavailable });
   const combined = combine(runs, m.minRegionsFailing);
   if (combined) {
     if (m.type === "mcp") return combineMcp(runs, combined, m);
@@ -261,6 +278,8 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
   if (m.type === "mcp") return inconclusive({ ok: false, inconclusive: true, error: "No MCP probe could execute this check" });
   const out = await runCheck(m, repo);
   if (out.inconclusive) return inconclusive(out);
+  // A fallback location must not replace the configured regions' field baseline.
+  delete out.fieldValues;
   return { out, results: [regionResult({ region: AUTO, ...out })] };
 }
 

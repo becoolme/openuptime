@@ -66,7 +66,7 @@ self.addEventListener("push", (event) => {
   let data = {};
   try {
     data = event.data ? event.data.json() : {};
-  } catch (e) {
+  } catch {
     data = {};
   }
   const text = (v, max) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -91,7 +91,7 @@ self.addEventListener("notificationclick", (event) => {
     const raw = event.notification.data && event.notification.data.url;
     const u = new URL(typeof raw === "string" && raw ? raw : SHELL, self.location.origin);
     if (u.origin === self.location.origin) target = u.pathname + u.search + u.hash;
-  } catch (e) {
+  } catch {
     target = SHELL;
   }
   event.waitUntil(
@@ -127,7 +127,7 @@ async function page(request, url) {
   if (shell) return shell;
   try {
     return await fetch(request);
-  } catch (e) {
+  } catch {
     return offline(url);
   }
 }

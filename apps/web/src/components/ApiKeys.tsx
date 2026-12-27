@@ -3,11 +3,13 @@ import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { ago, api, type Project } from "../lib/api";
 import { authClient } from "../lib/auth-client";
+import { errorMessage } from "../lib/errors";
 import QRCode from "qrcode";
 import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
 import PageHeader from "@openuptime/ui/page-header";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
+import { useConfirm } from "@openuptime/ui/confirm";
 
 type Key = { id: string; name: string | null; start: string | null; createdAt: string; metadata?: { projectIds?: string[] } | null };
 
@@ -17,6 +19,7 @@ type Grant = { id: string; clientId: string; scopes: string[]; updatedAt: string
 function AgentGrants() {
   const [grants, setGrants] = useState<Grant[] | null>(null);
   const [gone, setGone] = useState("");
+  const [confirmUi, askConfirm] = useConfirm();
   const load = async () => {
     const r = await fetch("/api/auth/oauth2/get-consents", { credentials: "include" });
     const list = r.ok ? ((await r.json()) as Grant[]) : [];
@@ -36,17 +39,24 @@ function AgentGrants() {
           <div className="tr" key={g.id} style={{ gridTemplateColumns: "1fr auto auto" }}>
             <div><b style={{ fontWeight: 600 }}>{g.name ?? t("An application")}</b><div className="muted" style={{ fontSize: 13 }}>{g.scopes.filter((x) => x.startsWith("mcp:")).join(", ") || "—"}</div></div>
             <span className="muted">{ago(g.updatedAt)}</span>
-            <button className="btn sm" disabled={gone === g.id} onClick={async () => {
-              if (!confirm(t("Revoke this key?"))) return;
-              setGone(g.id);
-              try {
-                await fetch("/api/auth/oauth2/delete-consent", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: g.id }) });
-                await load();
-              } finally { setGone(""); }
-            }}>{gone === g.id ? t("Revoking…") : t("Revoke")}</button>
+            <button className="btn sm" disabled={gone === g.id} onClick={() => askConfirm({
+              title: t("Revoke access"),
+              message: t("Revoke this application's access?"),
+              confirmLabel: t("Revoke"),
+              busyLabel: t("Revoking…"),
+              cancelLabel: t("Cancel"),
+              onConfirm: async () => {
+                setGone(g.id);
+                try {
+                  await fetch("/api/auth/oauth2/delete-consent", { method: "POST", credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify({ id: g.id }) });
+                  await load();
+                } finally { setGone(""); }
+              },
+            })}>{gone === g.id ? t("Revoking…") : t("Revoke")}</button>
           </div>
         ))}
       </div>
+      {confirmUi}
     </>
   );
 }
@@ -61,6 +71,7 @@ export default function ApiKeys() {
   const [open, setOpen] = useState(false);
   const [copied, setCopied] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
+  const [confirmUi, askConfirm] = useConfirm();
   const [all, setAll] = useState(true);
   const [picked, setPicked] = useState<string[]>([]);
   const load = async () => {
@@ -83,14 +94,14 @@ export default function ApiKeys() {
         const me = await api.me();
         if (!all && !picked.length) return setErr(t("Pick at least one project."));
         const res = await authClient.apiKey.create({ name, metadata: { organizationId: me.organization.id, ...(all ? {} : { projectIds: picked }) } });
-        if (res.error) return setErr(res.error.message ?? "Could not create key");
+        if (res.error) return setErr(errorMessage(res.error, "Could not create key"));
         setFresh((res.data as { key: string }).key);
         setName("");
         setAll(true);
         setPicked([]);
         setOpen(false);
         await load();
-      } catch (e) { setErr((e as Error).message); }
+      } catch (e) { setErr(errorMessage(e)); }
     });
   }
   // the mobile app reads this link: scan it from Settings, or on the welcome screen
@@ -103,7 +114,7 @@ export default function ApiKeys() {
   const keyIcon = <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><circle cx="8" cy="15" r="4" /><path d="M11 12l9-9M16 7l3 3" /></svg>;
   return (
     <>
-      <PageHeader title={t("API keys")} description={<>{t("Send as")} <span className="mono">{t("x-api-key")}</span> {t("or a Bearer token to")} <span className="mono">{t("/api/*")}</span>.</>}
+      <PageHeader title={t("API keys")} description={<>{t("Send as")} <span className="mono">x-api-key</span> {t("or a Bearer token to")} <span className="mono">/api/*</span>.</>}
         actions={<button className="btn primary" onClick={() => { setErr(""); setOpen(true); }}>{t("+ New key")}</button>} />
       {fresh && (
         <div className="card fresh">
@@ -123,7 +134,7 @@ export default function ApiKeys() {
           )}
         </div>
       )}
-      {err && !open && <p className="err">{err}</p>}
+      {err && !open && <p className="err" role="alert">{err}</p>}
       <div className="card tbl">
         <div className="tr th ak-tr"><span>{t("Name")}</span><span>{t("Key")}</span><span>{t("Projects")}</span><span>{t("Created")}</span><span /></div>
         {keys === null && <SkeletonRows cols={5} rows={3} rowClassName="tr ak-tr" />}
@@ -134,15 +145,22 @@ export default function ApiKeys() {
             <span className="mono muted" style={{ fontSize: 13 }}>{k.start ?? ""}…</span>
             <span className="muted" style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{scopeOf(k)}</span>
             <span className="muted">{ago(k.createdAt)}</span>
-            <button className="btn sm" disabled={revoking === k.id} onClick={async () => {
-              if (!confirm(t("Revoke this key?"))) return;
-              setRevoking(k.id);
-              try { await authClient.apiKey.delete({ keyId: k.id }); await load(); } catch (e) { setErr((e as Error).message); } finally { setRevoking(""); }
-            }}>{revoking === k.id ? t("Revoking…") : t("Revoke")}</button>
+            <button className="btn sm" disabled={revoking === k.id} onClick={() => askConfirm({
+              title: t("Revoke API key"),
+              message: t("Revoke this key?"),
+              confirmLabel: t("Revoke"),
+              busyLabel: t("Revoking…"),
+              cancelLabel: t("Cancel"),
+              onConfirm: async () => {
+                setRevoking(k.id);
+                try { const res = await authClient.apiKey.delete({ keyId: k.id }); if (res.error) setErr(errorMessage(res.error, "Could not revoke key")); else await load(); } catch (e) { setErr(errorMessage(e)); } finally { setRevoking(""); }
+              },
+            })}>{revoking === k.id ? t("Revoking…") : t("Revoke")}</button>
           </div>
         ))}
       </div>
       <AgentGrants />
+      {confirmUi}
       <div className="card cc" style={{ marginTop: 22 }}>
         <div className="cc-h"><h3>{t("Quick start")}</h3><span className="chip">REST</span></div>
         <pre className="code2">{`curl ${location.origin}/api/monitors \\\n  -H "x-api-key: ou_…" \\\n  -H "x-project-id: <project id>"`}</pre>
@@ -163,7 +181,7 @@ export default function ApiKeys() {
               </div>
             )}
           </div>
-          {err && <p className="err">{err}</p>}
+          {err && <p className="err" role="alert">{err}</p>}
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setOpen(false)}>{t("Cancel")}</button>
             <button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create key")}</button>

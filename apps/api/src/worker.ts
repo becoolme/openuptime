@@ -1,14 +1,14 @@
+import { log } from "@openuptime/kit/logger";
 import { openDatabase } from "@openuptime/db-pg";
 import { createApp } from "./app";
 import { configureEmail } from "./email";
 import { configureApns } from "./apns";
 import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
-import { community, type Edition } from "./edition";
-import type { Bindings } from "./env";
+import { community, runPeriodic, type Edition } from "./edition";
+import { databaseOptions, type Bindings } from "./env";
 import { cloudflareEdgeCache, useEdgeCache } from "./sharedcache";
 import { processCheckMessage, runDueChecks, type CheckMessage } from "./scheduler";
-
 import { openWorkerDatabase } from "./database";
 
 /** A Worker for an edition. This file runs the open-source one; the hosted entry point calls this with its own. */
@@ -25,8 +25,17 @@ export function createWorker(edition: Edition = community) {
       configureNetGuard(env);
       configureProbes(env);
       configureApns(env);
-      const database = openWorkerDatabase(env, { max: 2 }, edition);
-      ctx.waitUntil(runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env })).finally(() => database.close(5)));
+      const database = openWorkerDatabase(env, databaseOptions(env, 2), edition);
+      ctx.waitUntil((async () => {
+        try {
+          await runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env }));
+          await runPeriodic(edition, { database, env });
+        } catch (e) {
+          log.error("scheduler tick failed", { err: e });
+        } finally {
+          await database.close(5);
+        }
+      })());
     },
 
     // Queue consumer: each message is a pack of monitor ids, handled in its own invocation.
@@ -35,7 +44,7 @@ export function createWorker(edition: Edition = community) {
       configureNetGuard(env);
       configureProbes(env);
       configureApns(env);
-      const database = openWorkerDatabase(env, { max: 5 }, edition);
+      const database = openWorkerDatabase(env, databaseOptions(env, 5), edition);
       const entitlements = edition.entitlements({ database, env });
       try {
         for (const msg of batch.messages) {
@@ -43,7 +52,7 @@ export function createWorker(edition: Edition = community) {
             await processCheckMessage(database.repo, msg.body, entitlements);
             msg.ack();
           } catch (e) {
-            console.error("check batch failed", e);
+            log.error("check batch failed", { err: e });
             msg.retry({ delaySeconds: 10 });
           }
         }

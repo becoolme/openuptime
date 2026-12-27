@@ -12,6 +12,7 @@ function runGenerator(entries: { idx: number; when: number; tag: string }[], pre
     mkdirSync(join(root, "packages/db-pg/drizzle/meta"), { recursive: true });
     mkdirSync(join(root, "packages/db-pg/src"));
     writeFileSync(join(root, "scripts/gen-migrations.mjs"), readFileSync(join(ROOT, "scripts/gen-migrations.mjs")));
+    writeFileSync(join(root, "packages/db-pg/src/migration-sql.mjs"), readFileSync(join(ROOT, "packages/db-pg/src/migration-sql.mjs")));
     const dir = join(root, "packages/db-pg/drizzle");
     writeFileSync(join(dir, "meta/_journal.json"), JSON.stringify({ entries }));
     entries.forEach((e, i) => {
@@ -44,6 +45,7 @@ describe("migration generator rejects unsafe merge artifacts", () => {
       mkdirSync(join(root, "packages/db-pg/drizzle/meta"), { recursive: true });
       mkdirSync(join(root, "packages/db-pg/src"));
       writeFileSync(join(root, "scripts/gen-migrations.mjs"), readFileSync(join(ROOT, "scripts/gen-migrations.mjs")));
+      writeFileSync(join(root, "packages/db-pg/src/migration-sql.mjs"), readFileSync(join(ROOT, "packages/db-pg/src/migration-sql.mjs")));
       const entries = [{ idx: 0, when: 10, tag: "0000_first" }, { idx: kind === "index" ? 0 : 1, when: kind === "timestamp" ? 9 : 20, tag: "0001_second" }];
       const meta = join(root, "packages/db-pg/drizzle/meta");
       writeFileSync(join(meta, "_journal.json"), JSON.stringify({ entries }));

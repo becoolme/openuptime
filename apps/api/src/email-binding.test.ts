@@ -47,3 +47,21 @@ describe("sendEmail through the Cloudflare binding", () => {
     expect(send).toHaveBeenCalledTimes(2);
   });
 });
+
+describe("sendEmail without a mail transport", () => {
+  afterEach(() => { setMailTransport(undefined); vi.restoreAllMocks(); });
+
+  it("logs only the recipient shape and subject, never credential-bearing bodies or links", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    configureEmail({ EMAIL_FROM: "alerts@example.com", WEB_ORIGIN: "https://app.example" } as never);
+    const secretUrl = "https://app.example/reset-password/token-secret?x=1";
+    await sendEmail({ ...msg, text: `Reset now: ${secretUrl}`, html: `<a href="${secretUrl}">reset</a>` });
+    expect(log).toHaveBeenCalledTimes(1);
+    const line = String(log.mock.calls[0][0]);
+    expect(line).toContain("a***@example.com");
+    expect(line).toContain(msg.subject);
+    expect(line).not.toContain(msg.to);
+    expect(line).not.toContain("token-secret");
+    expect(line).not.toContain("Reset now");
+  });
+});

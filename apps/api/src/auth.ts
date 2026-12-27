@@ -1,5 +1,7 @@
+import { log } from "@openuptime/kit/logger";
 import { apiKey } from "@better-auth/api-key";
 import { oauthProvider } from "@better-auth/oauth-provider";
+import { passkey } from "@better-auth/passkey";
 import type { Database } from "@openuptime/repo";
 import { betterAuth } from "better-auth/minimal";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
@@ -91,6 +93,7 @@ export async function purgeUnverifiedSecrets(database: Database, userId: string)
     `delete from session where user_id = $1`,
     `delete from apikey where reference_id = $1`,
     `delete from two_factor where user_id = $1`,
+    `delete from passkey where user_id = $1`,
     `update "user" set two_factor_enabled = false where id = $1`,
     `delete from oauth_access_token where user_id = $1`,
     `delete from oauth_refresh_token where user_id = $1`,
@@ -100,15 +103,25 @@ export async function purgeUnverifiedSecrets(database: Database, userId: string)
 }
 
 /**
- * The session for a request. The signed cookie cache serves a session for minutes without asking the database, which
- * would let a session that was just revoked (see purgeUnverifiedSecrets) live on; so for a user whose email is not
- * verified the cache is skipped and the database decides.
+ * The session for a request, always read from the database. A signed cookie cache can keep a revoked session alive for
+ * minutes, which is not acceptable for workspace access or the cleanup in purgeUnverifiedSecrets.
  */
 export async function currentSession(auth: { api: { getSession: (o: { headers: Headers; query?: { disableCookieCache?: boolean } }) => Promise<any> } }, headers: Headers) {
-  const cached = await auth.api.getSession({ headers });
-  if (!cached || cached.user?.emailVerified) return cached;
   return auth.api.getSession({ headers, query: { disableCookieCache: true } });
 }
+
+/** A passkey used without a fingerprint, face or PIN is one factor, not two, so it is refused. */
+const passkeyUnverified = (status: "FORBIDDEN" | "UNAUTHORIZED") =>
+  new APIError(status, { code: "USER_VERIFICATION_REQUIRED", message: "Confirm it is you on the device (fingerprint, face or PIN) to use a passkey." });
+
+/** Where passkeys are created and used: the web app's origin, or the API's own when no separate web origin is set. */
+export const passkeyOrigin = (env: Pick<Bindings, "WEB_ORIGIN" | "BETTER_AUTH_URL">) => {
+  try {
+    return new URL(env.WEB_ORIGIN);
+  } catch {
+    return new URL(env.BETTER_AUTH_URL);
+  }
+};
 
 export function createAuth(database: Database, env: Bindings) {
   const repo = database.repo;
@@ -124,8 +137,8 @@ export function createAuth(database: Database, env: Bindings) {
     // requireLocalEmailVerified is off so the real owner of an email someone else registered without verifying it is
     // not locked out of GitHub sign-in; the account.create hook below then strips whatever that someone set up.
     account: { accountLinking: { enabled: true, allowDifferentEmails: true, trustedProviders: [], requireLocalEmailVerified: false } },
-    // signed session cookie cache: most requests skip the session/user DB lookups entirely
-    session: { cookieCache: { enabled: true, maxAge: 5 * 60 } },
+    // no signed session cookie cache: revocation (password reset, sign-out everywhere, account cleanup) must apply now
+    session: { cookieCache: { enabled: false } },
     database: database.authDatabase as never,
     // verification is requested at sign-up but never blocks sign-in, so accounts created before it existed keep working
     emailVerification: {
@@ -133,7 +146,7 @@ export function createAuth(database: Database, env: Bindings) {
       autoSignInAfterVerification: true,
       // a proven address is one alerts may be sent to: the workspaces still without a channel get it as their first
       afterEmailVerification: async (user) => {
-        await repo.addDefaultEmailChannels({ ownerId: user.id }).catch((e) => console.error("default email channel failed", e));
+        await repo.addDefaultEmailChannels({ ownerId: user.id }).catch((e) => log.error("default email channel failed", e));
       },
       sendVerificationEmail: async ({ user, url }) => {
         const lang = await userLang(repo, user.email);
@@ -192,7 +205,7 @@ export function createAuth(database: Database, env: Bindings) {
           await sendEmail({ to: user.email, subject: tr(lang, "Your OpenUptime password was changed"), fromName: "OpenUptime", ...mail });
         } catch (err) {
           // the password is already changed; a failed notice must not turn that into an error for the user
-          console.error("password-changed email failed", err);
+          log.error("password-changed email failed", { err });
         }
       },
     },
@@ -204,6 +217,16 @@ export function createAuth(database: Database, env: Bindings) {
       // Most MCP clients register without an application_type and use a loopback or custom-scheme redirect; the
       // OIDC default ("web") would refuse those, so such clients are treated as the native apps they are.
       before: createAuthMiddleware(async (ctx) => {
+        // a passkey is a way in that outlives a password reset, so only someone who proved the email may add one:
+        // otherwise whoever signed up with another person's address first could keep a key to their account
+        if (ctx.path === "/passkey/generate-register-options" || ctx.path === "/passkey/verify-registration") {
+          // read from the database: a cached session could still say "unverified" for minutes after the link was used
+          const session = await getSessionFromCtx(ctx, { disableCookieCache: true }).catch(() => null);
+          if (session && !session.user.emailVerified) {
+            throw new APIError("FORBIDDEN", { code: "EMAIL_NOT_VERIFIED", message: "Verify your email address before adding a passkey." });
+          }
+          return;
+        }
         // access tokens are issued for the MCP endpoint; the resource row is created on first use because the
         // identifier is this deployment's own URL (known only at runtime, so it cannot ship in a migration)
         if (["/oauth2/authorize", "/oauth2/continue", "/oauth2/consent"].includes(ctx.path)) {
@@ -308,9 +331,48 @@ export function createAuth(database: Database, env: Bindings) {
         },
       }),
       ...(turnstile(env) ? [captcha({ provider: "cloudflare-turnstile", secretKey: turnstile(env)!.secretKey, endpoints: ["/sign-up/email"] })] : []),
-      // the plugin's default allows 10 requests per key per day; the REST API has no per-key quota
+      // the plugin's default allows only 10 requests per key per day; the authed API applies its own per-credential limits
       apiKey({ enableMetadata: true, defaultPrefix: "ou_", rateLimit: { enabled: false } }),
       twoFactor({ issuer: "OpenUptime" }),
+      // Passkeys: sign in with Face ID, Touch ID, Windows Hello or a security key instead of a password. The browser
+      // talks to the web origin (the API is reached through it), so that origin is the relying party. Adding one
+      // needs a recent sign-in. A passkey sign-in skips the second step, so it must be two factors on its own: the
+      // device (possession) and a fingerprint, face or PIN on it (user verification). The plugin only "prefers" the
+      // latter and never checks it, so it is asked for and enforced here; a bare touch of a PIN-less key is refused.
+      passkey({
+        rpID: passkeyOrigin(env).hostname,
+        rpName: "OpenUptime",
+        origin: passkeyOrigin(env).origin,
+        // the sign-in page never asks for an email, so a passkey must carry its account (a discoverable credential)
+        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+        registration: {
+          afterVerification: ({ verification }) => {
+            if (!verification.registrationInfo?.userVerified) throw passkeyUnverified("FORBIDDEN");
+          },
+        },
+        authentication: {
+          afterVerification: ({ verification }) => {
+            if (!verification.authenticationInfo.userVerified) throw passkeyUnverified("UNAUTHORIZED");
+          },
+        },
+      }),
+      {
+        id: "passkey-user-verification",
+        hooks: {
+          after: [
+            {
+              // the plugin hard-codes "preferred" in the sign-in options; ask the browser for a PIN or biometric instead
+              matcher: (c) => c.path === "/passkey/generate-authenticate-options",
+              handler: createAuthMiddleware(async (ctx) => {
+                const options = ctx.context.returned;
+                if (options && typeof options === "object" && "challenge" in options) {
+                  (options as { userVerification?: string }).userVerification = "required";
+                }
+              }),
+            },
+          ],
+        },
+      },
       // only the OAuth provider signs tokens; do not mint a JWT (and touch the keys table) on every session read
       jwt({ disableSettingJwtHeader: true }),
       // lets agents (MCP clients) register themselves and ask the user for access: OAuth 2.1 with PKCE
@@ -329,7 +391,7 @@ export function createAuth(database: Database, env: Bindings) {
           page: "/oauth/workspace",
           // the picker page sets a short-lived cookie once the user chose (the library has no other "done" signal);
           // it is only ever narrowed to workspaces and projects the user belongs to (see consentReferenceId)
-          shouldRedirect: async ({ user, headers }) => {
+          shouldRedirect: async ({ user }) => {
             if (picked) return false;
             // always ask, even with a single workspace and project: the user sees exactly what the agent is given
             return (await repo.workspacesOf(user.id)).length > 0;

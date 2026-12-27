@@ -5,7 +5,7 @@ import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { ALL_PROJECTS, cookieValue, isManager, listedProjects, requireManager, uuidParams } from "../middleware";
-import { creditCost } from "../entitlements";
+import { creditCost, type Plan } from "../entitlements";
 import { targetProblem } from "../netguard";
 import { MASK, maskHeaders, restoreHeaders, sameJson } from "../secrets";
 import { checkOne, nextAfter } from "../scheduler";
@@ -18,6 +18,7 @@ import { KEYWORD_MODES, keywordProblem, MAX_KEYWORD_LENGTH } from "../keyword";
 import { IMPORT_FORMATS, convertRecord, detectFormat, monitorsOf, type ImportFormat } from "../import-formats";
 
 import { mcpConfigPatchSchema, mcpConfigSchema } from "../mcp-config";
+import { changePathsSchema, fieldConfigProblem } from "../field-changes";
 import { jsonAssertionsSchema } from "../json-assert";
 import { MAX_STATUS_SPEC_LENGTH, parseStatusSpec } from "../status-spec";
 import { apiFlowSchema, fillBlank, flowHasMask, flowHasSecrets, maskFlow, restoreFlow } from "../api-flow";
@@ -67,6 +68,7 @@ const fields = {
   keywordMode: z.enum(KEYWORD_MODES).describe("contains or absent: the HTTP response body (or the WebSocket message) must or must not contain keyword as plain text. matches or not_matches: keyword is an RE2 regular expression that must or must not match somewhere in it; (?i) at the start ignores case. Backreferences and lookarounds are not supported."),
   // an absolute http(s) URL or a path; blank means "any destination"
   expectedLocation: z.string().trim().max(2048).refine((v) => v === "" || v.startsWith("/") || /^https?:\/\/\S+$/i.test(v), "Use a full http(s) URL or a path starting with /").transform((v) => v || null).nullable().describe("For an expected HTTP redirect (3xx), require this Location URL or path; null or empty string accepts any destination."),
+  changePaths: changePathsSchema.describe("HTTP only: up to 10 paths. $ watches the whole response (JSON, plain text or HTML); other paths select JSON fields. Notify when a value changes since the last valid response, without changing uptime status. First response establishes the baseline."),
   jsonAssertions: jsonAssertionsSchema.describe("HTTP only: up to 10 checks on the JSON response body, all of which must hold. path is like $.data.status or $.items[0].id; op is equals, not_equals, contains, exists, not_exists, greater_than or less_than; value is compared as text, number, boolean or null to match the JSON value. Optional type (any, string, number or boolean) makes equals, not_equals and contains strict about the JSON type; optional status is a status list such as 2xx or 200,429 that limits the assertion to those response statuses, so one monitor can accept 200 and 429 and only assert on the 200 body. A supplied list replaces the existing one."),
   apiFlow: apiFlowSchema.nullable().describe("HTTP only: a multi-step API check. The monitor's own request runs first, then up to 5 steps in order; the check fails at the first request that fails. extract reads values ({ name, from: json with a $.path, or header with a header name }) from an answer; a later step uses them as {{name}} in its URL path or query, header values and body, never in the host. Each step has name, method, url, headers, body, expectedStatus, jsonAssertions and extract. The monitor's timeout covers all requests together. Read values are treated as secrets and removed from errors. Step header values and bodies are masked for members who are not owners or admins; masked values keep the stored ones of the step at the same position. Null removes the steps."),
   headers: z.record(z.string().max(100), z.string().max(2000)).describe("HTTP (or WebSocket handshake) request headers; replaces the header map. An empty object removes all custom headers. Existing masked values preserve stored secrets."),
@@ -106,6 +108,7 @@ const body = z.object({
   keywordMode: fields.keywordMode.default("contains"),
   expectedLocation: fields.expectedLocation.default(null),
   jsonAssertions: fields.jsonAssertions.default([]),
+  changePaths: fields.changePaths.default([]),
   apiFlow: fields.apiFlow.default(null),
   headers: fields.headers.default({}),
   wsMessage: fields.wsMessage.default(null),
@@ -182,7 +185,7 @@ const pingProblem = (v: { type: string; target: string }) => v.type === "ping" &
 const flowProblem = (v: { type: string; apiFlow?: unknown }) => v.apiFlow && v.type !== "http" ? "API steps are available for HTTP monitors only" : null;
 const creationProblem = (v: z.infer<typeof body>) => v.requestBody === MASK ? "A masked request body cannot be imported or created; supply the original body"
   : flowHasMask(v.apiFlow) ? "Masked step headers or bodies cannot be imported or created; supply the original values"
-  : pingProblem(v) ?? flowProblem(v) ?? rpcProblem(v) ?? mcpProblem(v) ?? requestBodyProblem(v) ?? (v.keyword ? keywordProblem(v.keyword, v.keywordMode) : null);
+  : fieldConfigProblem(v) ?? pingProblem(v) ?? flowProblem(v) ?? rpcProblem(v) ?? mcpProblem(v) ?? requestBodyProblem(v) ?? (v.keyword ? keywordProblem(v.keyword, v.keywordMode) : null);
 
 /** Every step URL is held to the same target rules as the monitor's own; placeholders cannot reach the host. */
 async function flowTargetProblem(type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[]) {
@@ -223,24 +226,20 @@ async function withAutoChannels(repo: Repo, orgId: string, projectId: string, ch
 }
 
 /**
- * What the workspace's plan refuses (HTTP 402), or null. `add` is how many active monitors the request would add and
- * `intervalSec` the interval it asks for. Deployments without plans (self-hosted) never refuse.
+ * What the workspace's plan refuses for an interval (HTTP 402), or null. Deployments without plans (self-hosted)
+ * never refuse. The active-monitor cap is not checked here: it is enforced inside the repository transaction that
+ * creates or resumes the monitor (`createMonitorWithinCap`, `updateMonitorWithinCap`, import), under a
+ * per-workspace lock, so concurrent requests cannot both slip past it — the answers below are built from the
+ * count that transaction saw.
  */
-async function overPlan(c: Context<AppEnv>, o: { add?: number; intervalSec?: number }) {
-  const orgId = c.get("orgId");
-  const plan = await c.get("entitlements").plan(orgId);
-  if (!plan) return null;
-  if (o.intervalSec !== undefined && o.intervalSec < plan.minIntervalSec) {
-    return c.json({ error: `The ${plan.name} plan checks at most every ${plan.minIntervalSec / 60} min`, code: "interval_not_allowed", minIntervalSec: plan.minIntervalSec, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
-  }
-  if (o.add && plan.maxActiveMonitors !== null) {
-    const active = await c.get("repo").activeMonitorCount(orgId);
-    if (active + o.add > plan.maxActiveMonitors) {
-      return c.json({ error: `The ${plan.name} plan allows ${plan.maxActiveMonitors} active monitors`, code: "monitor_limit", limit: plan.maxActiveMonitors, active, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
-    }
-  }
-  return null;
+async function intervalProblem(c: Context<AppEnv>, intervalSec: number | undefined, plan: Plan | null) {
+  if (!plan || intervalSec === undefined || intervalSec >= plan.minIntervalSec) return null;
+  return c.json({ error: `The ${plan.name} plan checks at most every ${plan.minIntervalSec / 60} min`, code: "interval_not_allowed", minIntervalSec: plan.minIntervalSec, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
 }
+
+/** The 402 body for a monitor-cap refusal, with the count the refusing transaction saw. */
+const monitorLimitBody = (plan: Plan, active: number) =>
+  ({ error: `The ${plan.name} plan allows ${plan.maxActiveMonitors} active monitors`, code: "monitor_limit", limit: plan.maxActiveMonitors, active, plan: plan.id, upgradeUrl: plan.upgradeUrl });
 
 /**
  * What is wrong with asking for these regions (HTTP 400 or 402), or null. Regions are explicit opt-in: `auto` alone is the
@@ -290,6 +289,23 @@ async function dependencyProblem(c: Context<AppEnv>, projectId: string | null, s
   return refuse("Dependencies are nested too deeply", "dependency_cycle");
 }
 
+/**
+ * HTTP 400 when `channelIds` name a channel that does not exist in this workspace or belongs to another project
+ * (workspace-wide channels are fine in every project), or null. Mirrors the escalation check in routes/projects.ts.
+ */
+async function channelIdsProblem(c: Context<AppEnv>, projectId: string | null, channelIds: string[]) {
+  const ids = [...new Set(channelIds)];
+  if (!ids.length) return null;
+  const found = await c.get("repo").channelsByIds(c.get("orgId"), ids);
+  const known = new Set(found.map((ch) => ch.id));
+  const unknown = ids.filter((id) => !known.has(id));
+  if (unknown.length) return c.json({ error: `Unknown alert channel: ${unknown.join(", ")}`, code: "unknown_channel" }, 400);
+  if (projectId && found.some((ch) => ch.projectId && ch.projectId !== projectId)) {
+    return c.json({ error: "An alert channel belongs to another project", code: "channel_wrong_project" }, 400);
+  }
+  return null;
+}
+
 /** HTTP 400 for a target that points at a private address (unless the deployment allows those), or null. */
 async function refuseTarget(c: Context<AppEnv>, type: string, target: string, regions: string[] = ["auto"]) {
   if (usesOnlyPrivateProbes(type, regions)) return null;
@@ -306,9 +322,18 @@ function withoutOAuthSecrets(config: McpConfig | null | undefined, o: { clientSe
   const { refreshToken: _refresh, clientSecret, ...oauth } = config.oauth;
   return { ...config, oauth: { ...oauth, ...(o.clientSecret || clientSecret === undefined ? {} : { clientSecret }) } };
 }
-/** Request headers and bodies (often tokens) are shown to owners and admins only. */
-const shown = async <T extends { headers?: Record<string, string> | null; requestBody?: string | null; type?: string; mcpConfig?: McpConfig | null; apiFlow?: import("@openuptime/repo").ApiFlow | null }>(c: Context<AppEnv>, rows: T[]): Promise<T[]> =>
-  (await isManager(c)) ? rows.map((m) => m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) : rows.map((m) => ({ ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}), ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}), ...(m.apiFlow ? { apiFlow: maskFlow(m.apiFlow) } : {}) }));
+/** Request headers and bodies (often tokens), heartbeat ping tokens and OAuth secrets are shown to owners and admins only. */
+const shown = async <T extends { headers?: Record<string, string> | null; requestBody?: string | null; type?: string; mcpConfig?: McpConfig | null; apiFlow?: import("@openuptime/repo").ApiFlow | null; heartbeatToken?: string | null }>(c: Context<AppEnv>, rows: T[]): Promise<T[]> => {
+  const manager = await isManager(c);
+  return rows.map(row => {
+    // Response values are runtime state, not public monitor configuration.
+    const { changeBaseline: _baseline, changeGeneration: _generation, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number };
+    if (manager) return (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) as T;
+    return { ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}),
+      ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}),
+      ...(m.apiFlow ? { apiFlow: maskFlow(m.apiFlow) } : {}), ...(m.heartbeatToken ? { heartbeatToken: null } : {}) } as T;
+  });
+};
 
 /** Source fields that look like credentials: a record carrying one is refused rather than imported without its authentication. */
 const CREDENTIAL_KEY = /auth|user|pass|secret|token|cred|bearer|oauth/i;
@@ -368,6 +393,12 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
     // Never turn a secret placeholder or unsupported authentication into an unauthenticated monitor.
     if (r.headers && typeof r.headers === "object" && Object.values(r.headers).some((v) => v === MASK)) { row.error = "Masked headers cannot be restored; supply original credentials"; continue; }
     if (Object.keys(r).some((k) => !FIELD_KEYS.includes(k) && !aliases.has(k) && (k === "body" || CREDENTIAL_KEY.test(k)) && r[k] != null && r[k] !== "")) { row.error = "Unsupported authentication or request body; map it explicitly before importing"; continue; }
+    // source channel references are not carried over (see the warning below), so an id from another workspace is simply
+    // dropped; an id naming this workspace's channel of another project is refused outright
+    if (Array.isArray(r.channelIds) && r.channelIds.length && r.channelIds.every((id): id is string => typeof id === "string")) {
+      const found = await c.get("repo").channelsByIds(c.get("orgId"), [...new Set(r.channelIds)]);
+      if (found.some((ch) => ch.projectId && ch.projectId !== c.get("projectId"))) { row.error = "channelIds: an alert channel belongs to another project"; continue; }
+    }
     if (Array.isArray(r.channelIds) && r.channelIds.length) row.warnings.push("Source channel references are not imported; destination auto-enabled channels apply");
     if (r.dependsOnMonitorId) row.warnings.push("Source monitor dependencies are not imported");
     if (v.type !== "heartbeat" && !v.target.trim()) { row.error = "target: required"; continue; }
@@ -442,10 +473,15 @@ export const monitors = new Hono<AppEnv>()
     if (badRegion) return badRegion;
     const badParent = await dependencyProblem(c, c.get("projectId"), null, v.dependsOnMonitorId);
     if (badParent) return badParent;
-    const refused = await overPlan(c, { add: 1, intervalSec: v.type === "heartbeat" ? undefined : v.intervalSec });
+    const badChannels = await channelIdsProblem(c, c.get("projectId"), v.channelIds);
+    if (badChannels) return badChannels;
+    const plan = await c.get("entitlements").plan(c.get("orgId"));
+    const refused = await intervalProblem(c, v.type === "heartbeat" ? undefined : v.intervalSec, plan);
     if (refused) return refused;
     const channelIds = await withAutoChannels(repo, c.get("orgId"), c.get("projectId"), v.channelIds);
-    return c.json((await shown(c, [await repo.createMonitor(c.get("orgId"), c.get("projectId"), newMonitor({ ...v, channelIds }))]))[0], 201);
+    const created = await repo.createMonitorWithinCap(c.get("orgId"), c.get("projectId"), newMonitor({ ...v, channelIds }), plan?.maxActiveMonitors ?? null);
+    if ("limit" in created) return c.json(monitorLimitBody(plan!, created.limit.active), 402);
+    return c.json((await shown(c, [created]))[0], 201);
   })
   .post("/mcp/preview", requireManager, bodyLimit({ maxSize: 128 * 1024 }), zValidator("json", z.object({
     monitorId: z.string().uuid().optional(), target: fields.target, headers: fields.headers.default({}),
@@ -499,21 +535,22 @@ export const monitors = new Hono<AppEnv>()
     const manager = await isManager(c);
     if (action === "delete" && !manager) return c.json({ error: "Only workspace owners and admins can delete monitors" }, 403);
     if (action === "add_channels") {
-      const known = new Set((await repo.channelsToAlert(orgId, { channelIds, projectId: c.get("projectId"), withDisabled: true })).map((ch) => ch.id));
-      const unknown = channelIds.filter((id) => !known.has(id));
-      if (unknown.length) return c.json({ error: `Unknown alert channel: ${unknown.join(", ")}`, code: "unknown_channel" }, 400);
+      const badChannels = await channelIdsProblem(c, c.get("projectId"), channelIds);
+      if (badChannels) return badChannels;
     }
     const owned = new Set(await repo.ownedMonitorIds(orgId, ids, c.get("projectScope")));
     const rows = new Map((await repo.monitorsByIds([...owned])).map((m) => [m.id, m]));
     const done: string[] = [];
     const failed: { id: string; error: string }[] = [];
     const targets = ids.filter((id) => rows.has(id) || (failed.push({ id, error: "Not found" }), false)).map((id) => rows.get(id)!);
-    if (action === "resume") {
+    const plan = action === "resume" ? await c.get("entitlements").plan(orgId) : null;
+    if (action === "resume" && plan?.maxActiveMonitors !== null && plan) {
       const paused = targets.filter((m) => m.paused).map((m) => m.id);
       // a server's monitor counts against the server cap, not the monitor one
       const resuming = paused.length - (await repo.serverMonitorIds(orgId, paused)).length;
-      const refused = await overPlan(c, { add: resuming });
-      if (refused) return refused;
+      // early answer for the common case; each resume below re-checks the cap in its own transaction
+      const active = await repo.activeMonitorCount(orgId);
+      if (resuming && active + resuming > plan.maxActiveMonitors) return c.json(monitorLimitBody(plan, active), 402);
     }
     for (const m of targets) {
       if (action === "delete") { await repo.deleteMonitor(orgId, m.id, c.get("projectScope")); done.push(m.id); continue; }
@@ -528,7 +565,13 @@ export const monitors = new Hono<AppEnv>()
         if (next.length > 50) { failed.push({ id: m.id, error: "A monitor alerts at most 50 channels" }); continue; }
         patch = sameJson(next, m.channelIds) ? null : { channelIds: next };
       }
-      if (patch && !(await repo.updateMonitor(orgId, m.id, c.get("projectScope"), patch))) { failed.push({ id: m.id, error: "Not found" }); continue; }
+      if (patch) {
+        const updated = action === "resume" && patch.paused === false
+          ? await repo.updateMonitorWithinCap(orgId, m.id, c.get("projectScope"), patch, plan?.maxActiveMonitors ?? null)
+          : await repo.updateMonitor(orgId, m.id, c.get("projectScope"), patch);
+        if (updated && "limit" in updated) { failed.push({ id: m.id, error: `The ${plan!.name} plan allows ${plan!.maxActiveMonitors} active monitors` }); continue; }
+        if (!updated) { failed.push({ id: m.id, error: "Not found" }); continue; }
+      }
       done.push(m.id);
     }
     return c.json({ action, done, failed });
@@ -547,7 +590,8 @@ export const monitors = new Hono<AppEnv>()
     const repo = c.get("repo");
     const m = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
     if (!m) return c.json({ error: "Not found" }, 404);
-    const detail = await repo.monitorDetail(m.id);
+    const detail = await repo.monitorDetail(c.get("orgId"), m.id, c.get("projectScope"));
+    if (!detail) return c.json({ error: "Not found" }, 404);
     const result = { ...(await shown(c, [m]))[0], ...detail };
     if (m.type === "mcp" && !(await isManager(c))) result.results = detail.results.map(r => Object.fromEntries(Object.entries(r).filter(([key]) => key !== "mcp")) as typeof r);
     return c.json(result);
@@ -588,8 +632,14 @@ export const monitors = new Hono<AppEnv>()
       if (!current) return c.json({ error: "Not found" }, 404);
       if (current.type !== "dns") Object.assign(v, DNS_DEFAULTS);
     }
+    if (v.changePaths !== undefined || v.method !== undefined) {
+      const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
+      if (!current) return c.json({ error: "Not found" }, 404);
+      const invalid = fieldConfigProblem({ ...current, ...v });
+      if (invalid) return c.json({ error: invalid }, 400);
+    }
     // Retaining stored headers or a body also retains their access rights: only managers may change the request around them.
-    if (v.headers !== undefined || v.target !== undefined || v.method !== undefined || v.wsMessage !== undefined || v.requestBody !== undefined || v.apiFlow !== undefined) {
+    if (v.headers !== undefined || v.target !== undefined || v.method !== undefined || v.wsMessage !== undefined || v.requestBody !== undefined || v.apiFlow !== undefined || v.changePaths !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (!current) return c.json({ error: "Not found" }, 404);
       if (v.headers) v.headers = restoreHeaders(v.headers, current.headers);
@@ -607,6 +657,8 @@ export const monitors = new Hono<AppEnv>()
         || (v.method !== undefined && v.method !== current.method)
         || (v.wsMessage !== undefined && v.wsMessage !== current.wsMessage)
         || (v.requestBody !== undefined && v.requestBody !== (current.requestBody ?? null))
+        // watched paths send parts of the authenticated response to the alert channels
+        || (v.changePaths !== undefined && !sameJson(v.changePaths, current.changePaths ?? []))
         || !sameJson(nextHeaders, current.headers)
         || !sameJson(nextFlow, current.apiFlow ?? null);
       if (retainsStored && changesRequest && !(await isManager(c))) {
@@ -641,6 +693,12 @@ export const monitors = new Hono<AppEnv>()
       const badParent = await dependencyProblem(c, current.projectId, current.id, v.dependsOnMonitorId);
       if (badParent) return badParent;
     }
+    if (v.channelIds !== undefined) {
+      const badChannels = await channelIdsProblem(c, stored.projectId ?? c.get("projectId"), v.channelIds);
+      if (badChannels) return badChannels;
+    }
+    // set when this patch resumes a counted monitor: the cap is then re-checked inside the update transaction
+    let resumeCap: { plan: Plan | null; maxActive: number | null } | undefined;
     if (v.intervalSec !== undefined || v.paused === false) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (current) {
@@ -648,14 +706,21 @@ export const monitors = new Hono<AppEnv>()
         // only a faster interval is checked against the plan's floor; leaving an older, faster one in place is fine
         const faster = v.intervalSec !== undefined && v.intervalSec < current.intervalSec && current.type !== "heartbeat";
         const resuming = v.paused === false && current.status === "paused" && !(await repo.serverMonitorIds(c.get("orgId"), [current.id])).length;
-        const refused = await overPlan(c, { add: resuming ? 1 : 0, intervalSec: faster ? v.intervalSec : undefined });
+        const plan = await c.get("entitlements").plan(c.get("orgId"));
+        const refused = await intervalProblem(c, faster ? v.intervalSec : undefined, plan);
         if (refused) return refused;
+        if (resuming) resumeCap = { plan, maxActive: plan?.maxActiveMonitors ?? null };
       }
     }
-    const row = await repo.updateMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"), {
+    const patch = {
       ...v,
-      ...(v.paused !== undefined ? { status: v.paused ? "paused" : "pending", nextCheckAt: new Date() } : {}),
-    });
+      ...(v.paused !== undefined ? { status: v.paused ? "paused" as const : "pending" as const, nextCheckAt: new Date() } : {}),
+    };
+    const updated = resumeCap
+      ? await repo.updateMonitorWithinCap(c.get("orgId"), c.req.param("id"), c.get("projectScope"), patch, resumeCap.maxActive)
+      : await repo.updateMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"), patch);
+    if (updated && "limit" in updated) return c.json(monitorLimitBody(resumeCap!.plan!, updated.limit.active), 402);
+    const row = updated;
     if (!row) return c.json({ error: "Not found" }, 404);
     // a heartbeat's deadline depends on interval + grace, so re-derive it when either changes
     // (and a resumed one gets a full interval for its next ping, instead of counting as missed at the next tick)
@@ -703,16 +768,33 @@ export const monitors = new Hono<AppEnv>()
       }
       if (!isRegionConfigured(region)) return c.json({ error: `Unknown region: ${region}`, code: "unknown_region", regions: [region] }, 400);
     }
+    // a manual check makes outbound requests at the caller's choosing, so one user can only ask so often
+    if (!(await repo.withinLimit(`manualcheck:${c.get("userId")}`, 20, 600))) {
+      return c.json({ error: "Too many manual checks, try again in a few minutes" }, 429);
+    }
     const cost = region !== undefined ? 1 : creditCost(m);
-    // a manual check is a request like any other: it takes a credit
-    if ((await c.get("entitlements").spendCredits(m.organizationId, cost)) < cost) {
+    const entitlements = c.get("entitlements");
+    // a metered workspace that cannot cover this check is refused before any probe runs; an unmetered balance is null
+    const balance = await entitlements.creditBalance(m.organizationId).catch(() => null);
+    if (balance && balance.limit - balance.used < cost) {
       return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
     }
     if (region === undefined) {
-      await checkOne(repo, m, c.get("entitlements"));
+      // a manual check is a request like any other: it takes a credit, but only when a check was actually attempted
+      if (!(await checkOne(repo, m, entitlements))) {
+        return c.json({ error: "The check could not run here", code: "probe_unreachable" }, 502);
+      }
+      if ((await entitlements.spendCredits(m.organizationId, cost)) < cost) {
+        return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
+      }
       return c.json({ ok: true });
     }
     const run = await runInRegion(region, m, repo);
+    // an unreachable probe attempted no check, so it is not charged
     if ("unreachable" in run) return c.json({ error: run.unreachable, code: "probe_unreachable", region }, 502);
-    return c.json({ ok: true, region, result: run.outcome });
+    if ((await entitlements.spendCredits(m.organizationId, cost)) < cost) {
+      return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
+    }
+    const { fieldValues: _values, ...result } = run.outcome;
+    return c.json({ ok: true, region, result });
   });

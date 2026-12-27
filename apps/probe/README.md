@@ -48,7 +48,7 @@ PROBE_DOMAIN=probe-sao.example.com docker compose --profile tls up -d   # DNS na
 Without the `tls` profile it listens on `127.0.0.1:8787` for your own reverse proxy. OpenUptime needs an `https` URL
 (plain `http` is accepted for `localhost` only).
 
-Without Docker (Node 22):
+Without Docker (supported Node version):
 
 ```bash
 pnpm install
@@ -67,6 +67,13 @@ PROBE_SECRET=… PROBE_REGION=sao-paulo node apps/probe/dist/server.mjs
 | `OUTBOUND_PROXY` | `http://[user:pass@]host:port` (or `https://`) of a proxy that HTTP checks go through. It is used as a CONNECT tunnel to the address the probe already validated, also for plain-http targets, so it must allow CONNECT to the ports monitors use. HTTP-based checks (HTTP, MCP, blockchain) use it; TCP, DNS, database and WebSocket checks still connect directly. |
 
 The server answers `SIGTERM` by finishing checks in flight, so `docker stop` is clean.
+
+Health and metrics: `GET /live` answers whenever the process is up; `GET /ready` answers only when a
+`PROBE_SECRET` is configured, so a probe that would refuse every check does not report healthy (the Docker
+image's `HEALTHCHECK` uses `/ready`). `GET /metrics`, with `Authorization: Bearer <PROBE_SECRET>`, returns Prometheus text with the checks this probe ran by type
+and outcome (`openuptime_probe_checks_total`) and the requests it refused (`openuptime_probe_refused_total`,
+by reason), reset on restart. Logs are one JSON object per line. The plain `GET /` capability answer the
+scheduler discovers probes with is unchanged.
 
 ## Deploy to Vercel (several regions)
 
