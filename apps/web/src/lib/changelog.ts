@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "incident-investigation-evidence", date: "2026-12-27", edition: "community",
+    title: { en: "Correlated incident evidence", zh: "关联事件证据" },
+    summary: { en: "The incident page and a new read-only MCP tool bring the evidence around the first failure together in one timestamp-ordered view.", zh: "事件页面和新的只读 MCP 工具把首次故障前后的证据汇总到同一时间线中。" },
+    points: [
+      { en: "A fixed window from 15 minutes before to 60 minutes after the first failure shows regional check results and diagnosis, field changes, MCP contract changes, related incidents and linked server readings with links; the sequence alone does not set a root cause.", zh: "固定时间窗口覆盖首次故障前 15 分钟到之后 60 分钟，按时间顺序展示各区域检测结果与诊断、字段变化、MCP 契约变化、相关事件和关联服务器读数并附链接；事件顺序本身不代表根因。" },
+      { en: "Opening the incident later uses the original window and marks evidence that is missing, expired or truncated instead of treating it as healthy.", zh: "稍后再打开事件仍使用原时间窗口，并对缺失、已过期或被截断的证据明确标注，而不是当作一切正常。" },
+      { en: "Watched field changes now keep a bounded, redacted history on every change, whether or not any alert channel is configured or delivery is suppressed.", zh: "监听的字段发生变化时都会保留有上限且脱敏的历史记录，无论是否配置了通知渠道或通知是否被抑制。" },
+      { en: "The investigate_incident MCP tool returns the same bounded evidence model to agents as the team incident view, without running checks, acknowledging the incident or sending alerts.", zh: "investigate_incident MCP 工具向 Agent 返回与团队事件页面相同的有上限证据模型，不会执行检测、确认事件或发送告警。" },
+    ],
+    link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },
+  },
+  {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
     title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
     summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },

@@ -35,6 +35,7 @@ const MATRIX = [
 
   ["GET", "/incidents", "member"],
   ["GET", "/incidents/:id", "member"],
+  ["GET", "/incidents/:id/investigation", "member"],
   ["POST", "/incidents", "member"],
   ["PATCH", "/incidents/:id", "member"],
   ["POST", "/incidents/:id/updates", "member"],

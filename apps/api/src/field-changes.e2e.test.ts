@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { openDatabase } from "@openuptime/db-pg";
+import { FIELD_CHANGE_HISTORY_MAX_PER_MONITOR } from "@openuptime/repo";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { createApp } from "./app";
 import { checkOne } from "./scheduler";
@@ -8,6 +9,7 @@ import { configureNetGuard } from "./netguard";
 import { drainMcpAlerts } from "./mcp-outbox";
 import { newWebhookSecret } from "./webhook-signing";
 import { unmetered } from "./entitlements";
+import { monitorCreateSchema } from "./routes/monitors";
 
 const url = process.env.TEST_DATABASE_URL;
 describe.skipIf(!url)("field change notifications", () => {
@@ -177,6 +179,8 @@ describe.skipIf(!url)("field change notifications", () => {
     await checkOne(db.repo, await load(m.id));
     expect(messages).toHaveLength(0);
     expect((await load(m.id)).changeBaseline).toEqual({ "$.version": { found: true, value: "v2" } });
+    // Even a suppressed change stays in redacted history, independently of notification delivery.
+    expect(await db.query("select id from field_change_event where monitor_id=$1", [m.id])).toHaveLength(1);
     await db.query("delete from maintenance_window where id=$1", [window.id]);
     await checkOne(db.repo, await load(m.id));
     expect(messages).toHaveLength(0);
@@ -204,5 +208,38 @@ describe.skipIf(!url)("field change notifications", () => {
     await checkOne(db.repo, await load(m.id));
     expect(messages).toHaveLength(1);
     expect(await db.query("select channel_id from mcp_alert_outbox where monitor_id=$1", [m.id])).toEqual([{ channel_id: channelId }]);
+  });
+  it("keeps bounded, redacted history independently of channels and delivery", async () => {
+    await db.query("update alert_channel set enabled=false where id=$1", [channelId]);
+    try {
+      const m = await monitor();
+      await db.query("update monitor set change_paths=$1, headers=$2::jsonb where id=$3", [JSON.stringify(["$.value", "$.token"]), JSON.stringify({ authorization: "Bearer own-monitor-secret-1234" }), m.id]);
+      body = JSON.stringify({ value: "own-monitor-secret-1234", token: "token-old-secret-1234" });
+      await checkOne(db.repo, await load(m.id));
+      body = JSON.stringify({ value: "new-value-5678", token: "token-new-secret-5678" });
+      await checkOne(db.repo, await load(m.id));
+      const rows = await db.query<{ changes: unknown; generation: number }>("select changes, generation from field_change_event where monitor_id=$1 order by changed_at", [m.id]);
+      expect(rows).toHaveLength(1);
+      const serialized = JSON.stringify(rows[0].changes);
+      for (const secret of ["own-monitor-secret-1234", "token-old-secret-1234", "token-new-secret-5678"]) expect(serialized).not.toContain(secret);
+      expect(serialized).toContain("$.value");
+      expect(serialized).toContain("new-value-5678");
+      expect(serialized).toContain("[redacted]");
+      expect(messages).toHaveLength(0);
+      // Storage keeps at most the configured per-monitor cap and drops expired rows.
+      const old = await db.repo.createMonitor(org, projectId, monitorCreateSchema.parse({ name: "Old history", target: base, changePaths: ["$.version"] }));
+      await db.query(`insert into field_change_event (organization_id, project_id, monitor_id, changed_at, generation, changes)
+        select $1, $2, $3, now() - interval '1 minute', n, '[{"path":"$.v","previous":{"found":true,"text":"a"},"current":{"found":true,"text":"b"}}]'::jsonb
+        from generate_series(1, 505) n`, [org, projectId, old.id]);
+      await db.repo.recordFieldChange(org, projectId, old.id, new Date(), 506, [{ path: "$.v", previous: { found: true, text: "b" }, current: { found: true, text: "c" } }]);
+      const [{ n }] = await db.query<{ n: number }>("select count(*)::int as n from field_change_event where monitor_id=$1", [old.id]);
+      expect(n).toBe(FIELD_CHANGE_HISTORY_MAX_PER_MONITOR);
+      await db.query("update field_change_event set changed_at = now() - interval '40 days' where monitor_id=$1", [old.id]);
+      await db.repo.recordFieldChange(org, projectId, old.id, new Date(), 507, [{ path: "$.v", previous: { found: true, text: "c" }, current: { found: true, text: "d" } }]);
+      const [{ n: fresh }] = await db.query<{ n: number }>("select count(*)::int as n from field_change_event where monitor_id=$1", [old.id]);
+      expect(fresh).toBe(1);
+    } finally {
+      await db.query("update alert_channel set enabled=true where id=$1", [channelId]);
+    }
   });
 });

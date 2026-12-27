@@ -3,6 +3,8 @@ import {
   DEFAULT_ALERT_LOG_DAYS,
   PUSH_DEVICE_STALE_DAYS,
   DEFAULT_CHECK_RETENTION_DAYS,
+  FIELD_CHANGE_HISTORY_MAX_PER_MONITOR,
+  FIELD_CHANGE_HISTORY_RETENTION_DAYS,
   MAX_REMINDERS,
   NO_FOLLOW_UPS,
   type ProjectAlerting,
@@ -23,6 +25,8 @@ import {
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
+  type FieldChangeEvent,
+  type ServerMetricReading,
 } from "@openuptime/repo";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DbExecutor } from "./client";
@@ -276,7 +280,7 @@ export function createRepo(db: DbExecutor): Repo {
     // baseline, so a change made while paused is still reported on the first check after resuming.
     const resetFieldBaseline = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key)
       && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null, changeHistorySince: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
       .where(eq(schema.monitor.id, id)).returning();
     if (changed) {
       const at = await coverageTime(tx, id);
@@ -928,7 +932,11 @@ export function createRepo(db: DbExecutor): Repo {
       });
     },
     async setFieldBaseline(id, values, generation) {
-      await db.update(schema.monitor).set({ changeBaseline: values, changeGeneration: generation + 1 }).where(eq(schema.monitor.id, id));
+      await db.update(schema.monitor).set({
+        changeBaseline: values,
+        changeGeneration: generation + 1,
+        changeHistorySince: sql`coalesce(${schema.monitor.changeHistorySince}, now())`,
+      }).where(eq(schema.monitor.id, id));
     },
     async withMcpResult(snapshot, apply) {
       return db.transaction(async (tx) => {
@@ -1156,6 +1164,7 @@ export function createRepo(db: DbExecutor): Repo {
           and not exists (select 1 from mcp_alert_outbox q where q.delivery_id = d.id and q.status in ('pending', 'leased'))`);
       // a phone that has not opened the app (which re-registers on launch) for half a year is gone or has a stale token
       await db.delete(schema.pushDevice).where(lte(schema.pushDevice.lastSeenAt, new Date(Date.now() - PUSH_DEVICE_STALE_DAYS * 864e5)));
+      await db.delete(schema.fieldChangeEvent).where(lte(schema.fieldChangeEvent.changedAt, new Date(Date.now() - FIELD_CHANGE_HISTORY_RETENTION_DAYS * 864e5)));
       await purgeServerMetrics(db);
     },
     async claimPeriodicWork(key, o) {
@@ -1243,6 +1252,105 @@ export function createRepo(db: DbExecutor): Repo {
           : [],
       ]);
       return { incident: inc, updates, monitor, assignee, checks };
+    },
+    async fieldChangeHistory(orgId, projectId, monitorIds, from, to, limit) {
+      if (!monitorIds.length) return { items: [], truncated: false };
+      const rows = await db.select().from(schema.fieldChangeEvent).where(and(
+        eq(schema.fieldChangeEvent.organizationId, orgId),
+        eq(schema.fieldChangeEvent.projectId, projectId),
+        inArray(schema.fieldChangeEvent.monitorId, monitorIds),
+        gte(schema.fieldChangeEvent.changedAt, from),
+        lte(schema.fieldChangeEvent.changedAt, to),
+      )).orderBy(asc(schema.fieldChangeEvent.changedAt), asc(schema.fieldChangeEvent.id)).limit(limit + 1);
+      return { items: rows as FieldChangeEvent[], truncated: rows.length > limit };
+    },
+    async recordFieldChange(orgId, projectId, monitorId, changedAt, generation, changes) {
+      if (!changes.length) return;
+      await db.insert(schema.fieldChangeEvent).values({
+        organizationId: orgId, projectId, monitorId, changedAt, generation,
+        changes: changes.slice(0, 10).map((c) => ({
+          path: c.path.slice(0, 256),
+          previous: { found: c.previous.found, ...(c.previous.text !== undefined ? { text: c.previous.text.slice(0, 300) } : {}) },
+          current: { found: c.current.found, ...(c.current.text !== undefined ? { text: c.current.text.slice(0, 300) } : {}) },
+        })),
+      }).onConflictDoNothing({ target: [schema.fieldChangeEvent.monitorId, schema.fieldChangeEvent.generation] });
+      await db.execute(sql`delete from field_change_event where monitor_id = ${monitorId}
+        and changed_at < now() - make_interval(days => ${FIELD_CHANGE_HISTORY_RETENTION_DAYS})`);
+      await db.execute(sql`delete from field_change_event where id in (
+        select id from (
+          select id, row_number() over (order by changed_at desc, id desc) as rn
+          from field_change_event where monitor_id = ${monitorId}
+        ) ranked where rn > ${FIELD_CHANGE_HISTORY_MAX_PER_MONITOR})`);
+    },
+    async windowChecks(orgId, projectId, monitorIds, from, to, limit) {
+      if (!monitorIds.length) return { items: [], truncated: false };
+      const rows = await db.select({
+        id: schema.checkResult.id, monitorId: schema.checkResult.monitorId, region: schema.checkResult.region,
+        ok: schema.checkResult.ok, statusCode: schema.checkResult.statusCode, latencyMs: schema.checkResult.latencyMs,
+        error: schema.checkResult.error, checkedAt: schema.checkResult.checkedAt,
+      }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(
+          eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId),
+          inArray(schema.checkResult.monitorId, monitorIds),
+          gte(schema.checkResult.checkedAt, from), lte(schema.checkResult.checkedAt, to),
+        )).orderBy(asc(schema.checkResult.checkedAt), asc(schema.checkResult.id)).limit(limit + 1);
+      return { items: rows as import("@openuptime/repo").CheckResult[], truncated: rows.length > limit };
+    },
+    async mcpContractRows(orgId, projectId, monitorIds, from, to, limit) {
+      if (!monitorIds.length) return { items: [], observed: false, truncated: false };
+      const scope = and(
+        eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId),
+        inArray(schema.checkResult.monitorId, monitorIds),
+        gte(schema.checkResult.checkedAt, from), lte(schema.checkResult.checkedAt, to),
+        isNotNull(schema.checkResult.mcp),
+      );
+      const [seen] = await db.select({ id: schema.checkResult.id }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(scope).limit(1);
+      const rows = await db.select().from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(scope, sql`(jsonb_array_length(coalesce(${schema.checkResult.mcp}->'changes', '[]'::jsonb)) > 0
+          or jsonb_array_length(coalesce(${schema.checkResult.mcp}->'drift', '[]'::jsonb)) > 0)`))
+        .orderBy(asc(schema.checkResult.checkedAt), asc(schema.checkResult.id)).limit(limit + 1);
+      return {
+        items: rows.map((r) => r.check_result) as import("@openuptime/repo").CheckResult[],
+        observed: !!seen, truncated: rows.length > limit,
+      };
+    },
+    async incidentsOverlapping(orgId, projectId, from, to, excludeId, limit) {
+      const rows = await db.select().from(schema.incident).where(and(
+        eq(schema.incident.organizationId, orgId), eq(schema.incident.projectId, projectId),
+        ne(schema.incident.id, excludeId),
+        lte(schema.incident.startedAt, to),
+        or(isNull(schema.incident.resolvedAt), gte(schema.incident.resolvedAt, from)),
+      )).orderBy(asc(schema.incident.startedAt), asc(schema.incident.id)).limit(limit + 1);
+      return { items: rows, truncated: rows.length > limit };
+    },
+    async serverMetricReadings(orgId, projectId, serverIds, from, to, limit) {
+      if (!serverIds.length) return { items: [], truncated: false };
+      const rows = await db.select({
+        serverId: schema.serverMetric.serverId, t: schema.serverMetric.ts,
+        cpu: schema.serverMetric.cpu, memUsed: schema.serverMetric.memUsed, memCached: schema.serverMetric.memCached,
+        swapUsed: schema.serverMetric.swapUsed, diskUsed: schema.serverMetric.diskUsed, diskTotal: schema.serverMetric.diskTotal,
+        diskReadBps: schema.serverMetric.diskReadBps, diskWriteBps: schema.serverMetric.diskWriteBps,
+        netRxBps: schema.serverMetric.netRxBps, netTxBps: schema.serverMetric.netTxBps,
+        load1: schema.serverMetric.load1, load5: schema.serverMetric.load5, load15: schema.serverMetric.load15,
+      }).from(schema.serverMetric)
+        .innerJoin(schema.server, eq(schema.server.id, schema.serverMetric.serverId))
+        .where(and(
+          eq(schema.server.organizationId, orgId), eq(schema.server.projectId, projectId),
+          inArray(schema.serverMetric.serverId, serverIds),
+          gte(schema.serverMetric.ts, from), lte(schema.serverMetric.ts, to),
+        )).orderBy(asc(schema.serverMetric.ts), asc(schema.serverMetric.id)).limit(limit + 1);
+      const items: ServerMetricReading[] = rows.map((r) => ({
+        serverId: r.serverId, t: r.t, cpu: Number(r.cpu), memUsed: Number(r.memUsed), memCached: Number(r.memCached),
+        swapUsed: Number(r.swapUsed), diskUsed: Number(r.diskUsed), diskTotal: Number(r.diskTotal),
+        diskReadBps: Number(r.diskReadBps), diskWriteBps: Number(r.diskWriteBps),
+        netRxBps: Number(r.netRxBps), netTxBps: Number(r.netTxBps),
+        load1: Number(r.load1), load5: Number(r.load5), load15: Number(r.load15),
+      }));
+      return { items, truncated: rows.length > limit };
     },
     async createIncident(inc, firstUpdate) {
       // the incident and its first update land together or not at all

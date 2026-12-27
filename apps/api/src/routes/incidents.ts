@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { notifyIncidentUpdate } from "../alerts";
 import type { AppEnv } from "../env";
+import { investigateIncident } from "../investigation";
 import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { purgePublicStatus } from "./status";
 
@@ -61,6 +62,12 @@ export const incidents = new Hono<AppEnv>()
     if (!d) return c.json({ error: "Not found" }, 404);
     const deliveries = await repo.incidentDeliveries(c.get("orgId"), id, c.get("projectScope"));
     return c.json({ ...d.incident, updates: d.updates, monitor: d.monitor, assignee: d.assignee, checks: d.checks, deliveries });
+  })
+  // Read-only, bounded evidence for the fixed investigation window; never runs checks or changes the incident.
+  .get("/:id/investigation", uuidParams, async (c) => {
+    const result = await investigateIncident(c.get("repo"), c.get("orgId"), c.req.param("id"), c.get("projectScope"));
+    if (!result) return c.json({ error: "Not found" }, 404);
+    return c.json(result);
   })
   .patch(
     "/:id",

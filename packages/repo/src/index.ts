@@ -165,6 +165,8 @@ export interface Monitor {
   /** Internal baseline, never exported as monitor configuration. */
   changeBaseline?: Record<string, FieldValue> | null;
   changeGeneration?: number;
+  /** When the current field-change history started; null until a baseline is recorded. */
+  changeHistorySince?: Date | null;
   /** http: further requests made after this one, using values read from earlier answers; null = a single request */
   apiFlow: ApiFlow | null;
   headers: Record<string, string>;
@@ -351,6 +353,147 @@ export interface IncidentDetail {
   assignee: { name: string; email: string } | null;
   /** failed checks inside the incident window, newest first */
   checks: (Pick<CheckResult, "id" | "ok" | "statusCode" | "latencyMs" | "error" | "checkedAt"> & { falseAlarm?: boolean })[];
+}
+
+// ── incident investigation ───────────────────────────────────────────────────
+/** The fixed investigation window around the first failure: before and after the incident's startedAt. */
+export const INVESTIGATION_BEFORE_MS = 15 * 60_000;
+export const INVESTIGATION_AFTER_MS = 60 * 60_000;
+/** Field-change history is kept separately of notifications, capped per monitor and by age. */
+export const FIELD_CHANGE_HISTORY_RETENTION_DAYS = 30;
+export const FIELD_CHANGE_HISTORY_MAX_PER_MONITOR = 500;
+/** Per-source caps on what one investigation returns; anything beyond is reported as truncated. */
+export const INVESTIGATION_LIMITS = {
+  diagnostics: 20,
+  checks: 100,
+  fieldChanges: 50,
+  mcpChanges: 50,
+  relatedIncidents: 20,
+  serverReadings: 120,
+  providerStatus: 50,
+} as const;
+
+export type InvestigationSourceName = "diagnostics" | "checks" | "fieldChanges" | "mcpContract" | "relatedIncidents" | "serverReadings" | "providerStatus";
+export type InvestigationAvailability = "available" | "empty" | "missing" | "expired";
+export type InvestigationReason =
+  | "not_applicable" | "not_configured" | "not_linked" | "no_baseline" | "before_tracking"
+  | "retention" | "partial" | "no_checks_recorded" | "no_readings" | "no_authorized_source";
+export interface InvestigationWindow {
+  /** The first failure the incident records; the window never moves when the incident is opened later. */
+  anchor: string;
+  from: string;
+  to: string;
+  beforeMs: number;
+  afterMs: number;
+}
+export interface InvestigationSourceState {
+  status: InvestigationAvailability;
+  /** False when retention, tracking start or observation start does not cover the whole window. */
+  complete: boolean;
+  truncated: boolean;
+  count: number;
+  reason?: InvestigationReason;
+}
+export type InvestigationLink =
+  | { kind: "monitor"; id: string; label: string; href: string }
+  | { kind: "server"; id: string; label: string; href: string }
+  | { kind: "incident"; id: string; label: string; href: string }
+  | { kind: "external"; label: string; href: string };
+export interface InvestigationMonitorRef {
+  id: string;
+  name: string;
+  type: MonitorType;
+  role: "affected" | "upstream" | "related";
+}
+export interface InvestigationServerRef {
+  id: string;
+  name: string;
+  monitorId: string;
+  monitorRole: "affected" | "upstream";
+}
+/** A field value reduced to redacted, bounded display text; no raw response values are kept in history. */
+export interface RedactedFieldValue {
+  found: boolean;
+  text?: string;
+}
+export interface RedactedFieldChange {
+  path: string;
+  previous: RedactedFieldValue;
+  current: RedactedFieldValue;
+}
+export interface FieldChangeEvent {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  monitorId: string;
+  changedAt: Date;
+  generation: number;
+  changes: RedactedFieldChange[];
+}
+export interface ServerMetricReading {
+  serverId: string;
+  t: Date;
+  cpu: number;
+  memUsed: number;
+  memCached: number;
+  swapUsed: number;
+  diskUsed: number;
+  diskTotal: number;
+  diskReadBps: number;
+  diskWriteBps: number;
+  netRxBps: number;
+  netTxBps: number;
+  load1: number;
+  load5: number;
+  load15: number;
+}
+export interface InvestigationProviderEvent {
+  id: string;
+  at: string;
+  provider: string;
+  component?: string | null;
+  level: "operational" | "degraded" | "outage" | "maintenance";
+  title?: string;
+  summary?: string;
+  url?: string;
+}
+interface InvestigationItemBase {
+  id: string;
+  at: string;
+  links: InvestigationLink[];
+}
+export type InvestigationItem =
+  | (InvestigationItemBase & { source: "diagnostics"; kind: "diagnostic"; monitor: InvestigationMonitorRef; regions: RegionResult[] })
+  | (InvestigationItemBase & {
+      source: "checks"; kind: "check"; monitor: InvestigationMonitorRef; region: string; ok: boolean;
+      statusCode: number | null; latencyMs: number | null; error: string | null;
+    })
+  | (InvestigationItemBase & { source: "fieldChanges"; kind: "field_change"; monitor: InvestigationMonitorRef; changes: RedactedFieldChange[] })
+  | (InvestigationItemBase & { source: "mcpContract"; kind: "mcp_contract_change"; monitor: InvestigationMonitorRef; severity: McpDrift["severity"]; changes: string[]; drift: McpDrift[] })
+  | (InvestigationItemBase & {
+      source: "relatedIncidents"; kind: "related_incident";
+      incident: { id: string; number: number | null; title: string; status: IncidentStatus; severity: IncidentSeverity; startedAt: string; resolvedAt: string | null };
+      monitor: InvestigationMonitorRef | null;
+    })
+  | (InvestigationItemBase & { source: "serverReadings"; kind: "server_reading"; server: InvestigationServerRef; reading: ServerMetricReading })
+  | (InvestigationItemBase & { source: "providerStatus"; kind: "provider_status"; event: InvestigationProviderEvent });
+/**
+ * One incident's correlated evidence. The timeline is raw evidence in timestamp order; ordering is not a causality
+ * claim and this model never sets, suggests or changes a root cause.
+ */
+export interface IncidentInvestigation {
+  incidentId: string;
+  projectId: string;
+  window: InvestigationWindow;
+  generatedAt: string;
+  scope: {
+    monitor: InvestigationMonitorRef | null;
+    upstreamMonitors: InvestigationMonitorRef[];
+    servers: InvestigationServerRef[];
+  };
+  sources: Record<InvestigationSourceName, InvestigationSourceState>;
+  items: InvestigationItem[];
+  truncated: boolean;
 }
 
 export interface AlertChannel {
@@ -806,6 +949,18 @@ export interface Repo {
   /** Is the incident in one of the projects the key may read? */
   incidentVisible(orgId: string, id: string, scope: Scope): Promise<boolean>;
   incidentDetail(orgId: string, id: string, scope: Scope): Promise<IncidentDetail | null>;
+  /** Bounded, redacted field-change history for monitors in one project and time window, oldest first. */
+  fieldChangeHistory(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, limit: number): Promise<{ items: FieldChangeEvent[]; truncated: boolean }>;
+  /** Store one redacted field-change event; keeps the per-monitor cap and retention bounded. */
+  recordFieldChange(orgId: string, projectId: string, monitorId: string, changedAt: Date, generation: number, changes: RedactedFieldChange[]): Promise<void>;
+  /** Recorded check results of the project's monitors in a time window, oldest first, bounded. */
+  windowChecks(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, limit: number): Promise<{ items: CheckResult[]; truncated: boolean }>;
+  /** MCP checks in a time window: whether any were observed, and the ones that recorded a contract change, oldest first. */
+  mcpContractRows(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, limit: number): Promise<{ items: CheckResult[]; observed: boolean; truncated: boolean }>;
+  /** Other incidents of the project overlapping a time window, oldest first, bounded. */
+  incidentsOverlapping(orgId: string, projectId: string, from: Date, to: Date, excludeId: string, limit: number): Promise<{ items: Incident[]; truncated: boolean }>;
+  /** Raw server readings of the project's servers in a time window, oldest first, bounded. */
+  serverMetricReadings(orgId: string, projectId: string, serverIds: string[], from: Date, to: Date, limit: number): Promise<{ items: ServerMetricReading[]; truncated: boolean }>;
   createIncident(inc: NewIncident, firstUpdate?: NewIncidentUpdate): Promise<Incident>;
   /**
    * Opens an automatic incident unless the monitor already has an open one of that kind (outage or latency): then
