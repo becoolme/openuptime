@@ -29,6 +29,20 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "probe-health-view", date: "2026-12-27", edition: "community",
+    title: { en: "Probe health by region", zh: "按区域查看探针健康状况" },
+    summary: { en: "A new Probes page and scoped read API show each remote probe's readiness, capabilities, recent workload and why a selected check cannot run there.", zh: "新增“探针”页面和按范围读取的接口，显示每个远程探针的就绪状态、能力、近期负载，以及已选检测无法在该区域运行的原因。" },
+    points: [
+      { en: "See the region, readiness, version when known, capabilities, last successful and attempted contact, and whether the observation is stale for each probe.", zh: "每个探针都会显示区域、就绪状态、已知版本、能力、最近成功及尝试联系的时间，以及观测是否已过期。" },
+      { en: "Failed target checks still count as successful probe contact, while a selected check that needs a missing capability shows a concise reason.", zh: "目标检测失败仍算成功联系到探针；已选检测缺少所需能力时会显示简短原因。" },
+      { en: "Recent workload and blockers are scoped to the active project or the all-projects view; endpoint URLs, credentials and target payloads are never returned.", zh: "近期负载和受阻检测只统计当前项目或全部项目视图中的内容；不会返回端点地址、凭据或目标负载。" },
+      { en: "Contact history is kept in a bounded shared record so a restart or another worker keeps reporting at different times without losing newer results.", zh: "联系记录保存在有界的共享记录中，重启或另一个 worker 在不同时间上报时不会覆盖较新的结果。" },
+      { en: "Opening the view reads readiness and capability answers only; it never runs a target check, changes a verdict or sends an alert.", zh: "打开该页面只读取就绪状态和能力应答，不会执行目标检测、改变监控结论或发送告警。" },
+    ],
+    upgrade: { en: "Update remote probes to report their version and readiness; older probes keep working and show their version as unknown.", zh: "请更新远程探针以报告版本和就绪状态；旧版探针仍可继续使用，版本会显示为未知。" },
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
     title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
     summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },

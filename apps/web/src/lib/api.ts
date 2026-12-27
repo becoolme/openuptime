@@ -53,6 +53,34 @@ export type RegionStat = {
   last: { ok: boolean; statusCode: number | null; latencyMs: number | null; error: string | null; checkedAt: string } | null;
 };
 export type RegionList = { regions: { id: string; name: string }[]; types: string[]; maxPerMonitor: number | null; ping?: boolean };
+export type ProbeBlocker = { monitorId: string; monitorName: string; monitorType: string; reason: string };
+export type ProbeHealthItem = {
+  region: string; name: string;
+  state: "new" | "idle" | "healthy" | "stale" | "unreachable" | "not_ready" | "unsupported" | "unknown";
+  reason: string | null;
+  readiness: "ready" | "not_ready" | "unknown";
+  version: string | null;
+  capabilities: string[] | null;
+  metadataObservedAt: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureReason: string | null;
+  live: { checkedAt: string; reachable: boolean; error: string | null };
+  observedAt: string;
+  stale: boolean;
+  selectedMonitors: number;
+  workload: { windowSec: number; checks: number; ok: number; failed: number; lastCheckAt: string | null };
+  blocked: ProbeBlocker[];
+  blockedCount: number;
+};
+export type ProbeHealth = {
+  observedAt: string;
+  staleAfterMs: number;
+  workloadWindowSec: number;
+  scope: { workspaceId: string; projectId: string | null; allProjects: boolean; projectIds: string[] };
+  probes: ProbeHealthItem[];
+};
 export type SpotCheck = { ok: true; region?: string; result?: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string } };
 export type DiagnosisKind = "dns" | "connect" | "tls" | "timeout" | "http" | "assertion" | "blocked" | "other";
 export type CheckDiagnosis = {
@@ -263,6 +291,7 @@ export const api = {
   monitors: () => req<Monitor[]>("/monitors"),
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
+  probes: () => req<ProbeHealth>("/probes"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
   updateMonitor: (id: string, b: Partial<Monitor>) => req<Monitor>(`/monitors/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   deleteMonitor: (id: string) => req<void>(`/monitors/${id}`, { method: "DELETE" }),

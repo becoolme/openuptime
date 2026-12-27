@@ -170,6 +170,24 @@ export const monitorObservation = pgTable("monitor_observation", {
 
 export const rdapCache = pgTable("rdap_cache", { key: text("key").primaryKey(), value: jsonb("value").$type<unknown>().notNull(), expiresAt: timestamp("expires_at", { withTimezone: true }).notNull() }, (t) => [index("rdap_cache_expiry_idx").on(t.expiresAt)]);
 
+/**
+ * Bounded operator record for remote probes: one row per configured region (the configured set bounds the table).
+ * Written by whichever API process or Worker ran the check, with per-field newest-wins merges so out-of-order workers
+ * cannot replace a newer contact time, failure or capability answer with an older one. No target, payload or credential
+ * ever reaches this table.
+ */
+export const probeStatus = pgTable("probe_status", {
+  region: text("region").primaryKey(),
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  lastFailureAt: timestamp("last_failure_at", { withTimezone: true }),
+  lastFailureReason: text("last_failure_reason"),
+  version: text("version"),
+  capabilities: jsonb("capabilities").$type<string[] | null>(),
+  infoObservedAt: timestamp("info_observed_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
 export const checkResult = pgTable(
   "check_result",
   {

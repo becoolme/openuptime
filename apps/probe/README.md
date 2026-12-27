@@ -70,10 +70,11 @@ The server answers `SIGTERM` by finishing checks in flight, so `docker stop` is 
 
 Health and metrics: `GET /live` answers whenever the process is up; `GET /ready` answers only when a
 `PROBE_SECRET` is configured, so a probe that would refuse every check does not report healthy (the Docker
-image's `HEALTHCHECK` uses `/ready`). `GET /metrics`, with `Authorization: Bearer <PROBE_SECRET>`, returns Prometheus text with the checks this probe ran by type
+image's `HEALTHCHECK` uses `/ready`). `GET /ready` and the plain `GET /` capability answer also include the probe
+`version`, which the dashboard's Probes page shows when known. `GET /metrics`, with `Authorization: Bearer <PROBE_SECRET>`, returns Prometheus text with the checks this probe ran by type
 and outcome (`openuptime_probe_checks_total`) and the requests it refused (`openuptime_probe_refused_total`,
 by reason), reset on restart. Logs are one JSON object per line. The plain `GET /` capability answer the
-scheduler discovers probes with is unchanged.
+scheduler discovers probes with is unchanged apart from the added version.
 
 ## Deploy to Vercel (several regions)
 

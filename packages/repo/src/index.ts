@@ -266,6 +266,36 @@ export type RegionResult = { region: string; ok: boolean; statusCode?: number | 
 /** What each region saw when an incident opened or reopened. */
 export type IncidentDiagnostics = { checkedAt: string; regions: RegionResult[] };
 
+/** Persisted, bounded operator record of one configured probe region. Null means unknown, never zero or healthy. */
+export interface ProbeStatus {
+  region: string;
+  lastAttemptAt: Date | null;
+  lastSuccessAt: Date | null;
+  lastFailureAt: Date | null;
+  lastFailureReason: string | null;
+  version: string | null;
+  capabilities: string[] | null;
+  /** When version and capabilities were last learned from a capability answer. */
+  infoObservedAt: Date | null;
+  updatedAt: Date;
+}
+/** One observation to merge into a region's probe status. Each timestamp is newest-wins on its own fields. */
+export type ProbeStatusUpdate = {
+  region: string;
+  attemptedAt?: Date;
+  succeededAt?: Date;
+  failedAt?: Date;
+  failureReason?: string | null;
+  info?: { observedAt: Date; version: string | null; capabilities: string[] | null };
+};
+/** Recent check workload from one region, scoped to the projects the caller may read. */
+export interface RegionWorkload {
+  region: string;
+  checks: number;
+  failed: number;
+  lastCheckAt: Date | null;
+}
+
 /** A monitor's last day from one region, for the regions it has been checked from. */
 export interface RegionStat {
   region: string;
@@ -750,6 +780,12 @@ export interface Repo {
   timeCoverage(orgId: string, monitorId: string, scope: Scope, days: 7 | 30, now?: Date): Promise<TimeCoverage | null>;
   /** Store a raw result and fold it into its hourly rollup. */
   recordCheck(r: NewCheck): Promise<void>;
+  /** Merge one probe contact or capability observation into the bounded per-region shared record. */
+  recordProbeStatus(update: ProbeStatusUpdate): Promise<void>;
+  /** The stored observations of the named configured regions; regions without a row are absent. */
+  listProbeStatus(regions: string[]): Promise<ProbeStatus[]>;
+  /** Check results per probe region since `since`, for the given projects only. */
+  regionWorkload(orgId: string, projectId: string | string[], since: Date): Promise<RegionWorkload[]>;
   /**
    * Store one raw result per region of a run checked from several, and fold the run into the hourly rollup once, as
    * `summary` (the verdict across regions), so uptime counts runs and not regions.

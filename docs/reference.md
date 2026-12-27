@@ -63,6 +63,14 @@ Health, logs and metrics, for operators (and for the hosted edition's own monito
   process restarts (per isolate on Workers), so scrape them into your metrics store rather than treating the
   endpoint itself as the record.
 
+- **Probe health** `GET /api/probes` (and the dashboard's **Probes** page) reports each configured remote probe's
+  live readiness, version when known, advertised capabilities, last successful and attempted contact, recent
+  workload and concise blocker reasons. It reads `/ready` and the capability GET only, never a target check, changes
+  no verdict and sends no alert. Contact history is stored in the bounded `probe_status` table, one merged row per
+  region, so restarts and multiple workers keep the newest observation; missing history and old probes without a
+  version are unknown, and observations older than five minutes are marked stale. Endpoint URLs, credentials and
+  target payloads are never returned; workload is scoped to the active project or the caller's permitted projects.
+
 ## Cloudflare Free plan
 
 The Queue needs the Workers Paid plan. To run on the Free plan, delete the `queues` block from `apps/api/wrangler.jsonc`
