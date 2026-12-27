@@ -1840,7 +1840,7 @@ export function createRepo(db: DbExecutor): Repo {
           ));
           return channel;
         };
-        const queueFirst = async (cycle: number, memberId?: string): Promise<AlertDelivery | null> => {
+        const queueFirst = async (memberId?: string): Promise<AlertDelivery | null> => {
           if (input.firstDeliveryId) return null;
           const channel = await channelRow();
           const [row] = await tx.insert(schema.alertDelivery).values({
@@ -1850,7 +1850,6 @@ export function createRepo(db: DbExecutor): Repo {
             ok: false, status: "pending", attempts: 0,
           }).returning();
           if (memberId) await tx.update(m).set({ firstDeliveryId: row.id, updatedAt: now }).where(eq(m.id, memberId));
-          void cycle;
           return row as AlertDelivery;
         };
         const startCycle = async (existing: typeof g.$inferSelect | undefined): Promise<AlertGroupEventResult> => {
@@ -1886,7 +1885,7 @@ export function createRepo(db: DbExecutor): Repo {
             }).returning({ id: m.id });
             memberId = created.id;
           }
-          const queued = await queueFirst(cycle, memberId);
+          const queued = await queueFirst(memberId);
           const [current] = await tx.select({ firstDeliveryId: m.firstDeliveryId }).from(m).where(eq(m.id, memberId));
           return { action: "first", groupId: group.id, firstDeliveryId: current?.firstDeliveryId ?? null, ...(queued ? { queued } : {}) };
         };
@@ -1918,6 +1917,14 @@ export function createRepo(db: DbExecutor): Repo {
           return { action: "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
         }
         if (member) {
+          if (member.cycle === group.cycle && !member.active && member.notifiedActive) {
+            // A recovery that has not been summarized yet is cancelled by the reopen: the group never reported it recovered.
+            await tx.update(m).set({
+              monitorId: input.monitorId ?? null, monitorName: input.monitorName, incidentTitle: input.incidentTitle,
+              active: true, updatedAt: now,
+            }).where(eq(m.id, member.id));
+            return { action: "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
+          }
           await tx.update(m).set({
             cycle: group.cycle, monitorId: input.monitorId ?? null, monitorName: input.monitorName,
             incidentTitle: input.incidentTitle, active: true, notifiedActive: false, updatedAt: now,
@@ -1936,7 +1943,7 @@ export function createRepo(db: DbExecutor): Repo {
         return { action: "added", groupId: group.id, firstDeliveryId: member?.firstDeliveryId ?? null };
       });
     },
-    async flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan): Promise<AlertDelivery[]> {
+    async flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan | Promise<AlertGroupFlushPlan>): Promise<AlertDelivery[]> {
       return db.transaction(async (tx) => {
         const now = new Date();
         const g = schema.alertGroup;
@@ -1954,9 +1961,13 @@ export function createRepo(db: DbExecutor): Repo {
           const members = (await tx.select().from(m)
             .where(and(eq(m.groupId, row.group.id), eq(m.cycle, row.group.cycle)))
             .orderBy(asc(m.createdAt))) as AlertGroupMember[];
-          const decision = plan({ group: row.group as AlertGroup, members, channel, now });
+          const decision = await plan({ group: row.group as AlertGroup, members, channel, now });
           for (const n of decision.notify ?? []) {
+            if (decision.mute?.includes(n.id)) continue;
             await tx.update(m).set({ notifiedActive: n.notifiedActive, updatedAt: now }).where(and(eq(m.id, n.id), eq(m.cycle, row.group.cycle)));
+          }
+          for (const id of decision.mute ?? []) {
+            await tx.update(m).set({ active: false, notifiedActive: false, updatedAt: now }).where(and(eq(m.id, id), eq(m.cycle, row.group.cycle)));
           }
           if (decision.deliveries.length) {
             const rows = await tx.insert(schema.alertDelivery).values(decision.deliveries.map((r) => ({

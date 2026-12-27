@@ -434,7 +434,7 @@ export interface EscalationDue {
   level: number;
 }
 
-export type GroupedIncident = { id: string; monitorName: string; title: string };
+export type GroupedIncident = { id: string; monitorName: string; title: string; monitorId?: string | null; kind?: "incident.opened" | "incident.resolved" };
 
 export interface DeliveryRetry {
   delivery: AlertDelivery;
@@ -515,6 +515,8 @@ export interface AlertGroupFlushPlan {
   close?: boolean;
   /** Current cycle members whose last-notified state changes. */
   notify?: { id: string; notifiedActive: boolean }[];
+  /** Members this destination is no longer authorized to receive: keep them out of future summaries. */
+  mute?: string[];
 }
 
 export interface WorkspaceSettings {
@@ -1013,7 +1015,7 @@ export interface Repo {
    * Lock due groups, let `plan` decide what to send, update group/member state and queue summary rows in one
    * transaction. Concurrent workers each receive different groups.
    */
-  flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan): Promise<AlertDelivery[]>;
+  flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan | Promise<AlertGroupFlushPlan>): Promise<AlertDelivery[]>;
   /** The rules in force for the project: its own when it has them, otherwise the workspace default. */
   getProjectAlerting(orgId: string, projectId: string): Promise<ProjectAlertingState | null>;
   /** `custom: false` puts the project back on the workspace default (the values are then ignored); omitted means true. */

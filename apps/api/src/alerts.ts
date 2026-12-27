@@ -333,14 +333,38 @@ const groupEvent = (d: Pick<AlertDelivery, "kind" | "monitorName">): Event => ({
 });
 
 /** Send a grouped chat summary row already claimed in `sending`, with the same retry budget as other incident alerts. */
-async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: AlertChannel, lang: Lang = "en") {
+async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: AlertChannel, lang: Lang = "en", entitlements?: Entitlements) {
   const attempts = d.attempts + 1;
   try {
     if (!d.groupMessage) throw new Skipped("skipped: grouped alert has no message");
+    if (entitlements?.allowAlertChannel && d.groupedIncidents?.length) {
+      for (const inc of d.groupedIncidents) {
+        let allowed: boolean;
+        try {
+          allowed = await entitlements.allowAlertChannel(d.organizationId, {
+            projectId: d.projectId ?? null, monitorId: inc.monitorId ?? null, incidentId: inc.id,
+            kind: inc.kind ?? (d.kind === GROUP_RECOVERY_KIND ? "incident.resolved" : "incident.opened"),
+            at: d.createdAt ?? new Date(), channelId: channel.id,
+          });
+        } catch (cause) {
+          if (!(cause instanceof RoutingUnavailable)) log.error("alert group routing policy failed", { err: cause, channelId: channel.id });
+          throw new RoutingUnavailable();
+        }
+        if (allowed !== true) throw new Skipped("skipped: not selected by alert routing policy");
+      }
+    }
     await deliver(channel, groupEvent(d), d.groupMessage, lang);
     await repo.finishDelivery(d.id, { status: "sent", error: null, message: null });
     return true;
   } catch (e) {
+    if (e instanceof RoutingUnavailable) {
+      const ageSec = d.createdAt ? (Date.now() - new Date(d.createdAt).getTime()) / 1000 : 0;
+      const waiting = ageSec < ROUTING_WINDOW_SEC;
+      if (!waiting) inc("openuptime_delivery_exhausted_total", 1, { kind: d.kind });
+      const message = waiting ? `failed: ${ROUTING_UNAVAILABLE} (not counted as an attempt, trying again in ${ROUTING_RETRY_SEC / 60} min)` : `failed: ${ROUTING_UNAVAILABLE} (gave up after ${ROUTING_WINDOW_SEC / 3600} hours)`;
+      await repo.finishDelivery(d.id, { status: "failed", error: ROUTING_UNAVAILABLE, message, retryInSec: waiting ? ROUTING_RETRY_SEC : null, keepAttempts: waiting }).catch((x) => log.error("could not record a failed alert", x));
+      return false;
+    }
     if (e instanceof Skipped) {
       inc("openuptime_delivery_skipped_total", 1, { kind: d.kind });
       await repo.finishDelivery(d.id, { status: "skipped", error: e.message, message: e.message }).catch((x) => log.error("could not record a skipped alert", x));
@@ -372,7 +396,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
         await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
         continue;
       }
-      await executeGroupDelivery(repo, delivery, channel, "en");
+      await executeGroupDelivery(repo, delivery, channel, "en", entitlements);
       continue;
     }
     if (!incident || !monitor) {
@@ -668,8 +692,11 @@ const groupLines = (members: { incidentId: string; monitorName: string }[]) => {
   return lines.join("\n");
 };
 
-const groupCovered = (members: { incidentId: string; monitorName: string; incidentTitle: string }[]) =>
-  members.map((m) => ({ id: m.incidentId, monitorName: m.monitorName, title: m.incidentTitle }));
+const groupCovered = (members: { incidentId: string; monitorName: string; incidentTitle: string; monitorId: string | null; active: boolean }[]) =>
+  members.map((m) => ({
+    id: m.incidentId, monitorName: m.monitorName, title: m.incidentTitle,
+    monitorId: m.monitorId, kind: m.active ? "incident.opened" as const : "incident.resolved" as const,
+  }));
 
 /** Decide what one due alert group sends and how its clocks move. Pure so concurrency and restarts are tested around it. */
 export function planAlertGroupFlush({ group, members, channel, now }: AlertGroupClaim): AlertGroupFlushPlan {
@@ -741,9 +768,25 @@ export function planAlertGroupFlush({ group, members, channel, now }: AlertGroup
  * Flush due grouped chat updates. The repo locks due groups and writes the summary rows and state change in one
  * transaction; this worker then claims and sends each queued summary, leaving failures to the normal retry sweep.
  */
-export async function flushAlertGroups(repo: Repo, limit = 10) {
+export async function flushAlertGroups(repo: Repo, entitlements: Entitlements = unmetered, limit = 10) {
   if (typeof repo.flushAlertGroups !== "function") return 0;
-  const queued = await repo.flushAlertGroups(limit, planAlertGroupFlush);
+  const queued = await repo.flushAlertGroups(limit, async (claim) => {
+    if (!entitlements.allowAlertChannel) return planAlertGroupFlush(claim);
+    const mute: string[] = [];
+    for (const member of claim.members) {
+      if (!member.active && !member.notifiedActive) continue;
+      const allowed = await entitlements.allowAlertChannel(claim.group.organizationId, {
+        projectId: claim.group.projectId, monitorId: member.monitorId, incidentId: member.incidentId,
+        kind: member.active ? "incident.opened" : "incident.resolved", at: claim.now, channelId: claim.group.channelId,
+      });
+      if (allowed !== true) mute.push(member.id);
+    }
+    if (!mute.length) return planAlertGroupFlush(claim);
+    const plan = planAlertGroupFlush({ ...claim, members: claim.members.filter((m) => !mute.includes(m.id)) });
+    plan.mute = mute;
+    plan.notify = (plan.notify ?? []).filter((n) => !mute.includes(n.id));
+    return plan;
+  });
   if (!queued.length) return 0;
   const byOrg = new Map<string, string[]>();
   for (const row of queued) {
@@ -777,7 +820,7 @@ export async function flushAlertGroups(repo: Repo, limit = 10) {
       await repo.finishDelivery(claimed.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("could not record a skipped alert", e));
       continue;
     }
-    await executeGroupDelivery(repo, claimed, channel, "en");
+    await executeGroupDelivery(repo, claimed, channel, "en", entitlements);
   }
   return queued.length;
 }

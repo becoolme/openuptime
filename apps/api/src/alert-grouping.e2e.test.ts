@@ -115,7 +115,7 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     const opened = (await deliveriesOf(orgId)).filter((d) => d.kind === "incident.opened");
     expect(opened).toHaveLength(1);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect(sent).toHaveLength(2);
     const summary = sent[1].text;
     expect(summary).toContain("12 still failing");
@@ -131,12 +131,12 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     const failures = await Promise.all(Array.from({ length: 3 }, (_, i) => openFailure(orgId, projectId, `Service ${i + 1}`)));
     for (const f of failures) await dispatchAlert(repo, orgId, f.ev);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect(sent.at(-1)!.text).toContain("3 still failing");
 
     await resolve(orgId, failures[0]);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     const two = sent.at(-1)!.text;
     expect(two).toContain("2 still failing");
     expect(two).toContain("Recovered: Service 1");
@@ -146,22 +146,22 @@ describe.skipIf(!url)("grouped chat alerts", () => {
 
     await resolve(orgId, failures[1]);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect(sent.at(-1)!.text).toContain("1 still failing");
     expect(sent.at(-1)!.text).not.toContain("all incidents recovered");
 
     await resolve(orgId, failures[2]);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     const recoveryText = sent.at(-1)!.text;
     expect(recoveryText).toContain("all incidents recovered");
     const before = sent.length;
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect(sent.length).toBe(before);
     // redelivering the recovery does not announce it again
     await dispatchAlert(repo, orgId, resolvedEvent(failures[2]));
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect(sent.length).toBe(before);
     expect((await groupsOf(orgId))[0].status).toBe("resolved");
     const recoveries = (await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_RECOVERY_KIND);
@@ -174,7 +174,7 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     const first = await openFailure(orgId, projectId, "First");
     await dispatchAlert(repo, orgId, first.ev);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect((await groupsOf(orgId))[0].nextRepeatAt!.getTime()).toBeGreaterThan(Date.now() + 30 * 60_000);
 
     const second = await openFailure(orgId, projectId, "Second");
@@ -184,7 +184,7 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect(group.nextUpdateAt!.getTime()).toBeLessThan(group.nextRepeatAt!.getTime());
     expect(group.nextUpdateAt!.getTime()).toBeLessThanOrEqual(Date.now() + 6 * 60_000);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     expect(sent.at(-1)!.text).toContain("2 still failing");
     expect(sent.at(-1)!.text).toContain(second.incident.id);
   });
@@ -205,7 +205,7 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     for (const f of [...shop, ...other]) await dispatchAlert(repo, orgId, f.ev);
     expect(sent).toHaveLength(2);
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     const groups = await groupsOf(orgId);
     expect(groups).toHaveLength(2);
     expect(new Set(groups.map((g) => g.projectId))).toEqual(new Set([firstProject, secondProject.id]));
@@ -231,7 +231,7 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect(groups).toHaveLength(1);
     expect(groups[0].groupKey).toBe("tag:api");
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     const summary = sent.at(-1)!.text;
     expect(summary).toContain("2 still failing");
     expect(summary).toContain(one.incident.id);
@@ -267,12 +267,39 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect(bMembers.map((m) => m.incidentId)).toEqual([two.incident.id]);
 
     await makeDue(orgId);
-    await flushAlertGroups(repo, 10);
+    await flushAlertGroups(repo, unmetered, 10);
     const bMessages = sent.filter((s) => s.url.endsWith("/b"));
     expect(bMessages.every((s) => !s.text.includes(one.incident.id))).toBe(true);
     const aSummary = sent.filter((s) => s.url.endsWith("/a")).at(-1)!.text;
     expect(aSummary).toContain(one.incident.id);
     expect(aSummary).toContain(two.incident.id);
+  });
+
+  it("rechecks routing before a summary, keeps unresolved policy outages due, and mutes revoked members", async () => {
+    const { orgId, projectId } = await setup();
+    const one = await openFailure(orgId, projectId, "One");
+    const two = await openFailure(orgId, projectId, "Two");
+    await dispatchAlert(repo, orgId, one.ev);
+    await dispatchAlert(repo, orgId, two.ev);
+    expect(sent).toHaveLength(1);
+    await makeDue(orgId);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await expect(flushAlertGroups(repo, { ...unmetered, allowAlertChannel: async () => { throw new Error("routing down"); } }, 10)).rejects.toThrow();
+    } finally {
+      error.mockRestore();
+    }
+    expect(sent).toHaveLength(1);
+    expect((await groupsOf(orgId))[0]).toMatchObject({ status: "active" });
+    expect((await groupsOf(orgId))[0].nextUpdateAt).not.toBeNull();
+
+    // Once policy denies this destination, the summary is not sent and both members are muted from future messages.
+    await flushAlertGroups(repo, { ...unmetered, allowAlertChannel: async () => false }, 10);
+    expect(sent).toHaveLength(1);
+    expect((await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_UPDATE_KIND)).toHaveLength(0);
+    const members = await db.select().from(schema.alertGroupMember).where(eq(schema.alertGroupMember.groupId, (await groupsOf(orgId))[0].id));
+    expect(members.every((m) => !m.active && !m.notifiedActive)).toBe(true);
+    expect((await groupsOf(orgId))[0].status).toBe("resolved");
   });
 
   it("survives concurrent workers, redelivery and a restart before a summary is sent", async () => {
@@ -304,7 +331,7 @@ describe.skipIf(!url)("grouped chat alerts", () => {
       const three = await openFailure(orgId, projectId, "Three");
       await dispatchAlert(repo2, orgId, three.ev);
       await makeDue(orgId);
-      await Promise.all([flushAlertGroups(repo, 10), flushAlertGroups(repo2, 10)]);
+      await Promise.all([flushAlertGroups(repo, unmetered, 10), flushAlertGroups(repo2, unmetered, 10)]);
       expect(sent.filter((s) => s.text.includes("3 still failing"))).toHaveLength(1);
       expect((await deliveriesOf(orgId)).filter((d) => d.kind === GROUP_UPDATE_KIND)).toHaveLength(2);
     } finally {

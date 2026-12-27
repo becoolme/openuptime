@@ -138,7 +138,7 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
   if (!pending || pending.alertGroups) {
     // due grouped chat summaries: state changes and summary rows are committed together, then sent like other alerts
     await step("alert group updates", () => typeof repo.flushAlertGroups === "function"
-      ? drainBatch((limit) => flushAlertGroups(repo, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2)
+      ? drainBatch((limit) => flushAlertGroups(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2)
       : Promise.resolve(0));
   }
   if (!pending || pending.deliveries) {
