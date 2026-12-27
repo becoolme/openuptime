@@ -1833,7 +1833,7 @@ export function createRepo(db: DbExecutor): Repo {
         let [group] = await tx.select().from(g).where(and(
           eq(g.organizationId, input.organizationId), eq(g.projectId, input.projectId),
           eq(g.channelId, input.channelId), eq(g.groupKey, input.groupKey),
-        ));
+        )).for("update");
         const channelRow = async () => {
           const [channel] = await tx.select().from(schema.alertChannel).where(and(
             eq(schema.alertChannel.id, input.channelId), eq(schema.alertChannel.organizationId, input.organizationId),
@@ -1908,7 +1908,7 @@ export function createRepo(db: DbExecutor): Repo {
             const base = (group.lastSentAt ?? group.startedAt).getTime() + input.updateIntervalMin * 60_000;
             const candidate = new Date(Math.max(now.getTime(), base));
             const nextUpdateAt = group.nextUpdateAt && group.nextUpdateAt.getTime() < candidate.getTime() ? group.nextUpdateAt : candidate;
-            await tx.update(g).set({ nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
+            await tx.update(g).set({ label: input.label, nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
           }
           return { action: "recovered", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
         }
@@ -1939,7 +1939,7 @@ export function createRepo(db: DbExecutor): Repo {
         const base = (group.lastSentAt ?? group.startedAt).getTime() + input.updateIntervalMin * 60_000;
         const candidate = new Date(Math.max(now.getTime(), base));
         const nextUpdateAt = group.nextUpdateAt && group.nextUpdateAt.getTime() < candidate.getTime() ? group.nextUpdateAt : candidate;
-        await tx.update(g).set({ nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
+        await tx.update(g).set({ label: input.label, nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
         return { action: "added", groupId: group.id, firstDeliveryId: member?.firstDeliveryId ?? null };
       });
     },

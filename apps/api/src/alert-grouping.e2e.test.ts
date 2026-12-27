@@ -302,6 +302,33 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect((await groupsOf(orgId))[0].status).toBe("resolved");
   });
 
+  it("does not lose a new failure that arrives while a recovery summary is being flushed", async () => {
+    const { orgId, projectId } = await setup();
+    const first = await openFailure(orgId, projectId, "First");
+    await dispatchAlert(repo, orgId, first.ev);
+    await resolve(orgId, first);
+    await makeDue(orgId);
+    let release!: () => void;
+    const gate = new Promise<void>((done) => { release = done; });
+    let entered!: () => void;
+    const inside = new Promise<void>((done) => { entered = done; });
+    const policy: Entitlements = {
+      ...unmetered,
+      allowAlertChannel: async () => { entered(); await gate; return true; },
+    };
+    const flushing = flushAlertGroups(repo, policy, 10);
+    await inside;
+    const second = await openFailure(orgId, projectId, "Second");
+    const dispatching = dispatchAlert(repo, orgId, second.ev);
+    await new Promise((r) => setTimeout(r, 50));
+    release();
+    await Promise.all([flushing, dispatching]);
+    expect(sent.some((s) => s.text.includes("all incidents recovered"))).toBe(true);
+    expect(sent.at(-1)!.text).toContain(second.incident.id);
+    const group = (await groupsOf(orgId))[0];
+    expect(group).toMatchObject({ status: "active", cycle: 2 });
+  });
+
   it("survives concurrent workers, redelivery and a restart before a summary is sent", async () => {
     const { orgId, projectId } = await setup();
     const one = await openFailure(orgId, projectId, "One");
