@@ -1276,11 +1276,17 @@ export function createRepo(db: DbExecutor): Repo {
       }).onConflictDoNothing({ target: [schema.fieldChangeEvent.monitorId, schema.fieldChangeEvent.generation] });
       await db.execute(sql`delete from field_change_event where monitor_id = ${monitorId}
         and changed_at < now() - make_interval(days => ${FIELD_CHANGE_HISTORY_RETENTION_DAYS})`);
-      await db.execute(sql`delete from field_change_event where id in (
-        select id from (
-          select id, row_number() over (order by changed_at desc, id desc) as rn
-          from field_change_event where monitor_id = ${monitorId}
-        ) ranked where rn > ${FIELD_CHANGE_HISTORY_MAX_PER_MONITOR})`);
+      // A high-volume monitor can lose evidence well before the time-based cutoff. Advance the
+      // start of complete history past the last evicted event, including ties at that timestamp.
+      await db.execute(sql`with trimmed as (
+        delete from field_change_event where id in (
+          select id from field_change_event where monitor_id = ${monitorId}
+          order by changed_at desc, id desc offset ${FIELD_CHANGE_HISTORY_MAX_PER_MONITOR}
+        ) returning changed_at
+      )
+      update monitor set change_history_since = greatest(change_history_since,
+        (select max(changed_at) from trimmed) + interval '1 millisecond')
+      where id = ${monitorId} and change_history_since is not null and exists (select 1 from trimmed)`);
     },
     async windowChecks(orgId, projectId, monitorIds, from, to, limit) {
       if (!monitorIds.length) return { items: [], truncated: false };

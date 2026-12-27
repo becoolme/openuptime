@@ -3,7 +3,7 @@ import { appUrl } from "./email";
 import { tr, type Lang } from "./mail-i18n";
 import { cutText, type Notice } from "./alerts";
 import { canonicalValue, changedFields, fieldValuesSchema } from "./field-changes";
-import { isSecretFieldPath, redactText, secretsOf } from "./diagnosis";
+import { isSecretFieldPath, redactFieldText, redactText, secretsOf } from "./diagnosis";
 
 const REDACTED_VALUE_CHARS = 300;
 
@@ -14,7 +14,7 @@ export function redactedFieldChanges(changes: FieldChange[], secrets: string[]):
     const hidden = isSecretFieldPath(c.path);
     const value = (v: FieldValue) => {
       if (!v.found) return { found: false };
-      const text = hidden ? "[redacted]" : redactText(canonicalValue(v.value), secrets).slice(0, REDACTED_VALUE_CHARS);
+      const text = hidden ? "[redacted]" : redactFieldText(canonicalValue(v.value), secrets).slice(0, REDACTED_VALUE_CHARS);
       return { found: true, text };
     };
     return { path, previous: value(c.previous), current: value(c.current) };

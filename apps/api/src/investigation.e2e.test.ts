@@ -1,4 +1,5 @@
 import { openDatabase } from "@openuptime/db-pg";
+import { FIELD_CHANGE_HISTORY_MAX_PER_MONITOR, INVESTIGATION_LIMITS } from "@openuptime/repo";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app";
 import { setMailTransport } from "./email";
@@ -374,6 +375,42 @@ describe.skipIf(!url)("incident investigation evidence", () => {
     expect(bounded.sources.checks).toMatchObject({ status: "available", truncated: true, count: 100 });
 
     await db.query("delete from organization where id=$1", [user.orgId]);
+    await db.query('delete from "user" where email=$1', [user.email]);
+  });
+
+  it("does not report no changes when the per-monitor cap evicts the window", async () => {
+    const user = await signedIn();
+    const { orgId, projectId } = user;
+    const startedAt = new Date(Date.now() - 2 * DAY);
+    const monitorId = await seedMonitor({ orgId, projectId, name: "Busy", changePaths: ["$.version"], historySince: new Date(startedAt.getTime() - DAY) });
+    const incidentId = await seedIncident({ orgId, projectId, monitorId, startedAt });
+    const change = [{ path: "$.version", previous: { found: true, text: "v1" }, current: { found: true, text: "v2" } }];
+    await db.repo.recordFieldChange(orgId, projectId, monitorId, startedAt, 1, change);
+    await db.query(`insert into field_change_event (organization_id, project_id, monitor_id, changed_at, generation, changes)
+      select $1, $2, $3, now() - interval '1 day', n, $4::jsonb from generate_series(2, $5::int) n`,
+      [orgId, projectId, monitorId, JSON.stringify(change), FIELD_CHANGE_HISTORY_MAX_PER_MONITOR]);
+    await db.repo.recordFieldChange(orgId, projectId, monitorId, new Date(), FIELD_CHANGE_HISTORY_MAX_PER_MONITOR + 1, change);
+    const result = await investigateIncident(db.repo, orgId, incidentId, null);
+    expect(result?.sources.fieldChanges).toMatchObject({ status: "missing", count: 0, complete: false });
+    await db.query("delete from organization where id=$1", [orgId]);
+    await db.query('delete from "user" where email=$1', [user.email]);
+  });
+
+  it("filters provider evidence to the original window before limiting results", async () => {
+    const user = await signedIn();
+    const { orgId, projectId } = user;
+    const startedAt = new Date(Date.now() - 2 * DAY);
+    const incidentId = await seedIncident({ orgId, projectId, startedAt });
+    const event = { id: "in-window", at: startedAt.toISOString(), provider: "test", level: "degraded" as const };
+    const outside = Array.from({ length: INVESTIGATION_LIMITS.providerStatus }, (_, i) => ({
+      ...event, id: String(i), at: new Date(startedAt.getTime() + (i % 2 ? DAY : -DAY)).toISOString(),
+    }));
+    const result = await investigateIncident(db.repo, orgId, incidentId, null, {
+      providerStatus: { events: [...outside, { ...event, at: "invalid" }, event] },
+    });
+    expect(result?.sources.providerStatus).toMatchObject({ status: "available", count: 1, truncated: false });
+    expect(result?.items.map(i => i.id)).toEqual(["provider:in-window"]);
+    await db.query("delete from organization where id=$1", [orgId]);
     await db.query('delete from "user" where email=$1', [user.email]);
   });
 

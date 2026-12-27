@@ -35,7 +35,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "A fixed window from 15 minutes before to 60 minutes after the first failure shows regional check results and diagnosis, field changes, MCP contract changes, related incidents and linked server readings with links; the sequence alone does not set a root cause.", zh: "固定时间窗口覆盖首次故障前 15 分钟到之后 60 分钟，按时间顺序展示各区域检测结果与诊断、字段变化、MCP 契约变化、相关事件和关联服务器读数并附链接；事件顺序本身不代表根因。" },
       { en: "Opening the incident later uses the original window and marks evidence that is missing, expired or truncated instead of treating it as healthy.", zh: "稍后再打开事件仍使用原时间窗口，并对缺失、已过期或被截断的证据明确标注，而不是当作一切正常。" },
-      { en: "Watched field changes now keep a bounded, redacted history on every change, whether or not any alert channel is configured or delivery is suppressed.", zh: "监听的字段发生变化时都会保留有上限且脱敏的历史记录，无论是否配置了通知渠道或通知是否被抑制。" },
+      { en: "Each monitor keeps up to 500 field changes for 30 days, with sensitive fields redacted even inside nested objects, regardless of alert delivery.", zh: "无论是否发送通知，每个监控项最多保留最近 30 天的 500 条字段变化记录，嵌套对象中的敏感字段也会脱敏。" },
       { en: "The investigate_incident MCP tool returns the same bounded evidence model to agents as the team incident view, without running checks, acknowledging the incident or sending alerts.", zh: "investigate_incident MCP 工具向 Agent 返回与团队事件页面相同的有上限证据模型，不会执行检测、确认事件或发送告警。" },
     ],
     link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },

@@ -25,7 +25,7 @@ const REASON_TEXT: Record<InvestigationReason, string> = {
   not_configured: "Not configured for the related monitors.",
   not_linked: "No server is explicitly linked to the related monitors.",
   no_baseline: "No baseline has been recorded yet.",
-  before_tracking: "The window starts before this evidence was tracked.",
+  before_tracking: "The window starts before the available history.",
   retention: "The retention period has passed; this evidence is no longer kept.",
   partial: "Only part of the window is covered by retained evidence.",
   no_checks_recorded: "No checks were recorded for the related monitors in this window.",

@@ -21,7 +21,7 @@ import {
   type Scope,
   type Server,
 } from "@openuptime/repo";
-import { isSecretFieldPath, redactText, secretsOf } from "./diagnosis";
+import { isSecretFieldPath, redactFieldText, redactText, secretsOf } from "./diagnosis";
 
 /** How many dependency hops upstream a monitor may point; cycles are already refused at write time. */
 const MAX_UPSTREAM_DEPTH = 10;
@@ -64,7 +64,7 @@ const refOf = (m: Monitor, role: InvestigationMonitorRef["role"]): Investigation
 /** Re-apply the history redaction when reading, so a stored row cannot put credentials in the result. */
 function safeFieldChanges(changes: { path: string; previous: { found: boolean; text?: string }; current: { found: boolean; text?: string } }[], secrets: string[]) {
   const value = (v: { found: boolean; text?: string }, hidden: boolean) => v.found
-    ? { found: true, text: hidden ? "[redacted]" : redactText(v.text ?? "", secrets).slice(0, 300) }
+    ? { found: true, text: hidden ? "[redacted]" : redactFieldText(v.text ?? "", secrets).slice(0, 300) }
     : { found: false };
   return changes.slice(0, 10).map((c) => {
     const hidden = isSecretFieldPath(c.path);
@@ -400,11 +400,14 @@ export async function investigateIncident(
     if (!provided) {
       sources.providerStatus = state("missing", { reason: "no_authorized_source" });
     } else {
-      const events = provided.events.slice(0, INVESTIGATION_LIMITS.providerStatus);
+      const inWindow = provided.events.filter((event) => {
+        const ms = Date.parse(event.at);
+        return ms >= from.getTime() && ms <= to.getTime();
+      });
+      const events = inWindow.slice(0, INVESTIGATION_LIMITS.providerStatus);
       let added = 0;
       for (const event of events) {
         const at = new Date(event.at);
-        if (Number.isNaN(at.getTime())) continue;
         const url = safeExternal(event.url);
         const clean: InvestigationProviderEvent = {
           id: String(event.id).slice(0, 128), at: at.toISOString(), provider: String(event.provider).slice(0, 120),
@@ -420,7 +423,7 @@ export async function investigateIncident(
         });
         added++;
       }
-      const truncated = !!provided.truncated || provided.events.length > INVESTIGATION_LIMITS.providerStatus;
+      const truncated = !!provided.truncated || inWindow.length > INVESTIGATION_LIMITS.providerStatus;
       sources.providerStatus = state(added ? "available" : "empty", { count: added, truncated });
     }
   }

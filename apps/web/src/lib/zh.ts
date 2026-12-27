@@ -31,7 +31,7 @@ export const zh: Record<string, string> = {
   "Not configured for the related monitors.": "相关监控未配置此项。",
   "No server is explicitly linked to the related monitors.": "没有服务器与相关监控建立明确关联。",
   "No baseline has been recorded yet.": "尚未记录基准。",
-  "The window starts before this evidence was tracked.": "时间窗口开始于此类证据开始记录之前。",
+  "The window starts before the available history.": "时间窗口早于现有记录。",
   "The retention period has passed; this evidence is no longer kept.": "已超过保留期限，此类证据不再保存。",
   "Only part of the window is covered by retained evidence.": "仅时间窗口的一部分有保留的证据。",
   "No checks were recorded for the related monitors in this window.": "相关监控在此时间窗口内没有检测记录。",

@@ -84,6 +84,26 @@ export function redactText(text: string, secrets: string[] = []): string {
   return out;
 }
 
+/** Redact nested fields before truncation, including non-string credentials and entire secret subtrees. */
+export function redactFieldText(text: string, secrets: string[]): string {
+  const clean = (key: string, value: unknown) => {
+    if (isSecretName(key)) return R;
+    return typeof value === "string" ? redactText(value, secrets) : value;
+  };
+  try {
+    const parsed: unknown = JSON.parse(text);
+    // A whole text response can itself contain a serialized JSON object.
+    if (typeof parsed === "string" && /^\s*[{[]/.test(parsed)) {
+      const nested: unknown = JSON.parse(parsed);
+      return JSON.stringify(JSON.stringify(nested, clean));
+    }
+    if (parsed && typeof parsed === "object") return redactText(JSON.stringify(parsed, clean), secrets);
+  } catch {
+    // Previous history may have been stored as plain text or cut off at the display limit.
+  }
+  return redactText(text, secrets);
+}
+
 /** HTML reduced to its visible text: an error page says more as words than as markup. */
 export function htmlText(body: string): string {
   if (!/<(html|body|head|div|p|h1|title|!doctype)\b/i.test(body)) return body;

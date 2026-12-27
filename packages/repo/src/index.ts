@@ -165,7 +165,7 @@ export interface Monitor {
   /** Internal baseline, never exported as monitor configuration. */
   changeBaseline?: Record<string, FieldValue> | null;
   changeGeneration?: number;
-  /** When the current field-change history started; null until a baseline is recorded. */
+  /** Start of complete field-change history after any eviction; null until a baseline is recorded. */
   changeHistorySince?: Date | null;
   /** http: further requests made after this one, using values read from earlier answers; null = a single request */
   apiFlow: ApiFlow | null;

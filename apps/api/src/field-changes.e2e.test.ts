@@ -209,6 +209,20 @@ describe.skipIf(!url)("field change notifications", () => {
     expect(messages).toHaveLength(1);
     expect(await db.query("select channel_id from mcp_alert_outbox where monitor_id=$1", [m.id])).toEqual([{ channel_id: channelId }]);
   });
+  it("redacts nested credentials in whole-response history before storing it", async () => {
+    const m = await monitor();
+    await db.query("update monitor set change_paths=$1 where id=$2", [JSON.stringify(["$"]), m.id]);
+    for (const version of ["first", "second"]) {
+      body = JSON.stringify({ version, metadata: [{ authorization: "sample-auth", token: 123456, password: ["sample-value"] }] });
+      await checkOne(db.repo, await load(m.id));
+    }
+    const rows = await db.query("select changes from field_change_event where monitor_id=$1", [m.id]);
+    expect(rows).toHaveLength(1);
+    const saved = JSON.stringify(rows[0]);
+    expect(saved).toContain("second");
+    expect(saved).not.toMatch(/sample-auth|123456|sample-value/);
+  });
+
   it("keeps bounded, redacted history independently of channels and delivery", async () => {
     await db.query("update alert_channel set enabled=false where id=$1", [channelId]);
     try {
