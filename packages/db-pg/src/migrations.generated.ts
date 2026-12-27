@@ -319,5 +319,10 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "tag": "0063_thankful_lily_hollister",
     "when": 1797456608399,
     "sql": "ALTER TABLE \"monitor\" ADD COLUMN \"change_paths\" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint\nALTER TABLE \"monitor\" ADD COLUMN \"change_baseline\" jsonb;--> statement-breakpoint\nALTER TABLE \"monitor\" ADD COLUMN \"change_generation\" integer DEFAULT 0 NOT NULL;"
+  },
+  {
+    "tag": "0064_jazzy_ink",
+    "when": 1798411832994,
+    "sql": "CREATE TABLE \"server_alert_rule\" (\n\t\"id\" uuid PRIMARY KEY DEFAULT gen_random_uuid() NOT NULL,\n\t\"server_id\" uuid NOT NULL,\n\t\"metric\" text NOT NULL,\n\t\"mount\" text DEFAULT '' NOT NULL,\n\t\"threshold\" integer NOT NULL,\n\t\"consecutive_reports\" integer DEFAULT 1 NOT NULL,\n\t\"recovery_reports\" integer DEFAULT 1 NOT NULL,\n\t\"channel_ids\" uuid[] DEFAULT '{}' NOT NULL,\n\t\"above_streak\" integer DEFAULT 0 NOT NULL,\n\t\"below_streak\" integer DEFAULT 0 NOT NULL,\n\t\"active\" boolean DEFAULT false NOT NULL,\n\t\"active_since\" timestamp with time zone,\n\t\"last_report_id\" text,\n\t\"created_at\" timestamp with time zone DEFAULT now() NOT NULL\n);\n--> statement-breakpoint\nALTER TABLE \"server_alert_rule\" ADD CONSTRAINT \"server_alert_rule_server_id_server_id_fk\" FOREIGN KEY (\"server_id\") REFERENCES \"public\".\"server\"(\"id\") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint\nCREATE UNIQUE INDEX \"server_alert_rule_target_idx\" ON \"server_alert_rule\" USING btree (\"server_id\",\"metric\",\"mount\");--> statement-breakpoint\nCREATE INDEX \"server_alert_rule_server_idx\" ON \"server_alert_rule\" USING btree (\"server_id\");"
   }
 ];

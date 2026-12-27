@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { ApiFlow, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
+import type { ApiFlow, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = pgEnum("monitor_type", ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]);
@@ -564,6 +564,37 @@ export const serverMetric = pgTable(
   },
   // the second index serves the retention purge, which deletes by age across all servers
   (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_ts_idx").on(t.ts)],
+);
+
+/** Optional per-server rules that warn when CPU, memory or a disk mount stays above a threshold. */
+export const serverAlertRule = pgTable(
+  "server_alert_rule",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    serverId: uuid("server_id").notNull().references(() => server.id, { onDelete: "cascade" }),
+    metric: text("metric").$type<ServerAlertMetric>().notNull(),
+    /** the mount for disk rules, empty for CPU and memory */
+    mount: text("mount").notNull().default(""),
+    /** percentage at or above which a report counts as high */
+    threshold: integer("threshold").notNull(),
+    /** consecutive high reports that open a warning */
+    consecutiveReports: integer("consecutive_reports").notNull().default(1),
+    /** consecutive low reports that clear an active warning */
+    recoveryReports: integer("recovery_reports").notNull().default(1),
+    /** empty = every channel of the project and workspace */
+    channelIds: uuid("channel_ids").array().notNull().default([]),
+    aboveStreak: integer("above_streak").notNull().default(0),
+    belowStreak: integer("below_streak").notNull().default(0),
+    active: boolean("active").notNull().default(false),
+    activeSince: timestamp("active_since", { withTimezone: true }),
+    /** report identifier last evaluated, so a replay cannot advance a streak */
+    lastReportId: text("last_report_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("server_alert_rule_target_idx").on(t.serverId, t.metric, t.mount),
+    index("server_alert_rule_server_idx").on(t.serverId),
+  ],
 );
 
 /**

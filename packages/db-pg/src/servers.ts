@@ -1,15 +1,19 @@
-import { SERVER_METRIC_RETENTION_DAYS, type Repo, type Server, type ServerMetricPoint } from "@openuptime/repo";
+import { SERVER_METRIC_RETENTION_DAYS, type Repo, type Server, type ServerAlertRule, type ServerAlertRuleInput, type ServerAlertTransition, type ServerMetricPoint, type ServerReportResult, type ServerSnapshot } from "@openuptime/repo";
+import { advanceThreshold } from "@openuptime/kit/threshold";
+import { serverUsageReading } from "@openuptime/kit/server-usage";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import type { DbExecutor } from "./client";
 import * as schema from "./schema";
 
 type ServerMethods = Pick<Repo,
   | "serverAgentKey" | "rotateServerAgentKey" | "serverAgentKeyOwner" | "serverByMachine" | "createServer" | "recordServerReport"
-  | "listServers" | "serverCount" | "serverRank" | "serverMonitorIds" | "serverCpuSeries" | "server" | "updateServer" | "deleteServer" | "serverMetrics">;
+  | "listServers" | "serverCount" | "serverRank" | "serverMonitorIds" | "serverCpuSeries" | "server" | "updateServer" | "deleteServer" | "serverMetrics"
+  | "serverAlertRules" | "replaceServerAlertRules">;
 
 const newKey = () => `oua_${crypto.randomUUID().replace(/-/g, "")}${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 const S = schema.server;
 const M = schema.serverMetric;
+const R = schema.serverAlertRule;
 
 /** Storage of agent-reported servers and their metrics. */
 export function serverRepo(db: DbExecutor): ServerMethods {
@@ -49,22 +53,75 @@ export function serverRepo(db: DbExecutor): ServerMethods {
       const [existing] = await db.select().from(S).where(and(eq(S.projectId, projectId), eq(S.machineId, s.machineId)));
       return { server: existing as Server, created: false };
     },
-    async recordServerReport(serverId, host, snapshot, diskUsed, diskTotal) {
+    async recordServerReport(serverId, host, snapshot, diskUsed, diskTotal, muted = false) {
       const m = snapshot.metrics;
       const at = new Date(snapshot.at);
-      // one statement: a report cut off halfway leaves nothing behind, so a retry of it can still store it in full
-      const stored = db.update(S).set({ ...host, snapshot, lastSeenAt: at })
-        .where(and(eq(S.id, serverId), snapshot.reportId ? sql`${S.snapshot}->>'reportId' is distinct from ${snapshot.reportId}` : undefined))
-        .returning({ id: S.id });
-      const rows = await db.execute(sql`
-        with stored as ${stored}
-        insert into server_metric (server_id, ts, cpu, mem_used, mem_cached, swap_used, disk_used, disk_total,
-          disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, load5, load15)
-        select id, ${at.toISOString()}::timestamptz, ${m.cpu}::double precision, ${m.memUsed}::bigint, ${m.memCached}::bigint, ${m.swapUsed}::bigint,
-          ${diskUsed}::bigint, ${diskTotal}::bigint, ${m.diskReadBps}::double precision, ${m.diskWriteBps}::double precision,
-          ${m.netRxBps}::double precision, ${m.netTxBps}::double precision, ${m.load1}::double precision, ${m.load5}::double precision, ${m.load15}::double precision
-        from stored returning id`);
-      return rows.length > 0;
+      return db.transaction(async (tx): Promise<ServerReportResult> => {
+        // Lock the row: a duplicate report arriving at the same moment waits, then sees the stored reportId and stores nothing.
+        const [current] = await tx.select().from(S).where(eq(S.id, serverId)).for("update");
+        if (!current) return { stored: false, transitions: [] };
+        const previous = current.snapshot as ServerSnapshot | null;
+        if (snapshot.reportId && previous?.reportId === snapshot.reportId) return { stored: false, transitions: [] };
+        const previousSeen = current.lastSeenAt;
+        await tx.update(S).set({ ...host, snapshot, lastSeenAt: at }).where(eq(S.id, serverId));
+        await tx.insert(M).values({
+          serverId, ts: at, cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
+          diskReadBps: m.diskReadBps, diskWriteBps: m.diskWriteBps, netRxBps: m.netRxBps, netTxBps: m.netTxBps, load1: m.load1, load5: m.load5, load15: m.load15,
+        });
+        if (muted) return { stored: true, transitions: [] };
+        const rules = (await tx.select().from(R).where(eq(R.serverId, serverId)).for("update")) as ServerAlertRule[];
+        if (!rules.length) return { stored: true, transitions: [] };
+        const interval = Math.max(1, current.intervalSec);
+        const gap = !!previousSeen && (at.getTime() - previousSeen.getTime() > interval * 3 * 1000 || at.getTime() < previousSeen.getTime());
+        const transitions: ServerAlertTransition[] = [];
+        for (const rule of rules) {
+          // A replay of a report already counted by this rule must not advance its streak again.
+          if (snapshot.reportId && rule.lastReportId === snapshot.reportId) continue;
+          const value = serverUsageReading(rule.metric, rule.mount, snapshot, host.memTotal);
+          const state = gap ? { above: 0, below: 0, active: rule.active } : { above: rule.aboveStreak, below: rule.belowStreak, active: rule.active };
+          const next = advanceThreshold(state, value, { threshold: rule.threshold, consecutive: rule.consecutiveReports, recovery: rule.recoveryReports });
+          const activeSince = !rule.active && next.state.active ? at : rule.active && !next.state.active ? null : rule.activeSince;
+          const lastReportId = snapshot.reportId ?? null;
+          const changed = next.state.above !== rule.aboveStreak || next.state.below !== rule.belowStreak || next.state.active !== rule.active || rule.lastReportId !== lastReportId || activeSince !== rule.activeSince;
+          const updated: ServerAlertRule = { ...rule, aboveStreak: next.state.above, belowStreak: next.state.below, active: next.state.active, activeSince, lastReportId };
+          if (changed) await tx.update(R).set({ aboveStreak: updated.aboveStreak, belowStreak: updated.belowStreak, active: updated.active, activeSince: updated.activeSince, lastReportId: updated.lastReportId }).where(eq(R.id, rule.id));
+          if (next.triggered) transitions.push({ rule: updated, kind: "triggered", value: value!, at });
+          else if (next.recovered) transitions.push({ rule: updated, kind: "recovered", value: value!, at });
+        }
+        return { stored: true, transitions };
+      });
+    },
+    async serverAlertRules(serverId) {
+      const rows = await db.select().from(R).where(eq(R.serverId, serverId)).orderBy(asc(R.createdAt), asc(R.id));
+      return rows as ServerAlertRule[];
+    },
+    async replaceServerAlertRules(orgId, projectId, serverId, rules) {
+      return db.transaction(async (tx) => {
+        const [owned] = await tx.select({ id: S.id }).from(S).where(mine(orgId, projectId, serverId)).for("update");
+        if (!owned) return null;
+        const existing = (await tx.select().from(R).where(eq(R.serverId, serverId)).for("update")) as ServerAlertRule[];
+        const key = (r: Pick<ServerAlertRuleInput, "metric" | "mount">) => `${r.metric}\u0000${r.mount}`;
+        const byTarget = new Map(existing.map((r) => [key(r), r]));
+        const wanted = new Set<string>();
+        for (const input of rules) {
+          const k = key(input);
+          wanted.add(k);
+          const previous = byTarget.get(k);
+          if (previous) {
+            const same = previous.threshold === input.threshold && previous.consecutiveReports === input.consecutiveReports && previous.recoveryReports === input.recoveryReports;
+            await tx.update(R).set({
+              threshold: input.threshold, consecutiveReports: input.consecutiveReports, recoveryReports: input.recoveryReports, channelIds: input.channelIds,
+              ...(same ? {} : { aboveStreak: 0, belowStreak: 0, lastReportId: null }),
+            }).where(eq(R.id, previous.id));
+          } else {
+            await tx.insert(R).values({ serverId, ...input });
+          }
+        }
+        const remove = existing.filter((r) => !wanted.has(key(r))).map((r) => r.id);
+        if (remove.length) await tx.delete(R).where(inArray(R.id, remove));
+        const rows = await tx.select().from(R).where(eq(R.serverId, serverId)).orderBy(asc(R.createdAt), asc(R.id));
+        return rows as ServerAlertRule[];
+      });
     },
     async listServers(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);

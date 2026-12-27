@@ -1,0 +1,38 @@
+{
+  "version": "0.1.5",
+  "machineId": "b2c3d4e5f60718293a4b5c6d7e8f90a1",
+  "hostname": "db-01",
+  "host": {
+    "os": "linux",
+    "platform": "debian",
+    "platformVersion": "12",
+    "kernel": "6.1.0-26-amd64",
+    "arch": "amd64",
+    "cpuModel": "Intel Xeon E-2288G",
+    "cores": 8,
+    "memTotal": 17179869184,
+    "swapTotal": 0,
+    "bootTime": 1764203600,
+    "uptimeSec": 43200
+  },
+  "metrics": {
+    "cpu": 8.25,
+    "memUsed": 4294967296,
+    "memCached": 2147483648,
+    "swapUsed": 0,
+    "load1": 0.15,
+    "load5": 0.2,
+    "load15": 0.18,
+    "diskReadBps": 2048,
+    "diskWriteBps": 4096,
+    "netRxBps": 1024,
+    "netTxBps": 2048
+  },
+  "disks": [
+    { "device": "/dev/vda1", "mount": "/", "fs": "ext4", "total": 53687091200, "used": 21474836480 },
+    { "device": "/dev/vdb1", "mount": "/var/lib/data", "fs": "xfs", "total": 107374182400, "used": 53687091200 }
+  ],
+  "interfaces": [
+    { "name": "eth0", "mac": "00:00:5e:00:53:02", "ipv4": ["198.51.100.12"], "ipv6": [], "rxBps": 1024, "txBps": 2048 }
+  ]
+}

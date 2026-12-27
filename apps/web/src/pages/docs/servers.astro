@@ -23,7 +23,7 @@ const machineId = `sudo rm /etc/machine-id
 sudo systemd-machine-id-setup
 sudo systemctl restart openuptime-agent`;
 ---
-<Doc titleZh="服务器监控：安装与卸载 agent" descriptionZh="用一条命令在 Linux 服务器上安装只上报数据的开源 agent，查看 CPU、内存、磁盘和网络，并在不需要时完整卸载。" description="Install the open-source, report-only agent on a Linux server with one command, see its CPU, memory, disks and network, and remove it cleanly when you are done." title="Server monitoring: install and uninstall the agent" updated="2026-12-19" toc>
+<Doc titleZh="服务器监控：安装与卸载 agent" descriptionZh="用一条命令在 Linux 服务器上安装只上报数据的开源 agent，查看 CPU、内存、磁盘和网络，并在不需要时完整卸载。" description="Install the open-source, report-only agent on a Linux server with one command, see its CPU, memory, disks and network, and remove it cleanly when you are done." title="Server monitoring: install and uninstall the agent" updated="2026-12-27" toc>
   <div lang="en">
     <h1>Server monitoring</h1>
     <p class="lede">A small open-source agent runs on each Linux server and reports its CPU, memory, swap, load, disks, disk I/O and network interfaces. The servers show up under <strong>Servers</strong> in the dashboard, and one that stops reporting raises an alert.</p>
@@ -132,6 +132,12 @@ sudo systemctl restart openuptime-agent`;
     <p>Servers report every 60 seconds by default. Change it per server under <strong>Settings</strong> on the server's page: 30 seconds, 1, 2 or 5 minutes. The agent picks up a new interval at its next report. A report that arrives much sooner than the interval is acknowledged but not stored.</p>
     <p>From agent 0.1.9, a report that gets no answer or a server error is sent again up to two times within a few seconds, so a short network or server problem does not leave a gap. A report that was already stored is not counted twice.</p>
     <p>On the hosted service, reporting every 30 seconds needs a paid plan, and each plan allows a number of servers per workspace, counted across its projects. Servers do not count toward the monitor limit. A self-hosted install allows every interval and any number of servers.</p>
+
+    <h2 id="usage-alerts">Usage alerts</h2>
+    <p>Each server can have optional rules for CPU, memory and individual disk mounts. A rule sets a percentage threshold, how many reports in a row must reach it before a warning opens, how many reports in a row must stay below it to clear the warning, and which alert channels receive the warning and its recovery.</p>
+    <p>A single spike does not warn. A warning opens once when the streak completes and sends one recovery when the configured low reports are seen. Replaying a report, a missing mount or an unknown total never clears an active warning; a gap in reports resets the streaks, and a server that stops reporting is handled by its offline monitor.</p>
+    <p>Usage rules use the readings in each report, so no agent update or extra command is needed. Leave the channels empty to use every channel of the project; maintenance windows, server mutes and channel permissions apply as they do to other alerts.</p>
+    <p>The server page shows the current reading and any active warning next to the matching CPU, memory and disk charts.</p>
 
     <h2 id="alerts">Offline alerts</h2>
     <p>A server counts as offline after about three intervals without a report: three minutes at the default interval. Each server has a heartbeat monitor tagged <code>server</code> that opens an incident at that point and resolves it when reports resume, so alerts go to the project's alert channels like any other monitor's.</p>
@@ -286,6 +292,12 @@ sudo systemctl restart openuptime-agent`;
     <p>服务器默认每 60 秒上报一次。可以在服务器详情页的<strong>设置</strong>里单独修改：30 秒、1 分钟、2 分钟或 5 分钟。agent 会在下一次上报时采用新的间隔。比间隔早很多到达的上报会被确认，但不会存储。</p>
     <p>从 agent 0.1.9 起，上报没有得到响应或遇到服务端错误时，会在几秒内最多重试两次，短暂的网络或服务端故障不会造成数据缺口。已经存储的上报不会重复计算。</p>
     <p>在托管服务上，每 30 秒上报一次需要付费套餐；每个套餐对一个工作区（所有项目合计）的服务器数量也有上限。服务器不占用监控数量。自托管部署可以使用所有间隔，服务器数量也不受限制。</p>
+
+    <h2 id="usage-alerts-zh">用量告警</h2>
+    <p>每台服务器都可以为 CPU、内存和各个磁盘挂载点分别设置可选规则。每条规则包括百分比阈值、连续多少次上报达到阈值后开始告警、连续多少次上报低于阈值后解除告警，以及接收告警和恢复通知的告警渠道。</p>
+    <p>单次尖峰不会告警。连续次数达到后只告警一次，并且看到配置的连续低读数后只发送一次恢复通知。重放上报、缺少挂载点或总量未知都不会清除进行中的告警；上报出现间隔会重置连续计数，服务器停止上报时由离线监控处理。</p>
+    <p>用量规则使用每次上报里的读数，因此不需要更新 Agent，也不需要额外命令。告警渠道留空表示发送到项目的全部渠道；维护窗口、服务器静音和渠道权限与其他告警一样生效。</p>
+    <p>服务器详情页会在对应的 CPU、内存和磁盘图表旁显示当前读数和进行中的告警。</p>
 
     <h2 id="alerts-zh">离线告警</h2>
     <p>大约三个间隔没有收到上报，服务器就算离线：默认间隔下是三分钟。每台服务器都有一个带 <code>server</code> 标签的心跳监控，届时会创建事件，恢复上报后自动解决，所以告警会像其他监控一样发送到项目的告警渠道。</p>

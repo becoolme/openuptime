@@ -636,6 +636,44 @@ export interface Server extends ServerHost {
   createdAt: Date;
 }
 export type ServerPatch = Partial<Pick<Server, "name" | "tags" | "intervalSec" | "monitorId">>;
+export type ServerAlertMetric = "cpu" | "memory" | "disk";
+/** A per-server usage rule: warn when a reading stays at or above the threshold for consecutive reports. */
+export interface ServerAlertRule {
+  id: string;
+  serverId: string;
+  metric: ServerAlertMetric;
+  /** the mount for disk rules, empty for CPU and memory */
+  mount: string;
+  /** percentage at or above which a report counts as high */
+  threshold: number;
+  /** consecutive high reports that open a warning */
+  consecutiveReports: number;
+  /** consecutive low reports that clear an active warning */
+  recoveryReports: number;
+  /** empty = every channel of the project and workspace */
+  channelIds: string[];
+  aboveStreak: number;
+  belowStreak: number;
+  active: boolean;
+  activeSince: Date | null;
+  /** report identifier last evaluated for this rule */
+  lastReportId: string | null;
+  createdAt: Date;
+}
+export type ServerAlertRuleInput = Pick<ServerAlertRule, "metric" | "mount" | "threshold" | "consecutiveReports" | "recoveryReports" | "channelIds">;
+/** A warning opened or recovered by one accepted report, returned with the report so it can be notified once. */
+export interface ServerAlertTransition {
+  rule: ServerAlertRule;
+  kind: "triggered" | "recovered";
+  /** the percentage reading that caused the transition */
+  value: number;
+  at: Date;
+}
+export interface ServerReportResult {
+  /** false when the row already held this reportId, so nothing was written or evaluated */
+  stored: boolean;
+  transitions: ServerAlertTransition[];
+}
 /** One point of a metric chart: averages over the bucket starting at `t`. */
 export interface ServerMetricPoint {
   t: Date;
@@ -852,6 +890,8 @@ export interface Repo {
   autoEnabledChannelIds(orgId: string, projectId: string): Promise<string[]>;
   /** Monitors that list the channel explicitly (a monitor with no list alerts every channel, so it does not count). */
   monitorsUsingChannel(orgId: string, channelId: string, scope: Scope): Promise<{ id: string; name: string }[]>;
+  /** Servers whose usage rules list the channel explicitly. */
+  serversUsingChannel(orgId: string, channelId: string, scope: Scope): Promise<{ id: string; name: string }[]>;
   /** Enabled channels to alert: the listed ones, or (no list) the project's own plus workspace-wide ones. */
   /** Registers a device for the user; a token that belonged to someone else moves to this user. */
   upsertPushDevice(userId: string, d: NewPushDevice): Promise<PushDevice>;
@@ -983,10 +1023,15 @@ export interface Repo {
   /** Registers a machine; when another report won the race, returns that row and `created: false`. */
   createServer(orgId: string, projectId: string, s: { machineId: string; name: string; tags?: string[]; intervalSec: number; monitorId: string | null; host: ServerHost }): Promise<{ server: Server; created: boolean }>;
   /**
-   * Stores a report: host details and snapshot on the row, one metric row for the charts, both or neither.
-   * False when the row already holds the report with this `reportId`; nothing is written then.
+   * Stores a report: host details and snapshot on the row, one metric row for the charts, both or neither, and advances
+   * the server's usage rules in the same transaction. `muted` holds alert rules still while a maintenance window covers
+   * the server. False (`stored`) when the row already holds the report with this `reportId`; nothing is written then.
    */
-  recordServerReport(serverId: string, host: ServerHost, snapshot: ServerSnapshot, diskUsed: number, diskTotal: number): Promise<boolean>;
+  recordServerReport(serverId: string, host: ServerHost, snapshot: ServerSnapshot, diskUsed: number, diskTotal: number, muted?: boolean): Promise<ServerReportResult>;
+  /** Usage rules of one server, oldest first. */
+  serverAlertRules(serverId: string): Promise<ServerAlertRule[]>;
+  /** Replaces a server's usage rules, keeping the state of unchanged targets; null when the server is not in scope. */
+  replaceServerAlertRules(orgId: string, projectId: string, serverId: string, rules: ServerAlertRuleInput[]): Promise<ServerAlertRule[] | null>;
   /** Servers of one project, or of several for the "All projects" view. */
   listServers(orgId: string, projectId: string | string[]): Promise<Server[]>;
   /** Servers registered in the workspace, across its projects. */

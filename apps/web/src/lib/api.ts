@@ -256,7 +256,14 @@ export type ServerRange = "1h" | "6h" | "24h" | "7d";
 /** Offline alerts of a server: its heartbeat monitor's switch and channels (empty = the project's), and any mute in force. */
 export type ServerAlerts = { enabled: boolean; channelIds: string[]; mutedUntil: string | null; mutedByMaintenance: boolean };
 export type ServerMute = Pick<ServerAlerts, "mutedUntil" | "mutedByMaintenance">;
-export type ServerDetail = Server & { points: ServerMetricPoint[]; stepSec: number; monitorStatus: Monitor["status"] | null; alerts: ServerAlerts | null; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null };
+export type ServerAlertMetric = "cpu" | "memory" | "disk";
+/** A per-server usage rule with its current state and reading from the latest report. */
+export type ServerResourceRule = {
+  id: string; metric: ServerAlertMetric; mount: string; threshold: number; consecutiveReports: number; recoveryReports: number;
+  channelIds: string[]; active: boolean; activeSince: string | null; current: number | null;
+};
+export type ServerResourceRuleInput = Pick<ServerResourceRule, "metric" | "mount" | "threshold" | "consecutiveReports" | "recoveryReports" | "channelIds">;
+export type ServerDetail = Server & { points: ServerMetricPoint[]; stepSec: number; monitorStatus: Monitor["status"] | null; alerts: ServerAlerts | null; resourceRules: ServerResourceRule[]; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null };
 
 export const api = {
   timeCoverage: (id: string, days: 7 | 30) => req<TimeCoverage>(`/monitors/${id}/time-coverage?days=${days}`),
@@ -286,6 +293,8 @@ export const api = {
   servers: () => req<ServerList>("/servers"),
   server: (id: string, range: ServerRange) => req<ServerDetail>(`/servers/${id}?range=${range}`),
   updateServer: (id: string, b: Partial<Pick<Server, "name" | "tags" | "intervalSec">>) => req<Server>(`/servers/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  updateServerResourceRules: (id: string, rules: ServerResourceRuleInput[]) =>
+    req<{ rules: ServerResourceRule[] }>(`/servers/${id}/alert-rules`, { method: "PUT", body: JSON.stringify({ rules }) }),
   deleteServer: (id: string) => req<void>(`/servers/${id}`, { method: "DELETE" }),
   muteServer: (id: string, minutes = 60) => req<ServerMute>(`/servers/${id}/mute`, { method: "POST", body: JSON.stringify({ minutes }) }),
   unmuteServer: (id: string) => req<ServerMute>(`/servers/${id}/mute`, { method: "DELETE" }),

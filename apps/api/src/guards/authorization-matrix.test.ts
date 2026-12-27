@@ -79,6 +79,7 @@ const MATRIX = [
   ["GET", "/servers/:id", "member"],
   ["POST", "/servers/agent-key/rotate", "manager"],
   ["POST", "/servers/install", "manager"],
+  ["PUT", "/servers/:id/alert-rules", "member"],
   ["POST", "/servers/:id/mute", "manager"],
   ["DELETE", "/servers/:id/mute", "manager"],
   ["PATCH", "/servers/:id", "member"],
