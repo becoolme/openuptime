@@ -32,6 +32,7 @@ describe.skipIf(!url)("probe health view", () => {
   beforeAll(async () => {
     const db = openDatabase(url!, { max: 1 });
     try {
+      await db.migrate();
       for (const region of Object.keys(PROBES)) await db.query("delete from probe_status where region = $1", [region]);
     } finally {
       await db.close(1);

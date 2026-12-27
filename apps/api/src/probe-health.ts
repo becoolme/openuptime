@@ -28,11 +28,13 @@ export type ProbeAdvertisement = { version: string | null; capabilities: string[
 export function parseProbeAdvertisement(value: unknown): ProbeAdvertisement | null {
   const o = value as Record<string, unknown> | null;
   if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+  // Probe metadata goes to every reader of this view. Keep identifiers, never arbitrary response text or URLs.
   const raw = o.capabilities;
   const capabilities = Array.isArray(raw)
-    ? [...new Set(raw.filter((v): v is string => typeof v === "string").map((v) => v.slice(0, 64)))].slice(0, 64)
+    ? [...new Set(raw.filter((v): v is string => typeof v === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(v)))].slice(0, 64)
     : null;
-  const version = typeof o.version === "string" && o.version.trim() ? o.version.trim().slice(0, 40) : null;
+  const label = typeof o.version === "string" ? o.version.trim() : "";
+  const version = label.length <= 40 && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]+)?$/i.test(label) ? label : null;
   return { version, capabilities };
 }
 
@@ -137,7 +139,6 @@ async function readJson(res: Response): Promise<Record<string, unknown> | null> 
  */
 export async function fetchLiveProbe(probe: ProbeDefinition, now = new Date()): Promise<LiveProbe> {
   const checkedAt = now.toISOString();
-  const secrets = [probe.url];
   const endpoints = await Promise.all([
     fetch(probe.url, { redirect: "manual", signal: timeout() }).then(async (res) => {
       if (!res.ok) {
@@ -153,7 +154,9 @@ export async function fetchLiveProbe(probe: ProbeDefinition, now = new Date()): 
       if (res.ok || res.status === 503) {
         const body = await readJson(res);
         const ready = body && typeof body.ready === "boolean" ? body.ready : null;
-        const error = body && typeof body.error === "string" ? probeReason(body.error, secrets) : null;
+        // A proxy can include endpoints or credentials in its error. Recognize the bundled probe's
+        // configuration error and use a generic message for all other readiness failures.
+        const error = body?.error === "Probe has no PROBE_SECRET configured" ? body.error : null;
         return { ok: ready !== null, status: res.status, body: ready !== null ? { ready, error } : null, error: !res.ok && ready === null ? `Probe answered ${res.status}` : null };
       }
       await res.body?.cancel().catch(() => {});
@@ -238,11 +241,13 @@ export function assembleProbeHealth(input: {
     const readiness = liveState.ready === true ? "ready" : liveState.ready === false ? "not_ready" : "unknown";
     const selected = active.filter((m) => effectiveRegions(m).includes(definition.id));
     const blockedAll: ProbeBlocker[] = [];
-    if (capabilities) {
+    // The scheduler refuses capability-dependent checks on a legacy GET answer with no list.
+    // A missing GET answer is inconclusive unless a stored advertisement is available.
+    if (liveState.infoObserved || stored?.infoObservedAt || capabilities) {
       for (const m of selected) {
         const needs = capabilityNeeds(m as unknown as CapabilityInput);
         for (const need of needs) {
-          if (!capabilities.includes(need.capability)) blockedAll.push({ monitorId: m.id, monitorName: m.name, monitorType: m.type, reason: need.reason });
+          if (!capabilities?.includes(need.capability)) blockedAll.push({ monitorId: m.id, monitorName: m.name, monitorType: m.type, reason: need.reason });
         }
       }
     }

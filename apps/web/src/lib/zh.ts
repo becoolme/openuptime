@@ -39,6 +39,7 @@ export const zh: Record<string, string> = {
   "Probe unreachable": "探针无法连接",
   "Probe did not answer in time": "探针未在规定时间内应答",
   "Probe is offline": "探针离线",
+  "Probe has no PROBE_SECRET configured": "探针未配置 PROBE_SECRET",
   "Probe is not ready": "探针未就绪",
   "Probe answered with something that is not a result": "探针返回了无法识别的结果",
   "Probe upgrade required for MCP monitoring": "需要升级探针才能进行 MCP 监控",

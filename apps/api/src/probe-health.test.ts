@@ -50,6 +50,16 @@ describe("probe health helpers", () => {
     expect(probeReason("failed at https://private.example/path")).toBe("failed at [probe]");
   });
 
+  it("keeps free-form probe metadata and readiness errors out of the operator response", async () => {
+    const endpoint = "https://probe.test/api/probe/eu?key=sample";
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => String(input).endsWith("/ready")
+      ? Response.json({ ready: false, error: "cannot load probe.test config, key=sample" }, { status: 503 })
+      : Response.json({ version: endpoint, capabilities: ["status-spec-v1", endpoint, "key=sample"] })));
+    const result = await fetchLiveProbe(probe("eu", endpoint));
+    expect(result).toMatchObject({ ready: false, readyError: "Probe is not ready", version: null, capabilities: ["status-spec-v1"] });
+    expect(JSON.stringify(result)).not.toMatch(/probe\.test|sample/);
+  });
+
   it("reads readiness and capabilities with GET only and never a check POST", async () => {
     const calls: { method: string; url: string }[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: string, init?: RequestInit) => {
@@ -123,6 +133,22 @@ describe("assembleProbeHealth", () => {
     expect(text).not.toContain("private.example");
     expect(text).not.toContain("Bearer");
     expect(text).not.toContain("probe.test");
+  });
+
+  it("reports the scheduler blocker when a legacy probe answers without a capability list", () => {
+    const view = assembleProbeHealth({
+      definitions: [probe("eu")], statuses: [], monitors: [monitor({})], workload: [], now, scope,
+      live: new Map([["eu", live({ ready: null, capabilities: null, version: null })]]),
+    });
+    expect(view.probes[0]).toMatchObject({
+      state: "unsupported", capabilities: null, reason: "Probe upgrade required for status lists and ranges", blockedCount: 1,
+    });
+    // No capability answer at all is different from an old probe that returned an object.
+    const unknown = assembleProbeHealth({
+      definitions: [probe("eu")], statuses: [], monitors: [monitor({})], workload: [], now, scope,
+      live: new Map([["eu", live({ infoObserved: false, capabilities: null, version: null })]]),
+    });
+    expect(unknown.probes[0].blockedCount).toBe(0);
   });
 
   it("keeps a failed target check as healthy probe contact and marks a newer failure unreachable", () => {
