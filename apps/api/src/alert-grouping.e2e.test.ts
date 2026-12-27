@@ -275,6 +275,57 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect(aSummary).toContain(two.incident.id);
   });
 
+  it("retires pending groups when a project or its workspace disables grouping", async () => {
+    const { orgId, projectId } = await setup();
+    const enabled = (await repo.getProjectAlerting(orgId, projectId))!;
+    for (const name of ["First", "Second"]) await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, name)).ev);
+    await repo.saveProjectAlerting(orgId, projectId, { ...enabled, groupingMode: "off", custom: true });
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(1);
+    expect((await groupsOf(orgId))[0]).toMatchObject({ status: "resolved", nextUpdateAt: null, nextRepeatAt: null });
+
+    await repo.saveDefaultAlerting(orgId, enabled);
+    await repo.saveProjectAlerting(orgId, projectId, { ...enabled, custom: false });
+    await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, "Third")).ev);
+    expect(sent).toHaveLength(2);
+    await repo.saveDefaultAlerting(orgId, { ...enabled, groupingMode: "off" });
+    expect((await groupsOf(orgId))[0]).toMatchObject({ status: "resolved", nextUpdateAt: null, nextRepeatAt: null });
+  });
+
+  it("removes a destination or tag from pending summaries after a monitor edit", async () => {
+    const { orgId, projectId, channelIds } = await setup({ mode: "tag", tag: "core", channels: ["A", "B"] });
+    const kept = await openFailure(orgId, projectId, "Kept", ["core"]);
+    const rerouted = await openFailure(orgId, projectId, "Rerouted", ["core"]);
+    const removed = await openFailure(orgId, projectId, "Removed", ["core"]);
+    for (const failure of [kept, rerouted, removed]) await dispatchAlert(repo, orgId, failure.ev);
+    await db.update(schema.monitor).set({ channelIds: [channelIds[1]] }).where(eq(schema.monitor.id, rerouted.monitor.id));
+    await db.update(schema.monitor).set({ tags: [] }).where(eq(schema.monitor.id, removed.monitor.id));
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.filter(s => s.url.endsWith("/a"))).toHaveLength(1);
+    const summary = sent.filter(s => s.url.endsWith("/b")).at(-1)!.text;
+    expect(summary).toContain("2 still failing");
+    expect(summary).toContain(rerouted.incident.id);
+    expect(summary).not.toContain(removed.monitor.name);
+  });
+
+  it("keeps an unavailable destination due without rolling back the other destination", async () => {
+    const { orgId, projectId, channelIds } = await setup({ channels: ["A", "B"] });
+    for (const name of ["API", "Site"]) await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, name)).ev);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, { ...unmetered, allowAlertChannel: async (_org, input) => {
+      if (input.channelId === channelIds[0]) throw new Error("routing down");
+      return true;
+    } }, 10);
+    expect(sent.filter(s => s.url.endsWith("/a"))).toHaveLength(1);
+    expect(sent.filter(s => s.url.endsWith("/b"))).toHaveLength(2);
+    expect((await groupsOf(orgId)).find(g => g.channelId === channelIds[0])?.nextUpdateAt).not.toBeNull();
+    await flushAlertGroups(repo, { ...unmetered, allowAlertChannel: async () => true }, 10);
+    expect(sent.filter(s => s.url.endsWith("/a"))).toHaveLength(2);
+    expect(sent.filter(s => s.url.endsWith("/b"))).toHaveLength(2);
+  });
+
   it("rechecks routing before a summary, keeps unresolved policy outages due, and mutes revoked members", async () => {
     const { orgId, projectId } = await setup();
     const one = await openFailure(orgId, projectId, "One");
@@ -316,6 +367,12 @@ describe.skipIf(!url)("grouped chat alerts", () => {
       ...unmetered,
       allowAlertChannel: async () => { entered(); await gate; return true; },
     };
+    // The recovery can still be in flight after the database releases the group lock.
+    const send = globalThis.fetch;
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit) => {
+      if (String(init.body).includes("all incidents recovered")) await new Promise(resolve => setTimeout(resolve, 80));
+      return send(url, init);
+    });
     const flushing = flushAlertGroups(repo, policy, 10);
     await inside;
     const second = await openFailure(orgId, projectId, "Second");
@@ -327,6 +384,23 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect(sent.at(-1)!.text).toContain(second.incident.id);
     const group = (await groupsOf(orgId))[0];
     expect(group).toMatchObject({ status: "active", cycle: 2 });
+  });
+
+  it("skips an already queued summary when one covered monitor is rerouted before retry", async () => {
+    const { orgId, projectId, channelIds } = await setup({ channels: ["A", "B"] });
+    const first = await openFailure(orgId, projectId, "First");
+    const second = await openFailure(orgId, projectId, "Second");
+    for (const f of [first, second]) await dispatchAlert(repo, orgId, f.ev);
+    await makeDue(orgId);
+    const queued = await repo.flushAlertGroups(10, planAlertGroupFlush);
+    expect(queued).toHaveLength(2);
+    await db.update(schema.monitor).set({ channelIds: [channelIds[1]] }).where(eq(schema.monitor.id, second.monitor.id));
+    await db.update(schema.alertDelivery).set({ nextAttemptAt: new Date(Date.now() - 1000) })
+      .where(inArray(schema.alertDelivery.id, queued.map(d => d.id)));
+    await retryDeliveries(repo, 10);
+    expect(sent.filter(s => s.url.endsWith("/a"))).toHaveLength(1);
+    expect(sent.filter(s => s.url.endsWith("/b"))).toHaveLength(2);
+    expect((await deliveriesOf(orgId)).find(d => d.channelId === channelIds[0] && d.kind === GROUP_UPDATE_KIND)?.status).toBe("skipped");
   });
 
   it("survives concurrent workers, redelivery and a restart before a summary is sent", async () => {

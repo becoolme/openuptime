@@ -333,10 +333,28 @@ const groupEvent = (d: Pick<AlertDelivery, "kind" | "monitorName">): Event => ({
 });
 
 /** Send a grouped chat summary row already claimed in `sending`, with the same retry budget as other incident alerts. */
-async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: AlertChannel, lang: Lang = "en", entitlements?: Entitlements) {
+async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: AlertChannel, lang: Lang, entitlements: Entitlements, retry = false) {
   const attempts = d.attempts + 1;
   try {
     if (!d.groupMessage) throw new Skipped("skipped: grouped alert has no message");
+    // A persisted summary may be retried after a monitor edit. It cannot safely be redacted in place.
+    if (!GROUPED_CHANNEL_TYPES.has(channel.type) || !d.projectId || (channel.projectId && channel.projectId !== d.projectId)) {
+      throw new Skipped("skipped: grouped alert destination changed");
+    }
+    // New summaries have just checked membership under the group lock. A retry is working from stored text.
+    if (retry) {
+      const ids = [...new Set((d.groupedIncidents ?? []).flatMap(i => i.monitorId ? [i.monitorId] : []))];
+      const settings = await repo.getProjectAlerting(d.organizationId, d.projectId);
+      if (!settings || settings.groupingMode === "off") throw new Skipped("skipped: alert grouping disabled");
+      if (ids.length) {
+        const monitors = await repo.monitorsByIds(ids);
+        if (monitors.length !== ids.length || monitors.some(m => m.organizationId !== d.organizationId || m.projectId !== d.projectId
+          || (m.channelIds.length && !m.channelIds.includes(channel.id))
+          || (settings.groupingMode === "tag" && !m.tags.includes(settings.groupingTag?.trim() ?? "")))) {
+          throw new Skipped("skipped: grouped alert destination changed");
+        }
+      }
+    }
     if (entitlements?.allowAlertChannel && d.groupedIncidents?.length) {
       for (const inc of d.groupedIncidents) {
         let allowed: boolean;
@@ -396,7 +414,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
         await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
         continue;
       }
-      await executeGroupDelivery(repo, delivery, channel, "en", entitlements);
+      await executeGroupDelivery(repo, delivery, channel, "en", entitlements, true);
       continue;
     }
     if (!incident || !monitor) {
@@ -770,16 +788,23 @@ export function planAlertGroupFlush({ group, members, channel, now }: AlertGroup
  */
 export async function flushAlertGroups(repo: Repo, entitlements: Entitlements = unmetered, limit = 10) {
   if (typeof repo.flushAlertGroups !== "function") return 0;
+  let policyError: unknown;
   const queued = await repo.flushAlertGroups(limit, async (claim) => {
     if (!entitlements.allowAlertChannel) return planAlertGroupFlush(claim);
     const mute: string[] = [];
+    // A final recovery can name previously recovered members. Authorize them too.
     for (const member of claim.members) {
-      if (!member.active && !member.notifiedActive) continue;
-      const allowed = await entitlements.allowAlertChannel(claim.group.organizationId, {
-        projectId: claim.group.projectId, monitorId: member.monitorId, incidentId: member.incidentId,
-        kind: member.active ? "incident.opened" : "incident.resolved", at: claim.now, channelId: claim.group.channelId,
-      });
-      if (allowed !== true) mute.push(member.id);
+      try {
+        const allowed = await entitlements.allowAlertChannel(claim.group.organizationId, {
+          projectId: claim.group.projectId, monitorId: member.monitorId, incidentId: member.incidentId,
+          kind: member.active ? "incident.opened" : "incident.resolved", at: claim.now, channelId: claim.group.channelId,
+        });
+        if (allowed !== true) mute.push(member.id);
+      } catch (error) {
+        // Leave this destination due. A transient policy failure must not roll back other destinations.
+        policyError = error;
+        return { deliveries: [], nextUpdateAt: claim.group.nextUpdateAt, nextRepeatAt: claim.group.nextRepeatAt };
+      }
     }
     if (!mute.length) return planAlertGroupFlush(claim);
     const plan = planAlertGroupFlush({ ...claim, members: claim.members.filter((m) => !mute.includes(m.id)) });
@@ -787,6 +812,10 @@ export async function flushAlertGroups(repo: Repo, entitlements: Entitlements = 
     plan.notify = (plan.notify ?? []).filter((n) => !mute.includes(n.id));
     return plan;
   });
+  if (policyError) {
+    if (!queued.length) throw policyError;
+    log.error("alert group routing policy unavailable", { err: policyError });
+  }
   if (!queued.length) return 0;
   const byOrg = new Map<string, string[]>();
   for (const row of queued) {

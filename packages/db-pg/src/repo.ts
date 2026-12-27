@@ -148,6 +148,19 @@ export function createRepo(db: DbExecutor): Repo {
 
   type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+  /** A disabled or replaced rule must release its pending updates and repeat clocks, including inherited ones. */
+  async function retireAlertGroups(tx: Tx, orgId: string, settings: ProjectAlerting, projectId?: string) {
+    const g = schema.alertGroup;
+    const key = settings.groupingMode === "project" ? "project"
+      : settings.groupingMode === "tag" ? `tag:${settings.groupingTag?.trim()}` : null;
+    const scope = projectId ? eq(g.projectId, projectId) : inArray(g.projectId,
+      tx.select({ id: schema.project.id }).from(schema.project)
+        .where(and(eq(schema.project.organizationId, orgId), eq(schema.project.alertingCustom, false))));
+    const now = new Date();
+    await tx.update(g).set({ status: "resolved", closedAt: now, updatedAt: now, nextUpdateAt: null, nextRepeatAt: null })
+      .where(and(eq(g.organizationId, orgId), eq(g.status, "active"), scope, key ? ne(g.groupKey, key) : undefined));
+  }
+
   /**
    * Hands out the next incident number of the incident's project. The counter row is bumped with one UPDATE inside the
    * caller's transaction, so concurrent creators queue on the row lock and never see the same number; a rolled-back
@@ -1824,7 +1837,9 @@ export function createRepo(db: DbExecutor): Repo {
       return out;
     },
     async recordAlertGroupEvent(input: AlertGroupEventInput): Promise<AlertGroupEventResult> {
-      return db.transaction(async (tx) => {
+      const delivery = schema.alertDelivery;
+      let previousRecovery: string | undefined;
+      const result = await db.transaction(async (tx): Promise<AlertGroupEventResult> => {
         // Serialize concurrent events for the same destination group without blocking other groups.
         await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`alert-group:${input.organizationId}:${input.projectId}:${input.channelId}:${input.groupKey}`}))`);
         const g = schema.alertGroup;
@@ -1863,6 +1878,14 @@ export function createRepo(db: DbExecutor): Repo {
               nextRepeatAt: input.repeatIntervalMin ? new Date(now.getTime() + input.repeatIntervalMin * 60_000) : null,
             }).returning();
           } else {
+            // The previous cycle can close just before its recovery leaves the queue.
+            const [prior] = await tx.select({ id: delivery.id }).from(delivery).where(and(
+              eq(delivery.organizationId, input.organizationId), eq(delivery.projectId, input.projectId),
+              eq(delivery.channelId, input.channelId), eq(delivery.kind, "incident.group.recovered"),
+              gte(delivery.createdAt, existing.startedAt), inArray(delivery.status, ["pending", "sending"]),
+              isNull(delivery.nextAttemptAt),
+            )).orderBy(desc(delivery.createdAt)).limit(1);
+            previousRecovery = prior?.id;
             [group] = await tx.update(g).set({
               label: input.label, status: "active", cycle, startedAt: now, lastSentAt: now,
               nextUpdateAt: null, nextRepeatAt: input.repeatIntervalMin ? new Date(now.getTime() + input.repeatIntervalMin * 60_000) : null,
@@ -1942,6 +1965,18 @@ export function createRepo(db: DbExecutor): Repo {
         await tx.update(g).set({ label: input.label, nextUpdateAt, updateIntervalMin: input.updateIntervalMin, repeatIntervalMin: input.repeatIntervalMin, updatedAt: now }).where(eq(g.id, group.id));
         return { action: "added", groupId: group.id, firstDeliveryId: member?.firstDeliveryId ?? null };
       });
+      if (previousRecovery && result.queued) {
+        // Release the transaction before waiting for the preceding send. A crashed or slow worker must
+        // not hold up the next outage indefinitely. The new alert is already durable if this worker exits.
+        for (let delay = 8; delay <= 512; delay *= 2) {
+          const [busy] = await db.select({ id: delivery.id }).from(delivery).where(and(
+            eq(delivery.id, previousRecovery), inArray(delivery.status, ["pending", "sending"]), isNull(delivery.nextAttemptAt),
+          )).catch(() => []); // Already committed. A read failure must not trigger an additional individual send.
+          if (!busy) break;
+          await new Promise(resolve => setTimeout(resolve, delay));
+        }
+      }
+      return result;
     },
     async flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan | Promise<AlertGroupFlushPlan>): Promise<AlertDelivery[]> {
       return db.transaction(async (tx) => {
@@ -1958,10 +1993,23 @@ export function createRepo(db: DbExecutor): Repo {
         const out: AlertDelivery[] = [];
         for (const row of due) {
           const channel = row.channel && row.channel.organizationId === row.group.organizationId ? row.channel as AlertChannel : null;
-          const members = (await tx.select().from(m)
+          // A monitor can change tags or destinations while a summary is waiting. Recheck under the group lock.
+          const monitor = schema.monitor;
+          const records = await tx.select({ member: m, id: monitor.id, channelIds: monitor.channelIds, tags: monitor.tags }).from(m)
+            .leftJoin(monitor, and(eq(monitor.id, m.monitorId), eq(monitor.organizationId, row.group.organizationId), eq(monitor.projectId, row.group.projectId)))
             .where(and(eq(m.groupId, row.group.id), eq(m.cycle, row.group.cycle)))
-            .orderBy(asc(m.createdAt))) as AlertGroupMember[];
+            .orderBy(asc(m.createdAt));
+          const tag = row.group.groupKey.startsWith("tag:") ? row.group.groupKey.slice(4) : null;
+          const members: AlertGroupMember[] = [];
+          const removed: string[] = [];
+          for (const record of records) {
+            if (record.member.monitorId && (!record.id || (record.channelIds?.length && !record.channelIds.includes(row.group.channelId))
+              || (tag && !record.tags?.includes(tag)))) {
+              removed.push(record.member.id);
+            } else members.push(record.member);
+          }
           const decision = await plan({ group: row.group as AlertGroup, members, channel, now });
+          if (removed.length) decision.mute = [...(decision.mute ?? []), ...removed];
           for (const n of decision.notify ?? []) {
             if (decision.mute?.includes(n.id)) continue;
             await tx.update(m).set({ notifiedActive: n.notifiedActive, updatedAt: now }).where(and(eq(m.id, n.id), eq(m.cycle, row.group.cycle)));
@@ -1998,19 +2046,27 @@ export function createRepo(db: DbExecutor): Repo {
       return row ? { ...alertingOf(row.p, row.ws), custom: row.p.alertingCustom } : null;
     },
     async saveProjectAlerting(orgId, projectId, { custom = true, ...v }) {
-      const [p] = await db.update(schema.project).set(custom ? { ...pickAlerting(v), alertingCustom: true } : { alertingCustom: false })
-        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId))).returning({ id: schema.project.id });
-      return p ? this.getProjectAlerting(orgId, projectId) : null;
+      return db.transaction(async tx => {
+        const [p] = await tx.update(schema.project).set(custom ? { ...pickAlerting(v), alertingCustom: true } : { alertingCustom: false })
+          .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId))).returning();
+        if (!p) return null;
+        const settings = custom ? pickAlerting(p) : await createRepo(tx).getDefaultAlerting(orgId);
+        await retireAlertGroups(tx, orgId, settings, projectId);
+        return { ...settings, custom };
+      });
     },
     async getDefaultAlerting(orgId) {
       const [row] = await db.select().from(schema.workspaceSetting).where(eq(schema.workspaceSetting.organizationId, orgId));
       return row ? pickAlerting(row) : NO_FOLLOW_UPS;
     },
     async saveDefaultAlerting(orgId, v) {
-      const set = pickAlerting(v);
-      const [row] = await db.insert(schema.workspaceSetting).values({ organizationId: orgId, ...set })
-        .onConflictDoUpdate({ target: schema.workspaceSetting.organizationId, set }).returning();
-      return pickAlerting(row);
+      return db.transaction(async tx => {
+        const set = pickAlerting(v);
+        const [row] = await tx.insert(schema.workspaceSetting).values({ organizationId: orgId, ...set })
+          .onConflictDoUpdate({ target: schema.workspaceSetting.organizationId, set }).returning();
+        await retireAlertGroups(tx, orgId, set);
+        return pickAlerting(row);
+      });
     },
     listDeliveries: (orgId, projectId, o) =>
       db
