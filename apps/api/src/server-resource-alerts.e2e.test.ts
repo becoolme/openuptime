@@ -211,6 +211,38 @@ describe.skipIf(!url)("Server usage alerts", () => {
     expect(rules.find((r: any) => r.mount === "/logs")).toMatchObject({ active: false });
   });
 
+  it("keeps an active warning when its rule is saved again with different channels", async () => {
+    const { signUp, report } = harness();
+    const call = await signUp();
+    const { key } = (await call("GET", "/servers/agent-key")).body;
+    const first = (await call("POST", "/channels", { type: "email", name: "First", config: { to: "first@example.com" }, autoEnable: false })).body;
+    const second = (await call("POST", "/channels", { type: "email", name: "Second", config: { to: "second@example.com" }, autoEnable: false })).body;
+    email.mockClear();
+    let clock = Date.now() - 3_600_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: clock });
+    const tick = (sec = 61) => { clock += sec * 1000; vi.setSystemTime(clock); };
+    const send = async (body: Fixture, advance = true) => { if (advance) tick(); return report(key, body); };
+    const base = variant(agent019, { machineId: randomId().slice(0, 24) });
+    expect((await send(base, false)).status).toBe(200);
+    const s = (await call("GET", "/servers")).body.servers[0];
+    const rule = { metric: "cpu", threshold: 90, consecutiveReports: 1, recoveryReports: 2, channelIds: [first.id] };
+    await call("PUT", `/servers/${s.id}/alert-rules`, { rules: [rule] });
+    await send(variant(base, { cpu: 95 }));
+    expect(email).toHaveBeenCalledTimes(1);
+    expect(email.mock.calls[0][0]).toMatchObject({ to: "first@example.com" });
+    // saving the same rule for another channel keeps its active warning and sends no second warning
+    const saved = await call("PUT", `/servers/${s.id}/alert-rules`, { rules: [{ ...rule, channelIds: [second.id] }] });
+    expect(saved.status).toBe(200);
+    expect(saved.body.rules[0]).toMatchObject({ active: true, channelIds: [second.id] });
+    await send(variant(base, { cpu: 95 }));
+    expect(email).toHaveBeenCalledTimes(1);
+    await send(variant(base, { cpu: 10 }));
+    await send(variant(base, { cpu: 10 }));
+    expect(email).toHaveBeenCalledTimes(2);
+    expect(email.mock.calls[1][0]).toMatchObject({ to: "second@example.com" });
+    expect(email.mock.calls[1][0].subject).toContain("CPU usage recovered");
+  });
+
   it("does not treat an unknown memory total as recovery", async () => {
     const { signUp, report } = harness();
     const call = await signUp();
@@ -221,7 +253,7 @@ describe.skipIf(!url)("Server usage alerts", () => {
     vi.useFakeTimers({ toFake: ["Date"], now: clock });
     const tick = (sec = 61) => { clock += sec * 1000; vi.setSystemTime(clock); };
     const send = async (body: Fixture, advance = true) => { if (advance) tick(); return report(key, body); };
-    const base = variant(agent019, { machineId: randomId().slice(0, 24), memTotal: 1000 });
+    const base = variant(agent019, { machineId: randomId().slice(0, 24), memTotal: 1000, memUsed: 100 });
     expect((await send(base, false)).status).toBe(200);
     const s = (await call("GET", "/servers")).body.servers[0];
     await call("PUT", `/servers/${s.id}/alert-rules`, { rules: [
