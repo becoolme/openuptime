@@ -80,7 +80,7 @@ export type ProbeContactInput = {
 
 /** Writes the shared bounded record; an unavailable record must never fail or change a check. */
 export async function recordProbeContact(repo: Repo | undefined, update: ProbeContactInput): Promise<void> {
-  if (!repo) return;
+  if (!repo || typeof repo.recordProbeStatus !== "function") return;
   try {
     await repo.recordProbeStatus({
       ...update,

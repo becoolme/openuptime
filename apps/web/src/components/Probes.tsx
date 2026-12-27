@@ -45,13 +45,13 @@ function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
         </div>
         <span className={`pill ${STATE_CLASS[probe.state]}`}>{t(STATE_LABEL[probe.state])}</span>
       </header>
-      {probe.reason && <p className="probe-reason" role="status">{probe.reason}</p>}
+      {probe.reason && <p className="probe-reason" role="status">{t(probe.reason)}</p>}
       <dl className="kv">
         <div><dt>{t("Readiness")}</dt><dd>{probe.readiness === "ready" ? t("Ready for checks") : probe.readiness === "not_ready" ? t("Not ready") : t("Unknown")}</dd></div>
         <div><dt>{t("Version")}</dt><dd className="mono">{probe.version ?? t("Unknown")}</dd></div>
         <div><dt>{t("Last successful contact")}</dt><dd>{when(probe.lastSuccessAt)}</dd></div>
         <div><dt>{t("Last attempted contact")}</dt><dd>{when(probe.lastAttemptAt)}</dd></div>
-        {probe.lastFailureReason && <div><dt>{t("Last failure")}</dt><dd>{probe.lastFailureReason} · {when(probe.lastFailureAt)}</dd></div>}
+        {probe.lastFailureReason && <div><dt>{t("Last failure")}</dt><dd>{t(probe.lastFailureReason)} · {when(probe.lastFailureAt)}</dd></div>}
         {probe.stale && <div><dt>{t("Observation")}</dt><dd className="warn">{t("Stale observation")}</dd></div>}
       </dl>
       <div className="probe-cap">
@@ -72,7 +72,7 @@ function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
         <div className="probe-blocked">
           <span className="faint">{t("Cannot run selected checks")}</span>
           <ul>
-            {probe.blocked.map((b) => <li key={`${b.monitorId}-${b.reason}`}><b>{b.monitorName}</b>: {b.reason}</li>)}
+            {probe.blocked.map((b) => <li key={`${b.monitorId}-${b.reason}`}><b>{b.monitorName}</b>: {t(b.reason)}</li>)}
           </ul>
           {probe.blockedCount > probe.blocked.length && <small className="faint">{t("and {n} more").replace("{n}", String(probe.blockedCount - probe.blocked.length))}</small>}
         </div>
