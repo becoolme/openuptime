@@ -376,4 +376,58 @@ describe.skipIf(!url)("incident investigation evidence", () => {
     await db.query("delete from organization where id=$1", [user.orgId]);
     await db.query('delete from "user" where email=$1', [user.email]);
   });
+
+  it("bounds every evidence source and reports truncation", async () => {
+    const user = await signedIn();
+    const T = new Date(Date.now() - 3 * DAY);
+    const httpMonitor = await seedMonitor({
+      orgId: user.orgId, projectId: user.projectId, name: "Bounded HTTP", changePaths: ["$.version"],
+      historySince: new Date(T.getTime() - 30 * 60_000), created: new Date(T.getTime() - DAY),
+    });
+    const mcpMonitor = await seedMonitor({
+      orgId: user.orgId, projectId: user.projectId, name: "Bounded MCP", type: "mcp", mcp: true, created: new Date(T.getTime() - DAY),
+    });
+    const serverId = crypto.randomUUID();
+    await db.query(`insert into server (id, organization_id, project_id, monitor_id, machine_id, name, created_at)
+      values ($1, $2, $3, $4, $5, 'bounded-host', $6)`, [serverId, user.orgId, user.projectId, httpMonitor, `machine-${serverId}`, new Date(T.getTime() - DAY).toISOString()]);
+    await db.query(`insert into field_change_event (organization_id, project_id, monitor_id, changed_at, generation, changes)
+      select $1, $2, $3, $4::timestamptz + (n || ' seconds')::interval, n,
+        '[{"path":"$.version","previous":{"found":true,"text":"v1"},"current":{"found":true,"text":"v2"}}]'::jsonb
+      from generate_series(1, 55) n`, [user.orgId, user.projectId, httpMonitor, new Date(T.getTime() - 10 * 60_000).toISOString()]);
+    await db.query(`insert into server_metric (server_id, ts, cpu, mem_used)
+      select $1, $2::timestamptz + (n || ' seconds')::interval, 50, 1000000
+      from generate_series(1, 130) n`, [serverId, new Date(T.getTime() - 10 * 60_000).toISOString()]);
+    for (let i = 0; i < 55; i++) {
+      await seedCheck({ monitorId: mcpMonitor, at: new Date(T.getTime() - 10 * 60_000 + i * 1000), ok: true, mcp: {
+        id: crypto.randomUUID(), schemaHash: "b".repeat(64), checkedAt: new Date(T.getTime() - 10 * 60_000 + i * 1000).toISOString(),
+        stage: "schema", timings: {}, changes: ["Tool create: /v type changed"], drift: [{ severity: "breaking", kind: "type", tool: "create", path: "/v", message: "/v: type changed" }],
+        protocolVersion: "2025-06-18", transport: "streamable-http",
+      } });
+    }
+    for (let i = 0; i < 25; i++) {
+      await seedIncident({ orgId: user.orgId, projectId: user.projectId, number: i + 2, title: `Related ${i}`, status: "resolved", severity: "minor", startedAt: new Date(T.getTime() - (i + 1) * 60_000), resolvedAt: new Date(T.getTime() - (i + 1) * 30_000) });
+    }
+    const httpIncident = await seedIncident({ orgId: user.orgId, projectId: user.projectId, monitorId: httpMonitor, number: 1, title: "Bounded HTTP incident", startedAt: T });
+    const mcpIncident = await seedIncident({ orgId: user.orgId, projectId: user.projectId, monitorId: mcpMonitor, number: 27, title: "Bounded MCP incident", startedAt: T });
+
+    const httpInv = (await user.call("GET", `/incidents/${httpIncident}/investigation`)).body;
+    expect(httpInv.truncated).toBe(true);
+    expect(httpInv.sources).toMatchObject({
+      fieldChanges: { status: "available", count: 50, truncated: true },
+      relatedIncidents: { status: "available", count: 20, truncated: true },
+      serverReadings: { status: "available", count: 120, truncated: true },
+    });
+    expect(httpInv.items.filter((i: any) => i.source === "fieldChanges")).toHaveLength(50);
+    expect(httpInv.items.filter((i: any) => i.source === "relatedIncidents")).toHaveLength(20);
+    expect(httpInv.items.filter((i: any) => i.source === "serverReadings")).toHaveLength(120);
+    expect(httpInv.items).toHaveLength(190);
+
+    const mcpInv = (await user.call("GET", `/incidents/${mcpIncident}/investigation`)).body;
+    expect(mcpInv.truncated).toBe(true);
+    expect(mcpInv.sources.mcpContract).toMatchObject({ status: "available", count: 50, truncated: true });
+    expect(mcpInv.items.filter((i: any) => i.source === "mcpContract")).toHaveLength(50);
+
+    await db.query("delete from organization where id=$1", [user.orgId]);
+    await db.query('delete from "user" where email=$1', [user.email]);
+  });
 });
