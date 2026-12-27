@@ -86,7 +86,7 @@ const serverAlertRuleSchema = z.object({
   } else if (r.mount !== "") ctx.addIssue({ code: "custom", path: ["mount"], message: "A mount is only used by disk rules" });
 });
 const resourceRulesSchema = z.object({
-  rules: z.array(serverAlertRuleSchema).max(64).superRefine((rules, ctx) => {
+  rules: z.array(serverAlertRuleSchema).max(66).superRefine((rules, ctx) => {
     const seen = new Set<string>();
     rules.forEach((r, index) => {
       const key = `${r.metric}\u0000${r.mount}`;

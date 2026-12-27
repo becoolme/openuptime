@@ -7,7 +7,6 @@ import { orgLang, userLang, type Lang } from "./mail-i18n";
 
 /** Delivery kinds logged for server usage rules; both are routed through the workspace's alert channel policy. */
 export type ServerResourceKind = "server.resource" | "server.resource.recovered";
-export const SERVER_RESOURCE_KINDS: readonly ServerResourceKind[] = ["server.resource", "server.resource.recovered"];
 
 type Target = { id: string; projectId: string; monitorId: string | null; name: string; hostname: string };
 

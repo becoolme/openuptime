@@ -127,9 +127,10 @@ export function ResourceAlerts({ serverId, rules, disks, onChange }: {
   const update = (index: number, patch: Partial<DraftRule>) => change(draft.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   const already = (m: string, target: string) => draft.some((r) => r.metric === m && r.mount === target);
   const canAdd = metric === "cpu" || metric === "memory" ? !already(metric, "") : !!mount && !already("disk", mount);
+  const number = (value: string) => { const n = Number(value); return Number.isFinite(n) ? n : 0; };
   const add = () => {
     if (!canAdd) return;
-    change([...draft, { key: `new-${Date.now()}-${draft.length}`, metric, mount: metric === "disk" ? mount : "", threshold: 90, consecutiveReports: 3, recoveryReports: 2, channelIds: [] }]);
+    change([...draft, { key: `new-${crypto.randomUUID()}`, metric, mount: metric === "disk" ? mount : "", threshold: 90, consecutiveReports: 3, recoveryReports: 2, channelIds: [] }]);
   };
   const valid = draftValid(draft);
   async function save() {
@@ -163,13 +164,13 @@ export function ResourceAlerts({ serverId, rules, disks, onChange }: {
             </div>
             <div className="srv-rule-grid">
               <label className="fld"><span>{t("Threshold (%)")}</span>
-                <input className="in" type="number" min={1} max={100} step={1} value={r.threshold} onChange={(e) => update(i, { threshold: Number(e.target.value) })} />
+                <input className="in" type="number" min={1} max={100} step={1} value={r.threshold} onChange={(e) => update(i, { threshold: number(e.target.value) })} />
               </label>
               <label className="fld"><span>{t("Consecutive reports")}</span>
-                <input className="in" type="number" min={1} max={20} step={1} value={r.consecutiveReports} onChange={(e) => update(i, { consecutiveReports: Number(e.target.value) })} />
+                <input className="in" type="number" min={1} max={20} step={1} value={r.consecutiveReports} onChange={(e) => update(i, { consecutiveReports: number(e.target.value) })} />
               </label>
               <label className="fld"><span>{t("Recovery reports")}</span>
-                <input className="in" type="number" min={1} max={20} step={1} value={r.recoveryReports} onChange={(e) => update(i, { recoveryReports: Number(e.target.value) })} />
+                <input className="in" type="number" min={1} max={20} step={1} value={r.recoveryReports} onChange={(e) => update(i, { recoveryReports: number(e.target.value) })} />
               </label>
             </div>
             <div className="fld srv-rule-ch">

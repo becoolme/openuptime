@@ -187,9 +187,9 @@ describe.skipIf(!url)("Server usage alerts", () => {
     expect(rules.find((r: any) => r.mount === "/data")).toMatchObject({ active: true, current: 95 });
     expect(rules.find((r: any) => r.mount === "/logs")).toMatchObject({ active: false, current: 10 });
 
-    // a missing mount cannot clear an active warning
+    // a missing mount or an unknown total cannot clear an active warning
     await send(variant(base, { disks: [disk("/", 10, 10000), disk("/logs", 10)] }));
-    await send(variant(base, { disks: [disk("/", 10, 10000), disk("/logs", 10)] }));
+    await send(variant(base, { disks: [disk("/", 10, 10000), { ...disk("/data", 0), total: 0 }] }));
     expect(email).toHaveBeenCalledTimes(1);
     rules = (await call("GET", `/servers/${s.id}`)).body.resourceRules;
     expect(rules.find((r: any) => r.mount === "/data")).toMatchObject({ active: true, current: null });
