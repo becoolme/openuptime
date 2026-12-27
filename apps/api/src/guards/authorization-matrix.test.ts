@@ -1,4 +1,5 @@
-import ts from "typescript";
+// TypeScript 7 provides the tsc CLI. This guard still uses the classic compiler API.
+import ts from "typescript-compiler-api";
 import { describe, expect, it } from "vitest";
 import { read, walk } from "./helpers";
 
