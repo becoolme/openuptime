@@ -75,7 +75,8 @@ services:
       POSTGRES_USER: openuptime
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: openuptime
-    # PostgreSQL 18 images keep PGDATA in a versioned subdirectory, so mount the parent
+    # Upgrading from 18? Back up and restore to a new volume first. See /docs/backup#postgres-19.
+    # PostgreSQL 18+ keeps PGDATA in a versioned subdirectory, so mount the parent.
     volumes: [pgdata:/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U openuptime"]
