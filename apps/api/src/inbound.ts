@@ -59,7 +59,7 @@ function readTimestamp(raw: unknown, name: string, allowZero = false): Date | nu
   if (typeof raw !== "string" && typeof raw !== "number") throw new InboundPayloadError(`${name} must be an ISO 8601 time`);
   const text = String(raw).trim();
   if (allowZero && /^0001-01-01(?:[T ]|$)/.test(text)) return null;
-  const date = new Date(text);
+  const date = typeof raw === "number" ? new Date(raw) : new Date(text);
   if (Number.isNaN(date.getTime())) throw new InboundPayloadError(`${name} must be an ISO 8601 time`);
   return date;
 }

@@ -334,6 +334,34 @@ describe.skipIf(!url)("inbound alert integrations", () => {
     expect((await member("POST", `/inbound/${id}/revoke`)).status).toBe(403);
   });
 
+  it("applies one batch containing both a firing and a recovery member", async () => {
+    stubWebhook();
+    const owner = await signedIn();
+    const channel = (await owner.call("POST", "/channels", { type: "webhook", name: "Batch hook", config: { url: "https://hooks.example.com/batch" } })).body;
+    const created = await owner.call("POST", "/inbound", { source: "generic", name: "Batch source", channelIds: [channel.id] });
+    const { id, token } = created.body as { id: string; token: string };
+    const first = await postWebhook("generic", token, {
+      alerts: [{ id: "batch-a", state: "firing", startsAt: "2026-12-01T10:00:00Z", summary: "Batch A firing", labels: { alertname: "BatchA" } }],
+    });
+    expect((await first.json() as any).results[0]).toMatchObject({ action: "opened", notify: "opened" });
+    const batch = await postWebhook("generic", token, {
+      alerts: [
+        { id: "batch-a", state: "resolved", startsAt: "2026-12-01T10:00:00Z", endsAt: "2026-12-01T10:15:00Z", summary: "Batch A recovered", labels: { alertname: "BatchA" } },
+        { id: "batch-b", state: "firing", startsAt: "2026-12-01T10:05:00Z", summary: "Batch B firing", labels: { alertname: "BatchB" } },
+      ],
+    });
+    expect(batch.status).toBe(200);
+    const body = await batch.json() as any;
+    expect(body.accepted).toBe(2);
+    expect(body.results.map((r: any) => [r.identity, r.action, r.notify])).toEqual([
+      ["batch-a", "resolved", "resolved"],
+      ["batch-b", "opened", "opened"],
+    ]);
+    expect(sent.map((s) => s.body.kind)).toEqual(["incident.opened", "incident.resolved", "incident.opened"]);
+    const detail = await owner.call("GET", `/inbound/${id}`);
+    expect(detail.body.alerts.map((a: any) => [a.identity, a.state]).sort()).toEqual([["batch-a", "resolved"], ["batch-b", "firing"]]);
+  });
+
   it("does not start a webhook loop when a selected channel points back at an inbound endpoint", async () => {
     const owner = await signedIn();
     const channel = (await owner.call("POST", "/channels", { type: "webhook", name: "Loop hook", config: { url: "https://hooks.example.com/temp" } })).body;
