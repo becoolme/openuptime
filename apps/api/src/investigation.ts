@@ -77,7 +77,12 @@ function safeDiagnosis(d: CheckDiagnosis | undefined, secrets: string[]): CheckD
   if (!d) return undefined;
   const out: CheckDiagnosis = { kind: d.kind };
   if (d.timings) out.timings = d.timings;
-  if (d.redirects?.length) out.redirects = d.redirects.slice(0, 12);
+  if (d.redirects?.length) out.redirects = d.redirects.slice(0, 12).map((h) => ({
+    url: redactText(h.url, secrets).slice(0, 500),
+    status: h.status,
+    location: h.location ? redactText(h.location, secrets).slice(0, 500) : null,
+    ms: h.ms,
+  }));
   if (d.headers) out.headers = Object.fromEntries(Object.entries(d.headers).slice(0, 30).map(([k, v]) => [k, redactText(v, secrets).slice(0, 200)]));
   if (d.steps?.length) out.steps = d.steps.slice(0, 6).map((s) => ({
     ...s, name: s.name.slice(0, 60), ms: Math.max(0, Math.round(s.ms)),

@@ -124,7 +124,7 @@ describe.skipIf(!url)("incident investigation evidence", () => {
     const diagnostics = {
       checkedAt: at(0).toISOString(),
       regions: [
-        { region: "us-east", ok: false, statusCode: 503, latencyMs: 1200, error: "Expected 200, got 503", diagnosis: { kind: "http", headers: { server: "api-edge" }, body: "SECRET-EVIDENCE-BODY" } },
+        { region: "us-east", ok: false, statusCode: 503, latencyMs: 1200, error: "Expected 200, got 503", diagnosis: { kind: "http", headers: { server: "api-edge" }, body: "SECRET-EVIDENCE-BODY", redirects: [{ url: "https://api.example.test/health?token=target-secret-1234", status: 302, location: "https://api.example.test/login?token=header-secret-1234", ms: 12 }] } },
         { region: "eu-west", ok: false, statusCode: null, latencyMs: 3000, error: "Timed out after 3000 ms", diagnosis: { kind: "timeout", timings: { totalMs: 3000 } } },
       ],
     };
@@ -231,7 +231,7 @@ describe.skipIf(!url)("incident investigation evidence", () => {
     expect(diagnostic).toMatchObject({
       source: "diagnostics", monitor: { id: apiId, role: "affected" },
       regions: [
-        { region: "us-east", ok: false, statusCode: 503, diagnosis: { kind: "http", body: "SECRET-EVIDENCE-BODY" } },
+        { region: "us-east", ok: false, statusCode: 503, diagnosis: { kind: "http", body: "SECRET-EVIDENCE-BODY", redirects: [{ url: "https://api.example.test/health?token=[redacted]", status: 302, location: "https://api.example.test/login?token=[redacted]", ms: 12 }] } },
         { region: "eu-west", ok: false, diagnosis: { kind: "timeout" } },
       ],
     });
