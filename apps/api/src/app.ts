@@ -11,6 +11,7 @@ import { mountMcp } from "./mcp-route";
 import { apiBodyLimit, credentialRateLimit, rejectInAllProjects, requireOrg } from "./middleware";
 import { alertLog, settings } from "./routes/alert-log";
 import { channels } from "./routes/channels";
+import { inbound, inboundWebhook, redactInboundPath } from "./routes/inbound";
 import { push } from "./routes/push";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
@@ -277,6 +278,9 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     return c.json({ ok: true });
   });
 
+  // external alert sources post here with one project-scoped, source-bound credential
+  app.route("/api/inbound/webhook", inboundWebhook);
+
   // server agents report here with their project's install key; it can do nothing else
   app.route("/api/agent", agent);
 
@@ -348,6 +352,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   authed.route("/monitors", monitors);
   authed.route("/incidents", incidents);
   authed.route("/channels", channels);
+  authed.route("/inbound", inbound);
   authed.route("/push", push);
   authed.route("/alert-log", alertLog);
   authed.route("/settings", settings);
@@ -433,7 +438,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   app.onError((err, c) => {
     // The log line carries the request id (ambient context and the response header agree), the method and path;
     // the response itself never carries internals beyond the client's own HTTPException message.
-    const fields = { err, method: c.req.method, path: c.req.path };
+    const fields = { err, method: c.req.method, path: redactInboundPath(c.req.path) };
     const requestLog = c.get("log") ?? log;
     if (err instanceof HTTPException) {
       if (err.status >= 500) requestLog.error("request failed", fields);

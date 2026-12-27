@@ -8,6 +8,10 @@ import {
   type ProjectAlerting,
   ROLLUP_RETENTION_DAYS,
   type AlertDelivery,
+  type InboundAlertTransition,
+  type InboundIntegrationPatch,
+  type NewInboundIntegration,
+  type NormalizedInboundAlert,
   type FalseAlarmResult,
   type DeliveryRetry,
   type EscalationDue,
@@ -1639,6 +1643,19 @@ export function createRepo(db: DbExecutor): Repo {
         const [incident] = delivery.incidentId ? await db.select().from(schema.incident).where(eq(schema.incident.id, delivery.incidentId)) : [];
         const [monitor] = incident?.monitorId ? await db.select().from(schema.monitor).where(eq(schema.monitor.id, incident.monitorId)) : [];
         const [channel] = delivery.channelId ? await db.select().from(schema.alertChannel).where(eq(schema.alertChannel.id, delivery.channelId)) : [];
+        const external = incident && !incident.monitorId && incident.auto && incident.evaluationNote?.startsWith("inbound:") ? incident : null;
+        if (external) {
+          const [inbound] = await db.select().from(schema.inboundAlert).where(and(
+            eq(schema.inboundAlert.organizationId, external.organizationId),
+            eq(schema.inboundAlert.incidentId, external.id),
+          )).limit(1);
+          if (channel?.enabled) out.push({ delivery, incident: external, monitor: null, channel, inbound: inbound ?? null });
+          else {
+            const why = !channel ? "skipped: the channel was removed" : "skipped: channel disabled";
+            await db.update(t).set({ status: "skipped", ok: false, statusMessage: why, error: why }).where(and(eq(t.id, delivery.id), eq(t.status, "sending")));
+          }
+          continue;
+        }
         if (incident && monitor && channel?.enabled) out.push({ delivery, incident, monitor, channel });
         else {
           // nothing left to deliver: say why instead of leaving the row hanging
@@ -1833,6 +1850,206 @@ export function createRepo(db: DbExecutor): Repo {
         )
         .orderBy(desc(schema.alertDelivery.createdAt))
         .limit(o.limit),
+
+    // ── inbound alerts ─────────────────────────────────────────────────────────
+    listInboundIntegrations(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return Promise.resolve([]);
+      return db
+        .select()
+        .from(schema.inboundIntegration)
+        .where(and(eq(schema.inboundIntegration.organizationId, orgId), inArray(schema.inboundIntegration.projectId, ids)))
+        .orderBy(desc(schema.inboundIntegration.createdAt));
+    },
+    async getInboundIntegration(orgId, id, scope) {
+      const [row] = await db
+        .select()
+        .from(schema.inboundIntegration)
+        .where(and(eq(schema.inboundIntegration.id, id), eq(schema.inboundIntegration.organizationId, orgId), inScope(scope, schema.inboundIntegration.projectId)));
+      return row ?? null;
+    },
+    async inboundIntegrationByTokenHash(tokenHash) {
+      const [row] = await db.select().from(schema.inboundIntegration).where(eq(schema.inboundIntegration.tokenHash, tokenHash));
+      return row ?? null;
+    },
+    async createInboundIntegration(orgId, projectId, input: NewInboundIntegration) {
+      const [row] = await db
+        .insert(schema.inboundIntegration)
+        .values({ ...input, organizationId: orgId, projectId })
+        .returning();
+      return row;
+    },
+    async updateInboundIntegration(orgId, id, scope, patch: InboundIntegrationPatch) {
+      const [row] = await db
+        .update(schema.inboundIntegration)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(and(eq(schema.inboundIntegration.id, id), eq(schema.inboundIntegration.organizationId, orgId), inScope(scope, schema.inboundIntegration.projectId)))
+        .returning();
+      return row ?? null;
+    },
+    async deleteInboundIntegration(orgId, id, scope) {
+      const rows = await db
+        .delete(schema.inboundIntegration)
+        .where(and(eq(schema.inboundIntegration.id, id), eq(schema.inboundIntegration.organizationId, orgId), inScope(scope, schema.inboundIntegration.projectId)))
+        .returning({ id: schema.inboundIntegration.id });
+      return rows.length > 0;
+    },
+    async touchInboundIntegration(id, at) {
+      await db.update(schema.inboundIntegration).set({ lastEventAt: at }).where(eq(schema.inboundIntegration.id, id));
+    },
+    async listInboundAlerts(orgId, integrationId, scope) {
+      return db
+        .select()
+        .from(schema.inboundAlert)
+        .where(and(
+          eq(schema.inboundAlert.organizationId, orgId),
+          eq(schema.inboundAlert.integrationId, integrationId),
+          inScope(scope, schema.inboundAlert.projectId),
+        ))
+        .orderBy(desc(schema.inboundAlert.updatedAt), desc(schema.inboundAlert.identity))
+        .limit(500);
+    },
+    async recordInboundAlert(integration, alert: NormalizedInboundAlert): Promise<InboundAlertTransition> {
+      return db.transaction(async (tx) => {
+        // One identity at a time, so concurrent replays see the state written by the first one instead of racing.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`inbound:${integration.id}:${alert.identity}`}))`);
+        const [existing] = await tx
+          .select()
+          .from(schema.inboundAlert)
+          .where(and(eq(schema.inboundAlert.integrationId, integration.id), eq(schema.inboundAlert.identity, alert.identity)));
+        const now = new Date();
+        const createIncident = async () => {
+          const { projectId, number } = await allocateNumber(tx, { organizationId: integration.organizationId, projectId: integration.projectId, monitorId: null });
+          const [incident] = await tx
+            .insert(schema.incident)
+            .values({
+              organizationId: integration.organizationId, monitorId: null, projectId, number,
+              title: alert.summary || `${integration.source} alert`, severity: "major", auto: true,
+              evaluationNote: `inbound:${integration.source}`, startedAt: alert.startsAt,
+            })
+            .returning();
+          await tx.insert(schema.incidentUpdate).values({
+            incidentId: incident.id, status: "investigating", body: alert.summary || `${integration.source} alert`,
+            visibility: "internal", byPerson: false,
+          });
+          return incident;
+        };
+        if (!existing) {
+          if (alert.state === "resolved") {
+            const [row] = await tx
+              .insert(schema.inboundAlert)
+              .values({
+                organizationId: integration.organizationId, projectId: integration.projectId, integrationId: integration.id,
+                source: integration.source, identity: alert.identity, state: "resolved",
+                startsAt: alert.startsAt, endsAt: alert.endsAt ?? alert.eventAt, summary: alert.summary,
+                labels: alert.labels, lastEventAt: alert.eventAt, incidentId: null, updatedAt: now,
+              })
+              .returning();
+            return { action: "ignored", reason: "resolved without a prior firing", alert: row, incident: null, notify: null };
+          }
+          const incident = await createIncident();
+          const [row] = await tx
+            .insert(schema.inboundAlert)
+            .values({
+              organizationId: integration.organizationId, projectId: integration.projectId, integrationId: integration.id,
+              source: integration.source, identity: alert.identity, state: "firing",
+              startsAt: alert.startsAt, endsAt: null, summary: alert.summary,
+              labels: alert.labels, lastEventAt: alert.eventAt, incidentId: incident.id, updatedAt: now,
+            })
+            .returning();
+          return { action: "opened", alert: row, incident, notify: "opened" };
+        }
+        if (existing.state === "firing") {
+          if (alert.state === "firing") {
+            if (alert.startsAt.getTime() < existing.startsAt.getTime()) {
+              return { action: "ignored", reason: "older than the current firing", alert: existing, incident: null, notify: null };
+            }
+            if (alert.startsAt.getTime() === existing.startsAt.getTime()) {
+              return { action: "duplicate", alert: existing, incident: null, notify: null };
+            }
+            const [row] = await tx
+              .update(schema.inboundAlert)
+              .set({ startsAt: alert.startsAt, summary: alert.summary, labels: alert.labels, lastEventAt: alert.eventAt, updatedAt: now })
+              .where(eq(schema.inboundAlert.id, existing.id))
+              .returning();
+            return { action: "duplicate", reason: "newer start for an already firing alert", alert: row, incident: null, notify: null };
+          }
+          const resolvedAt = alert.endsAt ?? alert.eventAt;
+          if (alert.startsAt.getTime() < existing.startsAt.getTime() || resolvedAt.getTime() < existing.startsAt.getTime()) {
+            return { action: "ignored", reason: "stale resolution for an older occurrence", alert: existing, incident: null, notify: null };
+          }
+          const [row] = await tx
+            .update(schema.inboundAlert)
+            .set({ state: "resolved", endsAt: resolvedAt, summary: alert.summary, labels: alert.labels, lastEventAt: alert.eventAt, updatedAt: now })
+            .where(eq(schema.inboundAlert.id, existing.id))
+            .returning();
+          let incident: typeof schema.incident.$inferSelect | null = null;
+          if (existing.incidentId) {
+            const [resolved] = await tx
+              .update(schema.incident)
+              .set({ status: "resolved", resolvedAt, nextReminderAt: null, nextEscalationAt: null })
+              .where(and(eq(schema.incident.id, existing.incidentId), eq(schema.incident.organizationId, integration.organizationId), isNull(schema.incident.resolvedAt)))
+              .returning();
+            if (resolved) {
+              incident = resolved;
+              await tx.insert(schema.incidentUpdate).values({
+                incidentId: resolved.id, status: "resolved", body: alert.summary || `${integration.source} alert recovered`,
+                visibility: "internal", byPerson: false,
+              });
+            }
+          }
+          return { action: "resolved", alert: row, incident, notify: incident ? "resolved" : null };
+        }
+        // existing alert is resolved
+        if (alert.state === "resolved") {
+          return { action: "duplicate", alert: existing, incident: null, notify: null };
+        }
+        const resolvedAt = existing.endsAt ?? existing.lastEventAt;
+        if (alert.startsAt.getTime() <= resolvedAt.getTime()) {
+          return { action: "ignored", reason: "older event cannot reopen a resolved alert", alert: existing, incident: null, notify: null };
+        }
+        const incident = await createIncident();
+        const [row] = await tx
+          .update(schema.inboundAlert)
+          .set({
+            state: "firing", startsAt: alert.startsAt, endsAt: null, summary: alert.summary, labels: alert.labels,
+            lastEventAt: alert.eventAt, incidentId: incident.id, updatedAt: now,
+          })
+          .where(eq(schema.inboundAlert.id, existing.id))
+          .returning();
+        return { action: "opened", alert: row, incident, notify: "opened" };
+      });
+    },
+    inboundIntegrationDeliveries(orgId, integrationId, scope, limit) {
+      return db
+        .select({ d: schema.alertDelivery })
+        .from(schema.alertDelivery)
+        .innerJoin(schema.inboundAlert, eq(schema.inboundAlert.incidentId, schema.alertDelivery.incidentId))
+        .where(and(
+          eq(schema.alertDelivery.organizationId, orgId),
+          eq(schema.inboundAlert.organizationId, orgId),
+          eq(schema.inboundAlert.integrationId, integrationId),
+          inScope(scope, schema.inboundAlert.projectId),
+        ))
+        .orderBy(desc(schema.alertDelivery.createdAt))
+        .limit(limit)
+        .then((rows) => rows.map((r) => r.d));
+    },
+    async projectUnderMaintenance(orgId, projectId) {
+      const now = new Date();
+      const [w] = await db
+        .select({ id: schema.maintenanceWindow.id })
+        .from(schema.maintenanceWindow)
+        .where(and(
+          eq(schema.maintenanceWindow.organizationId, orgId),
+          eq(schema.maintenanceWindow.projectId, projectId),
+          lte(schema.maintenanceWindow.startsAt, now),
+          gte(schema.maintenanceWindow.endsAt, now),
+          sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`,
+        ))
+        .limit(1);
+      return !!w;
+    },
     async subscribersFor(orgId, monitorId, projectId) {
       const base = db
         .select({ email: schema.statusSubscriber.email, locale: schema.statusSubscriber.locale, token: schema.statusSubscriber.token, slug: schema.statusPage.slug, title: schema.statusPage.title, hideBranding: schema.statusPage.hideBranding, monitorIds: schema.statusSubscriber.monitorIds })

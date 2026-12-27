@@ -1,0 +1,169 @@
+---
+import Doc from "../../layouts/Doc.astro";
+---
+<Doc titleZh="接收外部告警" descriptionZh="用项目级凭证接收 Alertmanager、Grafana 和通用 JSON 告警，在不影响监控可用率的前提下复用 OpenUptime 的告警渠道。" description="Receive Alertmanager, Grafana and generic JSON alerts with a project-scoped credential, and reuse OpenUptime channels without affecting monitor uptime." title="Inbound alert sources" updated="2026-12-27" toc>
+  <div lang="en">
+    <h1>Inbound alert sources</h1>
+    <p class="lede">Bring the alerts you already run in Prometheus Alertmanager or Grafana into a project, or post your own JSON, so one set of channels and maintenance windows covers all of them.</p>
+    <h2 id="overview">Overview</h2>
+    <p>An inbound integration is a project-scoped credential with a fixed format and a fixed list of channels you choose. External events are normalized and tracked as internal alert incidents; they never create or change a monitor, check result, uptime percentage or public status page incident.</p>
+    <ul>
+      <li><strong>Project-scoped:</strong> the credential belongs to one project and can only select that project's channels or workspace-wide channels.</li>
+      <li><strong>Source-bound:</strong> a token created for Grafana is refused at the Alertmanager or generic endpoint, and the other way round.</li>
+      <li><strong>Internal by default:</strong> transitions open and resolve internal incidents for your team, not public incidents or subscriber mail.</li>
+      <li><strong>No payload routing:</strong> fields in the payload cannot choose channels, destinations or projects; the integration's selected channels are the only ones used.</li>
+    </ul>
+    <h2 id="setup">Set up a source</h2>
+    <p>Owners and admins create integrations; any member of the workspace can inspect their state and delivery history. First create or pick the channels you want. Then create the integration from the app's Alerting page or with the API; the credential is returned once and stored only as a hash.</p>
+    <pre><code is:raw>curl -X POST https://openuptime.example.com/api/inbound \
+  -H "x-api-key: ou_..." -H "Content-Type: application/json" \
+  -d '{"source":"alertmanager","name":"Prometheus production","channelIds":["CHANNEL_UUID"]}'
+
+{ "id": "INTEGRATION_UUID", "source": "alertmanager",
+  "channelIds": ["CHANNEL_UUID"], "tokenHint": "oui_Ab12",
+  "token": "oui_..." }</code></pre>
+    <ol>
+      <li>Create the channels the project should use, or choose workspace-wide ones. A project integration cannot select another project's channel.</li>
+      <li>Create the integration with <code>POST /api/inbound</code> and the <code>source</code> you need: <code>generic</code>, <code>alertmanager</code> or <code>grafana</code>.</li>
+      <li>Copy the returned <code>token</code>. It is shown only in the create or rotate response; the stored hash and the short <code>tokenHint</code> are never enough to call the endpoint.</li>
+      <li>Give the sender the matching URL: <code>/api/inbound/webhook/&lt;source&gt;/&lt;token&gt;</code>. Treat this URL as a secret because the token is part of it.</li>
+      <li>Send a test alert and check the result under <strong>Alerting</strong> or with <code>GET /api/inbound/:id</code>. Rotate with <code>POST /api/inbound/:id/rotate-token</code>, or revoke with <code>POST /api/inbound/:id/revoke</code>.</li>
+    </ol>
+    <p>An integration can be paused with <code>PATCH /api/inbound/:id &#123;"enabled":false&#125;</code>, renamed, or given a different channel list. A revoked credential stays refused and cannot be rotated back; delete the integration and create a new one if you need a fresh credential.</p>
+    <h2 id="formats">Payload formats</h2>
+    <h3 id="generic">Generic JSON</h3>
+    <p>The generic endpoint accepts one event object or an <code>alerts</code> array with up to 100 events. Each event needs a stable <code>id</code>, <code>state</code> (<code>firing</code> or <code>resolved</code>) and RFC 3339 <code>startsAt</code>; recovery events also carry <code>endsAt</code>. Optional <code>summary</code> and flat string <code>labels</code> are bounded and stored for inspection.</p>
+    <pre><code is:raw>curl -X POST https://openuptime.example.com/api/inbound/webhook/generic/oui_... \
+  -H "Content-Type: application/json" \
+  -d '{"alerts":[{"id":"payments-api-high-errors","state":"firing",
+       "startsAt":"2026-12-01T10:00:00Z",
+       "summary":"High 5xx rate on payments-api",
+       "labels":{"alertname":"PaymentsApiHighErrors","service":"payments-api"}}]}'</code></pre>
+    <h3 id="alertmanager">Prometheus Alertmanager</h3>
+    <p>Add OpenUptime as a webhook receiver with the <code>alertmanager</code> source path. Alertmanager's v4 webhook payload is accepted as it is: each alert uses its <code>fingerprint</code> when present, otherwise a stable hash of its labels, and its firing or resolved state, timestamps, <code>annotations.summary</code> and labels.</p>
+    <pre><code is:raw>receivers:
+  - name: openuptime
+    webhook_configs:
+      - url: https://openuptime.example.com/api/inbound/webhook/alertmanager/oui_...
+        send_resolved: true</code></pre>
+    <h3 id="grafana">Grafana Alerting</h3>
+    <p>Create a webhook contact point in Grafana and use the <code>grafana</code> source path. Grafana's Alerting webhook payload is accepted with its <code>alerts</code> array, status, startsAt/endsAt, annotations and labels; the same replay and ordering rules apply.</p>
+    <pre><code is:raw>Contact point type: Webhook
+URL: https://openuptime.example.com/api/inbound/webhook/grafana/oui_...
+Send resolved: on
+
+curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... \
+  -H "Content-Type: application/json" \
+  --data-binary @grafana-firing.json</code></pre>
+    <p>Sanitized firing and recovery fixtures for all three formats are in <a href="https://github.com/becoolme/openuptime/tree/main/examples/inbound-alerts">examples/inbound-alerts</a>.</p>
+    <h2 id="behaviour">State, lifecycle and delivery</h2>
+    <ul>
+      <li>Each member of a batch is normalized to its source, stable identity, state, start and end times, summary and bounded labels (at most 32 labels, keys up to 64 characters and values up to 200).</li>
+      <li>Replaying the same event does nothing: no new incident and no second notification. An older event cannot reopen an alert that is already resolved; a later firing with a new <code>startsAt</code> after the resolution can open a new occurrence and notify again.</li>
+      <li>A firing transition opens an internal automatic incident; a resolution closes that same incident. Routing policy, selected channels, disabled-channel skips and the delivery log work as they do for monitor alerts.</li>
+      <li>A project-wide maintenance window (no monitors selected) suppresses notification for inbound transitions while keeping the current state and recording a skipped delivery with <code>suppressed: maintenance</code>.</li>
+      <li>When chat alert grouping is enabled for the project, inbound transitions go through the same grouping policy as monitor incidents.</li>
+      <li>Inbound events never touch monitor uptime or public status pages, and an outbound webhook that points back at an inbound endpoint cannot loop because the outbound payload is not an accepted inbound format.</li>
+    </ul>
+    <h2 id="limits">Limits and security</h2>
+    <ul>
+      <li>Request bodies are limited to 64 KiB, each batch to 100 alerts, and traffic to 60 requests per minute per credential and 240 per minute per client address where the address is known. Larger or faster requests get 413 or 429.</li>
+      <li>Invalid, disabled, revoked or wrong-source credentials get 401 without revealing whether an integration exists. Credentials in logs are redacted.</li>
+      <li>Operators can read <code>GET /api/inbound</code> and <code>GET /api/inbound/:id</code> to see each integration's source, selected channels, current alert states and recent delivery rows without ever seeing the token or its hash.</li>
+    </ul>
+    <h2 id="inspect">Inspect state and deliveries</h2>
+    <p><code>GET /api/inbound/:id</code> returns the integration metadata, its current alert states and its delivery rows. Each alert carries its identity, state, timestamps, summary, bounded labels and the internal incident id; each delivery row carries the channel, status, attempts and error or skip reason.</p>
+    <pre><code is:raw>GET /api/inbound/INTEGRATION_UUID
+
+{ "integration": { "id": "...", "source": "alertmanager",
+    "channelIds": ["..."], "tokenHint": "oui_Ab12", "enabled": true },
+  "alerts": [{ "identity": "fp:a1b2c3d4e5f60718", "state": "resolved",
+    "startsAt": "2026-12-01T10:00:00.000Z", "endsAt": "2026-12-01T10:10:00.000Z",
+    "summary": "Instance api-1.example.com is down", "labels": { "alertname": "InstanceDown" },
+    "incidentId": "..." }],
+  "deliveries": [{ "channelName": "Ops Slack", "kind": "incident.resolved",
+    "status": "sent", "attempts": 1, "error": null }] }</code></pre>
+  </div>
+  <div lang="zh-CN">
+    <h1>接收外部告警</h1>
+    <p class="lede">把已经在 Prometheus Alertmanager 或 Grafana 中运行的告警，或你自己的 JSON 事件，接入一个项目，让同一套告警渠道和维护窗口覆盖所有告警。</p>
+    <h2 id="overview-zh">概览</h2>
+    <p>入站集成是项目级的凭证，具有固定的告警格式和由你选择的固定渠道列表。外部事件会被规范化并记录为内部告警事件；它们不会创建或修改监控项、检测结果、可用率或公开状态页事件。</p>
+    <ul>
+      <li><strong>项目级：</strong>凭证属于一个项目，只能选择该项目的渠道或工作区级渠道。</li>
+      <li><strong>绑定来源：</strong>为 Grafana 创建的令牌不能用于 Alertmanager 或通用格式端点，反之亦然。</li>
+      <li><strong>默认仅内部可见：</strong>状态变化只为团队创建和解决内部事件，不会发布公开事件或给订阅者发邮件。</li>
+      <li><strong>载荷不能指定路由：</strong>载荷中的字段不能选择渠道、目标或项目；只会使用集成里选定的渠道。</li>
+    </ul>
+    <h2 id="setup-zh">创建入站来源</h2>
+    <p>所有者和管理员可以创建集成；工作区的任何成员都能查看其状态和发送记录。先创建或选择要使用的渠道。然后在应用的「告警」页面或通过 API 创建集成；凭证只在创建时返回一次，数据库只保存其哈希。</p>
+    <pre><code is:raw>curl -X POST https://openuptime.example.com/api/inbound \
+  -H "x-api-key: ou_..." -H "Content-Type: application/json" \
+  -d '{"source":"alertmanager","name":"Prometheus 生产","channelIds":["CHANNEL_UUID"]}'
+
+{ "id": "INTEGRATION_UUID", "source": "alertmanager",
+  "channelIds": ["CHANNEL_UUID"], "tokenHint": "oui_Ab12",
+  "token": "oui_..." }</code></pre>
+    <ol>
+      <li>创建项目要用的渠道，或选择工作区级渠道。项目集成不能选择其他项目的渠道。</li>
+      <li>调用 <code>POST /api/inbound</code> 创建集成，<code>source</code> 可以是 <code>generic</code>、<code>alertmanager</code> 或 <code>grafana</code>。</li>
+      <li>复制返回的 <code>token</code>。它只在创建或轮换的响应中出现；数据库中保存的哈希和短前缀 <code>tokenHint</code> 无法用于调用接口。</li>
+      <li>把对应地址交给发送方：<code>/api/inbound/webhook/&lt;source&gt;/&lt;token&gt;</code>。令牌在路径中，请把整个地址当作密钥保管。</li>
+      <li>发送一条测试告警，在「告警」页面或通过 <code>GET /api/inbound/:id</code> 查看结果。用 <code>POST /api/inbound/:id/rotate-token</code> 轮换，或用 <code>POST /api/inbound/:id/revoke</code> 撤销。</li>
+    </ol>
+    <p>可以用 <code>PATCH /api/inbound/:id &#123;"enabled":false&#125;</code> 暂停集成，也可以改名或更换渠道列表。已撤销的凭证会一直拒绝请求，并且不能通过轮换恢复；需要新凭证时请删除集成并重新创建。</p>
+    <h2 id="formats-zh">载荷格式</h2>
+    <h3 id="generic-zh">通用 JSON</h3>
+    <p>通用端点接受单个事件对象，或包含最多 100 个事件的 <code>alerts</code> 数组。每个事件需要稳定的 <code>id</code>、<code>state</code>（<code>firing</code> 或 <code>resolved</code>）和 RFC 3339 格式的 <code>startsAt</code>；恢复事件还可以带 <code>endsAt</code>。可选的 <code>summary</code> 和扁平的字符串 <code>labels</code> 会按长度上限保存以便查看。</p>
+    <pre><code is:raw>curl -X POST https://openuptime.example.com/api/inbound/webhook/generic/oui_... \
+  -H "Content-Type: application/json" \
+  -d '{"alerts":[{"id":"payments-api-high-errors","state":"firing",
+       "startsAt":"2026-12-01T10:00:00Z",
+       "summary":"payments-api 5xx 比例过高",
+       "labels":{"alertname":"PaymentsApiHighErrors","service":"payments-api"}}]}'</code></pre>
+    <h3 id="alertmanager-zh">Prometheus Alertmanager</h3>
+    <p>使用 <code>alertmanager</code> 来源路径把 OpenUptime 添加为 webhook 接收器。直接支持 Alertmanager v4 webhook 载荷：每条告警优先使用 <code>fingerprint</code> 作为稳定标识，否则使用标签的稳定哈希，并读取其触发或恢复状态、时间戳、<code>annotations.summary</code> 和标签。</p>
+    <pre><code is:raw>receivers:
+  - name: openuptime
+    webhook_configs:
+      - url: https://openuptime.example.com/api/inbound/webhook/alertmanager/oui_...
+        send_resolved: true</code></pre>
+    <h3 id="grafana-zh">Grafana Alerting</h3>
+    <p>在 Grafana 中创建 webhook 联系点，使用 <code>grafana</code> 来源路径。支持 Grafana Alerting 的 webhook 载荷，包括 <code>alerts</code> 数组、状态、startsAt/endsAt、注解和标签，并遵循相同的重放和顺序规则。</p>
+    <pre><code is:raw>联系点类型：Webhook
+URL：https://openuptime.example.com/api/inbound/webhook/grafana/oui_...
+发送已恢复通知：开启
+
+curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... \
+  -H "Content-Type: application/json" \
+  --data-binary @grafana-firing.json</code></pre>
+    <p>三种格式的脱敏触发和恢复样例位于 <a href="https://github.com/becoolme/openuptime/tree/main/examples/inbound-alerts">examples/inbound-alerts</a>。</p>
+    <h2 id="behaviour-zh">状态、生命周期与发送</h2>
+    <ul>
+      <li>批次中的每条告警都会规范化为来源、稳定标识、状态、开始和结束时间、摘要和有长度上限的标签（最多 32 个标签，键最长 64 字符，值最长 200 字符）。</li>
+      <li>重放同一事件不会产生任何效果：不会新建事件，也不会重复通知。较旧的事件不能重新打开已经恢复的告警；恢复之后带有更新 <code>startsAt</code> 的新一轮触发会创建新的事件并再次通知。</li>
+      <li>触发状态变化会创建内部自动事件，恢复会关闭同一事件。路由策略、已选渠道、渠道停用时的跳过记录和发送日志都与监控告警一致。</li>
+      <li>项目级维护窗口（未选择任何监控项）会抑制入站状态变化的通知，同时保留当前状态，并记录状态为跳过、原因为 <code>suppressed: maintenance</code> 的发送记录。</li>
+      <li>项目开启聊天告警分组时，入站状态变化也会经过与监控事件相同的分组策略。</li>
+      <li>入站事件不会影响监控可用率或公开状态页；即使出站 webhook 指回入站端点，由于出站载荷不是接受的入站格式，也不会形成循环。</li>
+    </ul>
+    <h2 id="limits-zh">限制与安全</h2>
+    <ul>
+      <li>请求体上限 64 KiB，单批最多 100 条告警，每个凭证每分钟最多 60 次请求，在能识别客户端地址时每个地址每分钟最多 240 次。超过限制会返回 413 或 429。</li>
+      <li>无效、已停用、已撤销或来源不匹配的凭证返回 401，不会透露集成是否存在。日志中的凭证会被脱敏。</li>
+      <li>运维人员可以调用 <code>GET /api/inbound</code> 和 <code>GET /api/inbound/:id</code> 查看每个集成的来源、已选渠道、当前告警状态和最近的发送记录，而不会看到令牌或其哈希。</li>
+    </ul>
+    <h2 id="inspect-zh">查看状态与发送结果</h2>
+    <p><code>GET /api/inbound/:id</code> 返回集成信息、当前告警状态和发送记录。每条告警包含标识、状态、时间戳、摘要、有界标签和内部事件 id；每条发送记录包含渠道、状态、尝试次数以及错误或跳过原因。</p>
+    <pre><code is:raw>GET /api/inbound/INTEGRATION_UUID
+
+{ "integration": { "id": "...", "source": "alertmanager",
+    "channelIds": ["..."], "tokenHint": "oui_Ab12", "enabled": true },
+  "alerts": [{ "identity": "fp:a1b2c3d4e5f60718", "state": "resolved",
+    "startsAt": "2026-12-01T10:00:00.000Z", "endsAt": "2026-12-01T10:10:00.000Z",
+    "summary": "Instance api-1.example.com is down", "labels": { "alertname": "InstanceDown" },
+    "incidentId": "..." }],
+  "deliveries": [{ "channelName": "Ops Slack", "kind": "incident.resolved",
+    "status": "sent", "attempts": 1, "error": null }] }</code></pre>
+  </div>
+</Doc>

@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "inbound-alert-sources", date: "2026-12-27", edition: "community",
+    title: { en: "Inbound alert sources", zh: "接收外部告警" },
+    summary: { en: "Receive Alertmanager, Grafana and generic JSON alerts in a project and route them through chosen channels.", zh: "在项目中接收 Alertmanager、Grafana 和通用 JSON 告警，并通过选定的渠道发送。" },
+    points: [
+      { en: "Create a project-scoped source with a token that can be rotated or revoked and only works for its configured format and project.", zh: "创建项目级来源，令牌可以轮换或撤销，并且只对配置的格式和项目有效。" },
+      { en: "Replaying an event makes no duplicate incident, an older event cannot reopen a resolved alert, and a new occurrence after recovery opens a new internal incident.", zh: "重放同一事件不会重复创建事件，较旧的事件不能重新打开已恢复的告警，恢复后的新一轮触发会创建新的内部事件。" },
+      { en: "External alerts stay internal: they never change monitor uptime or public status pages, and their payload cannot choose channels.", zh: "外部告警保持内部可见：不会改变监控可用率或公开状态页，载荷也不能选择渠道。" },
+      { en: "Selected channels, disabled channels, maintenance windows, delivery logs and alert grouping apply as they do to monitor alerts, and operators can inspect state and delivery results without viewing credentials.", zh: "已选渠道、停用渠道、维护窗口、发送日志和告警分组都与监控告警一致；运维人员无需查看凭证即可查看状态和发送结果。" },
+    ],
+    link: { href: "/docs/inbound-alerts", label: { en: "Read the inbound alert guide", zh: "阅读外部告警接入指南" } },
+  },
+  {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
     title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
     summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },

@@ -185,6 +185,19 @@ Each public status page offers email subscriptions (double opt-in, one-click uns
 | PagerDuty | Events API v2 routing key (trigger on open, resolve on recovery) |
 | Email | recipient address (sent via Cloudflare Email Service; without the `EMAIL` binding / `EMAIL_FROM`, only a masked recipient and the subject are logged) |
 
+## Inbound alert sources
+
+Prometheus Alertmanager, Grafana Alerting and custom JSON events can post to `POST /api/inbound/webhook/<source>/<token>`.
+Create a project-scoped integration with `POST /api/inbound` and the `generic`, `alertmanager` or `grafana` source plus the
+channels it may use; the token is returned once and stored only as a SHA-256 hash. Rotate it with
+`POST /api/inbound/:id/rotate-token` or revoke it permanently with `POST /api/inbound/:id/revoke`. A token only works at
+its own source path and for its own project, and payloads cannot choose channels. Requests are limited to 64 KiB and 100
+alerts each, 60 requests per minute per token and 240 per minute per client address. External events create internal
+automatic incidents (no monitor, uptime or public status page impact); replays are ignored and an older event cannot
+reopen a resolved alert. They use the selected channels, routing policy, maintenance windows, alert grouping and delivery
+log like monitor alerts, and `GET /api/inbound/:id` shows current state and delivery results without credentials. Setup
+and fixtures are at `/docs/inbound-alerts` and in `examples/inbound-alerts/`.
+
 ## Analytics (Plausible)
 
 Off by default. Set these on the web Worker (`vars` in `apps/web/wrangler.jsonc`, or the process environment in Docker) and every page — landing, docs, app, status pages — starts reporting, no rebuild needed:

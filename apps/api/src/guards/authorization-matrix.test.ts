@@ -49,6 +49,14 @@ const MATRIX = [
   ["POST", "/channels/:id/test", "manager"],
   ["DELETE", "/channels/:id", "manager"],
 
+  ["GET", "/inbound", "member"],
+  ["POST", "/inbound", "manager"],
+  ["GET", "/inbound/:id", "member"],
+  ["PATCH", "/inbound/:id", "manager"],
+  ["POST", "/inbound/:id/rotate-token", "manager"],
+  ["POST", "/inbound/:id/revoke", "manager"],
+  ["DELETE", "/inbound/:id", "manager"],
+
   ["GET", "/push/devices", "member"],
   ["PUT", "/push/devices", "member"],
   ["POST", "/push/devices/unsubscribe", "member"],
@@ -102,6 +110,7 @@ const APPS = [
   { file: "apps/api/src/routes/monitors.ts", owner: "monitors" },
   { file: "apps/api/src/routes/incidents.ts", owner: "incidents" },
   { file: "apps/api/src/routes/channels.ts", owner: "channels" },
+  { file: "apps/api/src/routes/inbound.ts", owner: "inbound" },
   { file: "apps/api/src/routes/push.ts", owner: "push" },
   { file: "apps/api/src/routes/alert-log.ts", owner: "alertLog" },
   { file: "apps/api/src/routes/alert-log.ts", owner: "settings" },
@@ -211,7 +220,7 @@ function scanRoutes(): Found[] {
 }
 
 /** Public routers are outside the authenticated matrix; anything else with a route must be classified in APPS. */
-const PUBLIC_ROUTE_OWNERS = new Set(["agent", "publicStatus", "app"]);
+const PUBLIC_ROUTE_OWNERS = new Set(["agent", "publicStatus", "inboundWebhook", "app"]);
 
 function unclassifiedRouteOwners() {
   const classified: Set<string> = new Set(APPS.map((app) => app.owner));

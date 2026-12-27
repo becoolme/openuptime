@@ -229,6 +229,22 @@ export type ProjectAlerting = {
   custom?: boolean;
 };
 
+export type InboundSource = "generic" | "alertmanager" | "grafana";
+export type InboundIntegration = {
+  id: string; organizationId: string; projectId: string; name: string; source: InboundSource;
+  channelIds: string[]; tokenHint: string; enabled: boolean; revokedAt: string | null;
+  lastEventAt: string | null; createdAt: string; updatedAt: string;
+};
+export type InboundAlert = {
+  id: string; identity: string; state: "firing" | "resolved"; startsAt: string; endsAt: string | null;
+  summary: string; labels: Record<string, string>; lastEventAt: string; incidentId: string | null;
+};
+export type InboundIntegrationDetail = {
+  integration: InboundIntegration;
+  alerts: InboundAlert[];
+  deliveries: AlertDelivery[];
+};
+
 export type TimeCoverage = {
   from: string; to: string; totalMs: number;
   states: Record<"up" | "down" | "degraded" | "paused" | "unknown", number>;
@@ -307,6 +323,15 @@ export const api = {
   defaultAlerting: () => req<ProjectAlerting>("/settings/alerting"),
   saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation }) }),
   alertLog: (limit = 30) => req<AlertDelivery[]>(`/alert-log?limit=${limit}`),
+  inboundIntegrations: () => req<InboundIntegration[]>("/inbound"),
+  inboundIntegration: (id: string) => req<InboundIntegrationDetail>(`/inbound/${id}`),
+  createInboundIntegration: (b: { source: InboundSource; name: string; channelIds: string[] }) =>
+    req<InboundIntegration & { token: string }>("/inbound", { method: "POST", body: JSON.stringify(b) }),
+  updateInboundIntegration: (id: string, b: { name?: string; channelIds?: string[]; enabled?: boolean }) =>
+    req<InboundIntegration>(`/inbound/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  rotateInboundToken: (id: string) => req<InboundIntegration & { token: string }>(`/inbound/${id}/rotate-token`, { method: "POST" }),
+  revokeInboundIntegration: (id: string) => req<InboundIntegration>(`/inbound/${id}/revoke`, { method: "POST" }),
+  deleteInboundIntegration: (id: string) => req<void>(`/inbound/${id}`, { method: "DELETE" }),
   settings: () => req<WorkspaceSettings>("/settings"),
   updateSettings: (b: Partial<WorkspaceSettings>) =>
     req<WorkspaceSettings>("/settings", { method: "PATCH", body: JSON.stringify(b) }),
