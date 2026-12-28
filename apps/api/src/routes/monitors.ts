@@ -1,6 +1,6 @@
 import { zValidator } from "@hono/zod-validator";
 import type { Repo, McpConfig } from "@openuptime/repo";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type Next } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -47,6 +47,11 @@ const httpPreviewSchema = z.object({
   jsonAssertions: fields.jsonAssertions.default([]),
   region: z.string().regex(REGION_ID).default(AUTO).describe("Region to run the single GET from; auto uses this deployment."),
 }).strict();
+
+async function noStore(c: Context<AppEnv>, next: Next) {
+  c.header("cache-control", "no-store");
+  await next();
+}
 
 const IMPORT_MAX = 500;
 export const sourceSchema = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._:-]+$/);
@@ -475,7 +480,7 @@ export const monitors = new Hono<AppEnv>()
     } else outcome = await mcpCheck(prepared.input);
     return c.json(addOAuthTiming(outcome, prepared.elapsedMs));
   })
-  .post("/http/preview", bodyLimit({ maxSize: 128 * 1024 }), zValidator("json", httpPreviewSchema), async (c) => {
+  .post("/http/preview", noStore, bodyLimit({ maxSize: 128 * 1024 }), zValidator("json", httpPreviewSchema), async (c) => {
     const v = c.req.valid("json"), repo = c.get("repo");
     if (v.keyword) {
       const invalid = keywordProblem(v.keyword, v.keywordMode);
@@ -522,7 +527,6 @@ export const monitors = new Hono<AppEnv>()
     const secrets = secretsOf(v.target, headers);
     const preview = run.outcome.responsePreview;
     const cleanPreview = preview ? responsePreviewOf(preview.body, secrets) : undefined;
-    c.header("cache-control", "no-store");
     return c.json({
       ok: true, region: v.region,
       result: {

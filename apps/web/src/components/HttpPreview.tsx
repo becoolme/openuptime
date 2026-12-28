@@ -72,7 +72,7 @@ const MAX_DEPTH = 10;
 
 function redacted(value: unknown, depth = 0): boolean {
   if (typeof value === "string") return value.includes("[redacted]") || value.includes("[email]");
-  if (depth > 8 || !value || typeof value !== "object") return false;
+  if (depth > 64 || !value || typeof value !== "object") return false;
   return Object.values(value).some((part) => redacted(part, depth + 1));
 }
 

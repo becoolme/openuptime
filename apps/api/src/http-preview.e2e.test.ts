@@ -92,12 +92,14 @@ describe.skipIf(!url)("HTTP monitor preview", () => {
       };
       const rejected = await preview(owner.call, { target: `${base}/json`, method: "POST", requestBody: "must-not-be-sent", region: "auto" });
       expect(rejected.status).toBe(400);
+      expect(rejected.headers?.get("cache-control")).toBe("no-store");
       expect(hits.length).toBe(beforeHits);
       const oversized = await preview(owner.call, {
         target: `${base}/json`, region: "auto",
         headers: Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`x-pad-${i}`, "x".repeat(1900)])),
       });
       expect(oversized.status).toBe(413);
+      expect(oversized.headers?.get("cache-control")).toBe("no-store");
       expect(hits.length).toBe(beforeHits);
 
       const secret = "fixture-secret-value";
@@ -242,11 +244,13 @@ describe.skipIf(!url)("HTTP monitor preview", () => {
 
     const unknown = await preview(owner.call, { target: "https://example.com/", region: "nowhere" });
     expect(unknown).toMatchObject({ status: 400, body: { code: "unknown_region" } });
+    expect(unknown.headers?.get("cache-control")).toBe("no-store");
 
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("connect ECONNREFUSED"); }));
     try {
       const unreachable = await preview(owner.call, { target: "https://example.com/", region: "eu-central" });
       expect(unreachable).toMatchObject({ status: 502, body: { code: "probe_unreachable", region: "eu-central" } });
+      expect(unreachable.headers?.get("cache-control")).toBe("no-store");
     } finally {
       vi.unstubAllGlobals();
     }

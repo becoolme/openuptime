@@ -91,6 +91,16 @@ describe("HTTP response preview helpers", () => {
     expect(html).toContain("Redacted values cannot be picked");
   });
 
+  it("refuses an ancestor object when a deep descendant is redacted", () => {
+    let nested: unknown = { token: "[redacted]" };
+    for (let i = 0; i < 10; i++) nested = { child: nested };
+    const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
+      body: JSON.stringify({ root: nested, status: "ok" }), truncated: false, onAssert() {}, onWatch() {},
+    }));
+    expect(html).not.toContain("Pick JSON value $.root");
+    expect(html).toContain("Pick JSON value $.status");
+  });
+
   it("selects a nested array item and sends it to the assertion and change actions", async () => {
     const onAssert = vi.fn();
     const onWatch = vi.fn();

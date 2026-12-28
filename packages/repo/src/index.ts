@@ -1100,7 +1100,10 @@ export interface EnrolledProbe {
 }
 export type NewEnrolledProbe = Pick<EnrolledProbe, "organizationId" | "projectId" | "name" | "region" | "tokenHint"> & { tokenHash: string };
 export type ProbeJobState = "pending" | "leased" | "completed" | "expired" | "cancelled";
-/** The bounded outcome a probe may submit for a job; never carries raw response bodies or credentials beyond diagnostics. */
+/**
+ * The bounded outcome a probe may submit for a job; it never carries raw response bodies or credentials beyond
+ * diagnostics, except for the small redacted preview explicitly requested by a one-shot HTTP response test.
+ */
 export type ProbeJobOutcome = {
   ok: boolean;
   statusCode?: number;
@@ -1111,6 +1114,7 @@ export type ProbeJobOutcome = {
   diagnosis?: CheckDiagnosis;
   steps?: ApiStepResult[];
   fieldValues?: Record<string, FieldValue>;
+  responsePreview?: { body: string; truncated: boolean };
 };
 export interface ProbeJob {
   id: string;

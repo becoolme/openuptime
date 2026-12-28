@@ -29,7 +29,7 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
-    id: "http-response-test", date: "2026-12-27", edition: "community",
+    id: "http-response-test", date: "2026-12-28", edition: "community",
     title: { en: "Test HTTP responses before saving", zh: "保存前测试 HTTP 响应" },
     summary: { en: "A GET monitor form can run one unsaved request and turn a selected JSON value into an assertion or change alert.", zh: "GET 监控表单可以执行一次未保存的请求，并把选中的 JSON 值生成断言或变化提醒。" },
     points: [
