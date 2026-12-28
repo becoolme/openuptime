@@ -83,9 +83,43 @@ function valueProblem(input: Pick<MonitorTemplateInput, "type">, value: unknown)
   }
 }
 
-function sampleValue(type: MonitorTemplateInput["type"]): string | number | boolean {
-  switch (type) {
-    case "number": return 1;
+/** Root monitor settings in which this input is the whole substituted value, so its JSON type reaches the create schema. */
+function wholePlaceholderFields(template: MonitorTemplate, inputKey: string): Set<string> {
+  const fields = new Set<string>();
+  const walk = (value: unknown, root?: string) => {
+    if (typeof value === "string") {
+      const whole = value.match(WHOLE_TOKEN);
+      if (whole?.[1] === inputKey && root) fields.add(root);
+      return;
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) walk(item, root);
+      return;
+    }
+    if (value && typeof value === "object") {
+      for (const [key, item] of Object.entries(value as Record<string, unknown>)) walk(item, root ?? key);
+    }
+  };
+  walk(template.monitor);
+  return fields;
+}
+
+/**
+ * A numeric example that can satisfy every numeric setting the input wholly fills. A fixed sample such as 1 would
+ * wrongly reject a required interval, while 1000 would wrongly reject one shared with a status field; trying the
+ * field schema keeps catalog validation strict without making numeric inputs useless.
+ */
+function numericSample(template: MonitorTemplate, input: MonitorTemplateInput): number {
+  const shape = monitorCreateSchema.shape as Record<string, z.ZodTypeAny>;
+  const schemas = [...wholePlaceholderFields(template, input.key)].map((field) => shape[field]).filter(Boolean);
+  const preferred = typeof input.default === "number" && Number.isFinite(input.default) ? input.default : undefined;
+  const candidates = [...new Set([preferred, 1, 3, 200, 300, 1000, 1500, 10000, 0, 10, 60, 100, 86400].filter((value): value is number => value !== undefined))];
+  return candidates.find((value) => schemas.every((schema) => schema.safeParse(value).success)) ?? preferred ?? 1;
+}
+
+function sampleValue(template: MonitorTemplate, input: MonitorTemplateInput): string | number | boolean {
+  switch (input.type) {
+    case "number": return numericSample(template, input);
     case "boolean": return true;
     case "url": return "https://example.com/health";
     case "secret": return "sample-secret";
@@ -162,7 +196,7 @@ function validateTemplate(raw: unknown, index: number): MonitorTemplate {
   if (problems.length) throw new TemplateValidationError(problems.map((p) => ({ ...p, path: `catalog[${index}].${p.path}` })));
 
   // Shape-check the template with one valid example of every input, so a placeholder in a numeric or boolean setting is caught at load time.
-  const sample = Object.fromEntries(template.inputs.map((input) => [input.key, input.default ?? sampleValue(input.type)]));
+  const sample = Object.fromEntries(template.inputs.map((input) => [input.key, input.default ?? sampleValue(template, input)]));
   const check = (inputs: Record<string, unknown>, suffix: string) => {
     try {
       prepareTemplateDraft(template, inputs);

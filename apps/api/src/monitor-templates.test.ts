@@ -125,6 +125,26 @@ describe("monitor template catalog", () => {
     expect(messages(() => validateTemplateCatalog([badTarget]))).toMatch(/inputs\.optionalUrl/);
   });
 
+
+  it("shape-checks required number inputs against the numeric settings they fill", () => {
+    const typed = copy(byId("openuptime-readiness"));
+    typed.inputs.push(
+      { key: "status", type: "number", label: { en: "Expected status", zh: "期望状态码" }, required: true },
+      { key: "timeout", type: "number", label: { en: "Timeout", zh: "超时时间" }, required: true },
+    );
+    typed.monitor.expectedStatus = "{{status}}";
+    typed.monitor.timeoutMs = "{{timeout}}";
+    validateTemplateCatalog([typed]);
+
+    const draft = prepareTemplateDraft(typed, { status: 201, timeout: 5000 });
+    expect(draft.expectedStatus).toBe(201);
+    expect(draft.timeoutMs).toBe(5000);
+
+    const impossible = copy(typed);
+    impossible.monitor.expectedStatus = "{{timeout}}";
+    expect(messages(() => validateTemplateCatalog([impossible]))).toMatch(/expectedStatus/);
+  });
+
   it("rejects substitutions that do not produce a valid monitor setting", () => {
     const invalid = copy(byId("openuptime-readiness"));
     invalid.inputs.push({ key: "interval", type: "string", label: { en: "Interval", zh: "间隔" }, required: false, default: "not a number" });
