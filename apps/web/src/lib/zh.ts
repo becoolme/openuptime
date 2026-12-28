@@ -1,5 +1,18 @@
 /** Simplified Chinese strings, keyed by the English source text. */
 export const zh: Record<string, string> = {
+  "required": "必填",
+  "The link could not be copied. Copy the share link shown below.": "无法复制链接，请复制下方显示的分享链接。",
+  "Share links require URLs without credentials, queries or fragments.": "分享时，网址不能包含凭据、查询参数或片段。",
+  "Share link": "分享链接",
+  "Monitor templates": "监控模板",
+  "Back": "返回",
+  "Copy share link": "复制分享链接",
+  "Preparing…": "正在准备…",
+  "Review draft": "审阅草稿",
+  "This template has no inputs.": "此模板没有输入项。",
+  "Template definition": "模板定义",
+  "Templates": "模板",
+  "New monitor from template": "从模板新建监控",
   "Skip to content": "跳到主要内容",
   "Cancelling…": "正在取消…",
   "Choose a day": "选择日期",

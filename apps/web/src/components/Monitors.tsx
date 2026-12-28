@@ -1,11 +1,12 @@
 import { SkeletonRows } from "@openuptime/ui/skeleton";
 import MonitorImport from "./MonitorImport";
+import MonitorTemplates from "./MonitorTemplates";
 import { monitorState } from "../lib/domain-expiry";
 import Select from "@openuptime/ui/select";
 import { McpFields, initialMcpForm, mcpConfigForSave, mcpDiscoveryConfig, McpConnectionFields, McpToolCatalog, mcpConnectionKey } from "./McpFields";
 import { t } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type ProjectOverview } from "../lib/api";
+import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
 import { pollWhileVisible } from "../lib/poll";
 import { toast } from "@openuptime/ui/toast";
 import { regionLocked, toggleRegion } from "../lib/regions";
@@ -195,6 +196,8 @@ export default function Monitors() {
   const [incidents, setIncidents] = useState<Incident[]>([]);
   const [setup, setSetup] = useState({ channels: false, pages: false });
   const [open, setOpen] = useState(false);
+  const [draft, setDraft] = useState<MonitorTemplateDraft | null>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
   const [importText, setImportText] = useState<string | null>(null);
   const [tab, setTab] = useState<"all" | "up" | "down" | "paused">("all");
   const [q, setQ] = useState("");
@@ -224,6 +227,17 @@ export default function Monitors() {
     load();
     return pollWhileVisible(load, 15000);
   }, []);
+  useEffect(() => {
+    if (!everything && new URLSearchParams(window.location.search).has("template")) setTemplatesOpen(true);
+  }, [everything]);
+  // a share link opens its template once: a reload or the Templates button must not bring it back
+  const closeTemplates = () => {
+    setTemplatesOpen(false);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("template")) return;
+    for (const key of [...url.searchParams.keys()]) if (key === "template" || key.startsWith("input.")) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, "", url);
+  };
   // ⌘K / Ctrl+K focuses the search box
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -280,10 +294,12 @@ export default function Monitors() {
         actions={!everything && <>
           <input id="mon-import" type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
           <button className="btn" onClick={() => document.getElementById("mon-import")?.click()}>{t("Import")}</button>
+          <button className="btn" onClick={() => setTemplatesOpen(true)}>{t("Templates")}</button>
           {all.length > 0 && <a className="btn" href="/api/monitors/export" download="openuptime-monitors.json">{t("Export")}</a>}
           <button className="btn primary" onClick={() => setOpen(true)}>{t("+ New monitor")}</button>
         </>} />
       {importText !== null && <MonitorImport raw={importText} onClose={() => setImportText(null)} onImported={() => { load(); window.dispatchEvent(new Event("ou:changed")); }} />}
+      {templatesOpen && !everything && <MonitorTemplates initialSearch={window.location.search} onClose={closeTemplates} onDraft={(next) => { setDraft(next); closeTemplates(); setOpen(true); }} />}
       {everything && <p className="muted" style={{ marginTop: -10, marginBottom: 16 }}>{t("Read-only overview. Choose a project to make changes.")}</p>}
       {everything && <ProjectStrip rows={overview} />}
 
@@ -388,7 +404,7 @@ export default function Monitors() {
           </div>
         </>
       )}
-      {open && !everything && <MonitorForm onClose={() => setOpen(false)} onSaved={() => { setOpen(false); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
+      {open && !everything && <MonitorForm draft={draft ?? undefined} fromTemplate={!!draft} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
     </>
   );
 }
@@ -419,19 +435,20 @@ const API_FLOW_EXAMPLE = JSON.stringify({
 const PROBED: readonly Monitor["type"][] = ["http", "tcp", "websocket", "mcp", "ping"];
 
 /** Create a monitor, or edit one when `monitor` is given (its type is fixed). */
-export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; onClose: () => void; onSaved: () => void }) {
+export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; onClose: () => void; onSaved: () => void }) {
+  const source = monitor ?? draft;
   // a list or range of statuses instead of one; the server checks the syntax
-  const [customStatus, setCustomStatus] = useState(!!monitor?.acceptedStatuses);
+  const [customStatus, setCustomStatus] = useState(!!source?.acceptedStatuses);
   const [f, setF] = useState({
-    name: monitor?.name ?? "", type: monitor?.type ?? ("http" as Monitor["type"]), target: monitor?.target ?? "https://",
-    requestBody: monitor?.requestBody ?? "", domainExpiryWarnDays: monitor?.domainExpiryWarnDays ?? 30, method: monitor?.method ?? "GET", intervalSec: monitor?.intervalSec ?? 60, expectedStatus: monitor?.expectedStatus ?? 200, acceptedStatuses: monitor?.acceptedStatuses ?? "", expectedLocation: monitor?.expectedLocation ?? "", failureThreshold: monitor?.failureThreshold ?? 3,
-    keyword: monitor?.keyword ?? "", wsMessage: monitor?.wsMessage ?? "", keywordMode: monitor?.keywordMode ?? ("contains" as KeywordMode),
-    dnsRecordType: monitor?.dnsRecordType ?? "A", dnsExpectedValue: monitor?.dnsExpectedValue ?? "", dnsMatchMode: monitor?.dnsMatchMode ?? "exact",
-    recoveryThreshold: monitor?.recoveryThreshold ?? 1, timeoutMs: monitor?.timeoutMs ?? 10000,
-    graceSec: monitor?.graceSec ?? 0, channelIds: monitor?.channelIds ?? ([] as string[]),
-    slowThresholdMs: monitor?.slowThresholdMs ?? 1500, slowAlertAfter: monitor?.slowAlertAfter ?? 0,
-    regions: monitor?.regions?.length ? monitor.regions : ["auto"],
-    dependsOnMonitorId: monitor?.dependsOnMonitorId ?? (null as string | null), minRegionsFailing: monitor?.minRegionsFailing ?? 0,
+    name: source?.name ?? "", type: source?.type ?? ("http" as Monitor["type"]), target: source?.target ?? "https://",
+    requestBody: source?.requestBody ?? "", domainExpiryWarnDays: source?.domainExpiryWarnDays ?? 30, method: source?.method ?? "GET", intervalSec: source?.intervalSec ?? 60, expectedStatus: source?.expectedStatus ?? 200, acceptedStatuses: source?.acceptedStatuses ?? "", expectedLocation: source?.expectedLocation ?? "", failureThreshold: source?.failureThreshold ?? 3,
+    keyword: source?.keyword ?? "", wsMessage: source?.wsMessage ?? "", keywordMode: source?.keywordMode ?? ("contains" as KeywordMode),
+    dnsRecordType: source?.dnsRecordType ?? "A", dnsExpectedValue: source?.dnsExpectedValue ?? "", dnsMatchMode: source?.dnsMatchMode ?? "exact",
+    recoveryThreshold: source?.recoveryThreshold ?? 1, timeoutMs: source?.timeoutMs ?? 10000,
+    graceSec: source?.graceSec ?? 0, channelIds: source?.channelIds ?? ([] as string[]),
+    slowThresholdMs: source?.slowThresholdMs ?? 1500, slowAlertAfter: source?.slowAlertAfter ?? 0,
+    regions: source?.regions?.length ? source.regions : ["auto"],
+    dependsOnMonitorId: source?.dependsOnMonitorId ?? (null as string | null), minRegionsFailing: source?.minRegionsFailing ?? 0,
   });
   // the project's other monitors, to pick the one this depends on
   const [others, setOthers] = useState<Monitor[]>([]);
@@ -442,13 +459,13 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
   const [mcpPreview, setMcpPreview] = useState<{ key: string; result: McpPreview } | null>(null);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState("");
-  const [tagText, setTagText] = useState((monitor?.tags ?? []).join(", "));
-  const [hdrs, setHdrs] = useState<{ k: string; v: string }[]>(Object.entries(monitor?.headers ?? {}).map(([k, v]) => ({ k, v })));
+  const [tagText, setTagText] = useState((source?.tags ?? []).join(", "));
+  const [hdrs, setHdrs] = useState<{ k: string; v: string }[]>(Object.entries(source?.headers ?? {}).map(([k, v]) => ({ k, v })));
   const setHdr = (i: number, p: Partial<{ k: string; v: string }>) => setHdrs((h) => h.map((r, j) => (j === i ? { ...r, ...p } : r)));
-  const [changePaths, setChangePaths] = useState<string[]>(monitor?.changePaths ?? []);
-  const [asserts, setAsserts] = useState<JsonAssertion[]>(monitor?.jsonAssertions ?? []);
+  const [changePaths, setChangePaths] = useState<string[]>(source?.changePaths ?? []);
+  const [asserts, setAsserts] = useState<JsonAssertion[]>(source?.jsonAssertions ?? []);
   const setAssert = (i: number, p: Partial<JsonAssertion>) => setAsserts((a) => a.map((r, j) => (j === i ? { ...r, ...p } : r)));
-  const [initialFlow] = useState(() => (monitor?.apiFlow ? JSON.stringify(monitor.apiFlow, null, 2) : ""));
+  const [initialFlow] = useState(() => (source?.apiFlow ? JSON.stringify(source.apiFlow, null, 2) : ""));
   const [flowText, setFlowText] = useState(initialFlow);
   const [channels, setChannels] = useState<Channel[]>([]);
   useEffect(() => {
@@ -481,7 +498,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
   const [regionsOpen, setRegionsOpen] = useState(false);
   const known = new Set(places.map((p) => p.id));
   // a saved region this deployment no longer offers stays listed so it can be switched off
-  const choices = [...places, ...(monitor?.regions ?? []).filter((r) => !known.has(r)).map((id) => ({ id, name: id }))];
+  const choices = [...places, ...(source?.regions ?? []).filter((r) => !known.has(r)).map((id) => ({ id, name: id }))];
   const [busy, setBusy] = useState(false);
   const set = <K extends keyof typeof f>(k: K, v: (typeof f)[K]) => setF((s) => ({ ...s, [k]: v }));
   // one expected status leaves nothing to tell apart, so per-assertion status limits only show for a list that takes several
@@ -526,7 +543,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
       const mcpConfig = f.type === "mcp" && !monitor?.mcpConfigRedacted ? mcpConfigForSave(mcp, monitor ? initialMcp : undefined) : undefined;
       // only http, tcp and websocket checks can run from a region; leaving the field out keeps the stored value
       const probed = PROBED.includes(f.type) && places.length > 1;
-      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
+      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" || (!monitor && draft?.timeoutMs !== undefined) ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
         // left out when untouched, so the stored steps (and their hidden values) stay as they are
         ...(flowText !== initialFlow || (f.type !== "http" && monitor?.apiFlow) ? { apiFlow } : {}) };
       if (monitor) {
@@ -544,7 +561,7 @@ export function MonitorForm({ monitor, onClose, onSaved }: { monitor?: Monitor; 
     }
   }
   return (
-    <Modal as="form" onClose={onClose} onSubmit={submit} backdropClose={false} title={monitor ? t("Edit monitor") : t("New monitor")} closeLabel={t("Close")} footer={<>
+    <Modal as="form" onClose={onClose} onSubmit={submit} backdropClose={false} title={monitor ? t("Edit monitor") : draft && fromTemplate ? t("New monitor from template") : t("New monitor")} closeLabel={t("Close")} footer={<>
           {err && <p className="err" role="alert">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
           <div className="mact">
             <div className="est"><b>≈ {Math.round((30 * 86400) / Math.max(1, f.intervalSec) * (PROBED.includes(f.type) ? Math.max(1, new Set(f.regions).size) : 1)).toLocaleString()} {t("checks / month")}</b>{PROBED.includes(f.type) && new Set(f.regions).size > 1 && <small> · {t("each region counts as a check")}</small>}</div>

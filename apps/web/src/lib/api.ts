@@ -42,6 +42,18 @@ export type Monitor = {
   /** several regions: how many must fail before it goes down; 0 = a majority of those that answered */
   minRegionsFailing?: number;
 };
+export type MonitorTemplateText = { en: string; zh: string };
+export type MonitorTemplateInput = {
+  key: string; type: "string" | "number" | "boolean" | "url" | "secret";
+  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: MonitorTemplateText;
+};
+export type MonitorTemplate = {
+  version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;
+  inputs: MonitorTemplateInput[]; supportedSettings: string[]; monitor?: Record<string, unknown>;
+};
+export type MonitorTemplateDraft = Partial<Monitor> & { name: string; type: Monitor["type"]; target: string };
+export type MonitorTemplateList = { version: number; templates: MonitorTemplate[] };
+
 export type Project = { id: string; name: string };
 /** One project's line in the "All projects" overview. */
 export type ProjectOverview = Project & { monitors: number; down: number; openIncidents: number };
@@ -266,6 +278,9 @@ export const api = {
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
+  listMonitorTemplates: () => req<MonitorTemplateList>("/monitor-templates"),
+  getMonitorTemplate: (id: string) => req<MonitorTemplate>(`/monitor-templates/${encodeURIComponent(id)}`),
+  prepareMonitorTemplate: (id: string, inputs: Record<string, unknown>) => req<{ template: MonitorTemplate; draft: MonitorTemplateDraft }>(`/monitor-templates/${encodeURIComponent(id)}/draft`, { method: "POST", body: JSON.stringify({ inputs }) }),
   updateMonitor: (id: string, b: Partial<Monitor>) => req<Monitor>(`/monitors/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   deleteMonitor: (id: string) => req<void>(`/monitors/${id}`, { method: "DELETE" }),
   bulkMonitors: (b: { ids: string[]; action: "pause" | "resume" | "delete" | "add_channels" | "remove_channels"; channelIds?: string[] }) =>
