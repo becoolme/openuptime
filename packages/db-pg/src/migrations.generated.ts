@@ -321,8 +321,8 @@ export const MIGRATIONS: { tag: string; when: number; sql: string }[] = [
     "sql": "ALTER TABLE \"monitor\" ADD COLUMN \"change_paths\" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint\nALTER TABLE \"monitor\" ADD COLUMN \"change_baseline\" jsonb;--> statement-breakpoint\nALTER TABLE \"monitor\" ADD COLUMN \"change_generation\" integer DEFAULT 0 NOT NULL;"
   },
   {
-    "tag": "0064_daffy_hannibal_king",
-    "when": 1798413203842,
-    "sql": "CREATE TABLE \"probe_status\" (\n\t\"region\" text PRIMARY KEY NOT NULL,\n\t\"last_attempt_at\" timestamp with time zone,\n\t\"last_success_at\" timestamp with time zone,\n\t\"last_failure_at\" timestamp with time zone,\n\t\"last_failure_reason\" text,\n\t\"version\" text,\n\t\"capabilities\" jsonb,\n\t\"info_observed_at\" timestamp with time zone,\n\t\"updated_at\" timestamp with time zone DEFAULT now() NOT NULL\n);\n"
+    "tag": "0064_fine_toxin",
+    "when": 1798425348093,
+    "sql": "CREATE TABLE \"probe_status\" (\n\t\"region\" text NOT NULL,\n\t\"instance\" text NOT NULL,\n\t\"last_attempt_at\" timestamp with time zone,\n\t\"last_success_at\" timestamp with time zone,\n\t\"last_failure_at\" timestamp with time zone,\n\t\"last_failure_reason\" text,\n\t\"version\" text,\n\t\"capabilities\" jsonb,\n\t\"info_observed_at\" timestamp with time zone,\n\t\"updated_at\" timestamp with time zone DEFAULT now() NOT NULL,\n\tCONSTRAINT \"probe_status_region_instance_pk\" PRIMARY KEY(\"region\",\"instance\")\n);\n"
   }
 ];

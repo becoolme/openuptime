@@ -1,5 +1,5 @@
 {
-  "id": "e50ca6a5-f4c2-4bd3-b4bf-2d7fba0387b6",
+  "id": "376c3bc9-6065-4336-9fbf-a00219fc413d",
   "prevId": "2588bb2f-63ac-43ad-b74e-32292d9ddb3f",
   "version": "7",
   "dialect": "postgresql",
@@ -4428,7 +4428,13 @@
         "region": {
           "name": "region",
           "type": "text",
-          "primaryKey": true,
+          "primaryKey": false,
+          "notNull": true
+        },
+        "instance": {
+          "name": "instance",
+          "type": "text",
+          "primaryKey": false,
           "notNull": true
         },
         "last_attempt_at": {
@@ -4483,7 +4489,15 @@
       },
       "indexes": {},
       "foreignKeys": {},
-      "compositePrimaryKeys": {},
+      "compositePrimaryKeys": {
+        "probe_status_region_instance_pk": {
+          "name": "probe_status_region_instance_pk",
+          "columns": [
+            "region",
+            "instance"
+          ]
+        }
+      },
       "uniqueConstraints": {},
       "policies": {},
       "checkConstraints": {},

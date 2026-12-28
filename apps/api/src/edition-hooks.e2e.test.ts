@@ -65,6 +65,8 @@ describe.skipIf(!url)("edition periodic and audit hooks", () => {
     h.events.length = 0;
     expect((await h.raw("/api/monitors", { headers: { cookie } })).status).toBe(200);
     expect((await h.raw("/api/monitors", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ type: "heartbeat" }) })).status).toBe(400);
+    expect((await h.raw("/api/monitor-templates/spring-boot-actuator-health/draft", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ inputs: { healthUrl: "https://api.example.com/actuator/health" } }) })).status).toBe(200);
+    expect((await h.raw("/api/monitors/import/preview", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ source: "audit-test", monitors: [{ type: "heartbeat", name: "Audit preview" }] }) })).status).toBe(200);
     expect((await h.raw("/api/monitors", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "No", type: "heartbeat" }) })).status).toBe(401);
     expect(h.events).toEqual([]);
   });

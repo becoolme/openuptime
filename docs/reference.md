@@ -30,7 +30,7 @@ Health, logs and metrics, for operators (and for the hosted edition's own monito
   Docker image's `HEALTHCHECK` points at `/ready`. On Workers the tick check does not apply (each isolate may
   serve HTTP without running the cron tick), so the database answer is the readiness signal there. A probe
   answers the same pair: `GET /live` for liveness and `GET /ready` only when it has a `PROBE_SECRET` and can
-  therefore accept signed checks; its plain `GET /` capability answer is unchanged.
+  therefore accept signed checks; its plain `GET /` capability answer also reports `ready` on the same condition.
 - **Logs** are one JSON object per line (`ts`, `level`, `msg`, plus fields; errors under `err` as name, message
   and stack). Every HTTP request gets an id — a validated incoming `x-request-id`, else a generated one — echoed
   in the `x-request-id` response header and carried by every log line the request causes, so an API error in the
@@ -67,8 +67,13 @@ Health, logs and metrics, for operators (and for the hosted edition's own monito
   live readiness, version when known, advertised capabilities, last successful and attempted contact, recent
   workload and concise blocker reasons. It reads `/ready` and the capability GET only, never a target check, changes
   no verdict and sends no alert. Contact history is stored in the bounded `probe_status` table, one merged row per
-  region, so restarts and multiple workers keep the newest observation; missing history and old probes without a
-  version are unknown, and observations older than five minutes are marked stale. Endpoint URLs, credentials and
+  probe (keyed by a digest of its URL), so restarts and multiple workers keep the newest observation; an unchanged
+  contact is written at most every 30 seconds. Live answers are reused for 15 seconds and workload counts for a minute.
+  A region with several probes lists each one, and is `degraded` when some fail while another still works; a monitor is
+  blocked only when none of the working probes can run it. A probe that answers as ready again is no longer unreachable
+  a minute after its last failure, except after a refused signature (401), which only a later check can clear sooner.
+  Missing history and old probes without a version are unknown. Contact is stale after five minutes, or after twice the
+  shortest check interval of the region's monitors when that is longer. Endpoint URLs, credentials and
   target payloads are never returned; workload is scoped to the active project or the caller's permitted projects.
 
 ## Cloudflare Free plan
@@ -162,7 +167,7 @@ Clients authorize with OAuth 2.1 (dynamic client registration + PKCE; discovery 
 - **Stats** come from an hourly rollup (`check_rollup`), so uptime stays cheap as history grows. Raw check results are kept 90 days by default (Settings → Check history); rollups for a year.
 - **Per-monitor alert routing**: pick which channels a monitor notifies; none selected = all.
 - **Maintenance windows**: checks continue, but no incidents or alerts for covered monitors.
-- **Multi-region checks** (HTTP, TCP, WebSocket, MCP and ping; a ping probe must support ICMP): run `apps/probe` in several places (the Docker image or any Node host, or Vercel functions) and set `PROBE_REGIONS` (JSON of region id → URL) and `PROBE_SECRET` on the API. A monitor checks from its own location (`auto`) unless you pick regions for it, up to the plan's limit. A run fails when most of the regions that answered failed; an unreachable probe is left out of the vote, and when none answers the check runs locally. Each region counts as one check. `GET /api/regions` lists what is available, and `POST /api/monitors/:id/check` with `{ "region": "…" }` sends one unrecorded request from that region. See `apps/probe/README.md` and the docs page at `/docs/regions`.
+- **Multi-region checks** (HTTP, TCP, WebSocket, MCP and ping; a ping probe must support ICMP): run `apps/probe` in several places (the Docker image or any Node host, or Vercel functions) and set `PROBE_REGIONS` (JSON of region id → URL, or an array/`instances` list of several URLs for one region) and `PROBE_SECRET` on the API. A monitor checks from its own location (`auto`) unless you pick regions for it, up to the plan's limit. A run fails when most of the regions that answered failed; an unreachable probe is left out of the vote, and when none answers the check runs locally, unless a private region is selected or a request that may change something might already have run; that run is inconclusive. Each region counts as one check. A region with several probes picks one ready, capable instance per run using least in-flight work and spreads successive runs across them; a probe that is unreachable before dispatch or explicitly declines work is replaced only within the same region and network scope. Real target failures are never retried elsewhere, and an uncertain mutating HTTP or MCP call after a timeout is not replayed. A private region never falls back to a public probe or `auto`, and reports an inconclusive result with the reason when no private probe is eligible. `GET /api/regions` lists what is available, and `POST /api/monitors/:id/check` with `{ "region": "…" }` sends one unrecorded request from that region. See `apps/probe/README.md` and the docs page at `/docs/regions`.
 - Not supported on Workers: TLS certificate expiry (the runtime does not expose certificates).
 
 ### Idempotent creates

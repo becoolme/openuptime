@@ -317,7 +317,10 @@ export function createRepo(db: DbExecutor): Repo {
       return m?.role ?? null;
     },
     async anyWorkspaceOf(userId) {
-      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member).where(eq(schema.member.userId, userId)).limit(1);
+      // Without an active workspace, creating another one must not change the scope of a retry.
+      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member)
+        .where(eq(schema.member.userId, userId))
+        .orderBy(asc(schema.member.createdAt), asc(schema.member.organizationId)).limit(1);
       return m?.id ?? null;
     },
     async hasOAuthConsent(userId, clientId) {
@@ -859,6 +862,7 @@ export function createRepo(db: DbExecutor): Repo {
       const hasInfo = u.info !== undefined;
       await db.insert(schema.probeStatus).values({
         region: u.region,
+        instance: u.instance,
         lastAttemptAt: u.attemptedAt ?? null,
         lastSuccessAt: u.succeededAt ?? null,
         lastFailureAt: u.failedAt ?? null,
@@ -868,7 +872,7 @@ export function createRepo(db: DbExecutor): Repo {
         infoObservedAt: hasInfo ? u.info!.observedAt : null,
         updatedAt: new Date(),
       }).onConflictDoUpdate({
-        target: schema.probeStatus.region,
+        target: [schema.probeStatus.region, schema.probeStatus.instance],
         set: {
           // PostgreSQL GREATEST ignores nulls, so an absent field never erases a known one.
           lastAttemptAt: sql`greatest(${schema.probeStatus.lastAttemptAt}, excluded.last_attempt_at)`,

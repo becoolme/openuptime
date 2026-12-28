@@ -16,15 +16,15 @@ export default {
       const url = String(input);
       seen.push((init && init.method) || "GET");
       if (url.endsWith("/ready")) return Response.json({ ok: true, ready: true, region: "eu", version: "0.1.0" });
-      return Response.json({ ok: true, region: "eu", version: "0.1.0", capabilities: ["status-spec-v1"] });
+      return Response.json({ ok: true, ready: true, region: "eu", version: "0.1.0", capabilities: ["status-spec-v1"] });
     };
     const now = new Date("2026-12-27T12:00:00.000Z");
-    const probe = { id: "eu", name: "Europe", url: "https://probe.test/api/probe/eu" };
-    const live = await fetchLiveProbe(probe, now);
+    const probe = { id: "eu", name: "Europe", instances: [{ id: "eu", key: "k", url: "https://probe.test/api/probe/eu" }] };
+    const live = await fetchLiveProbe(probe.instances[0].url, now);
     const at = new Date(now.getTime() - 60_000);
     const view = assembleProbeHealth({
       definitions: [probe],
-      statuses: [{ region: "eu", lastAttemptAt: at, lastSuccessAt: at, lastFailureAt: null, lastFailureReason: null, version: null, capabilities: null, infoObservedAt: at, updatedAt: at }],
+      statuses: [{ region: "eu", instance: "k", lastAttemptAt: at, lastSuccessAt: at, lastFailureAt: null, lastFailureReason: null, version: null, capabilities: null, infoObservedAt: at, updatedAt: at }],
       monitors: [], workload: [], live: new Map([["eu", live]]), now,
       scope: { workspaceId: "org", projectId: "project", allProjects: false, projectIds: ["project"] },
     });
@@ -71,6 +71,6 @@ describe("probe health on Workers", () => {
       capabilities: ["status-spec-v1"], stale: false, lastSuccessAt: "2026-12-27T11:59:00.000Z",
     });
     expect(body.view.scope).toMatchObject({ workspaceId: "org", projectId: "project", allProjects: false });
-    expect(body.seen).toEqual(["GET", "GET"]);
+    expect(body.seen).toEqual(["GET"]);
   });
 });

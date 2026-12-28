@@ -266,9 +266,11 @@ export type RegionResult = { region: string; ok: boolean; statusCode?: number | 
 /** What each region saw when an incident opened or reopened. */
 export type IncidentDiagnostics = { checkedAt: string; regions: RegionResult[] };
 
-/** Persisted, bounded operator record of one configured probe region. Null means unknown, never zero or healthy. */
+/** Persisted, bounded operator record of one probe endpoint in a region. Null means unknown, never zero or healthy. */
 export interface ProbeStatus {
   region: string;
+  /** Digest of the probe's endpoint. */
+  instance: string;
   lastAttemptAt: Date | null;
   lastSuccessAt: Date | null;
   lastFailureAt: Date | null;
@@ -279,9 +281,10 @@ export interface ProbeStatus {
   infoObservedAt: Date | null;
   updatedAt: Date;
 }
-/** One observation to merge into a region's probe status. Each timestamp is newest-wins on its own fields. */
+/** One observation to merge into a probe's status. Each timestamp is newest-wins on its own fields. */
 export type ProbeStatusUpdate = {
   region: string;
+  instance: string;
   attemptedAt?: Date;
   succeededAt?: Date;
   failedAt?: Date;
@@ -780,9 +783,9 @@ export interface Repo {
   timeCoverage(orgId: string, monitorId: string, scope: Scope, days: 7 | 30, now?: Date): Promise<TimeCoverage | null>;
   /** Store a raw result and fold it into its hourly rollup. */
   recordCheck(r: NewCheck): Promise<void>;
-  /** Merge one probe contact or capability observation into the bounded per-region shared record. */
+  /** Merge one probe contact or capability observation into the bounded shared record. */
   recordProbeStatus(update: ProbeStatusUpdate): Promise<void>;
-  /** The stored observations of the named configured regions; regions without a row are absent. */
+  /** The stored observations of the probes in the named regions; probes without a row are absent. */
   listProbeStatus(regions: string[]): Promise<ProbeStatus[]>;
   /** Check results per probe region since `since`, for the given projects only. */
   regionWorkload(orgId: string, projectId: string | string[], since: Date): Promise<RegionWorkload[]>;

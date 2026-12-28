@@ -1,17 +1,23 @@
 import type { MonitorListItem } from "@openuptime/repo";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  assembleProbeHealth, capabilityNeeds, fetchLiveProbe, parseProbeAdvertisement, probeReadyUrl, probeReason,
-  PROBE_OBSERVATION_STALE_MS, type LiveProbe,
+  assembleProbeHealth, fetchLiveProbe, probeReadyUrl, PROBE_LIVE_TTL_MS, PROBE_OBSERVATION_STALE_MS, PROBE_WORKLOAD_TTL_MS,
+  readLiveProbes, recentWorkload, resetProbeHealthCache, type LiveProbe,
 } from "./probe-health";
+import { capabilityNeeds, parseProbeAdvertisement, probeReason } from "./probe-info";
 
-const probe = (id: string, url = `https://probe.test/api/probe/${id}`) => ({ id, name: id, url });
+const endpoint = (id: string) => `https://probe.test/api/probe/${id}`;
+/** A region with one probe, or with `count` of them under the ids `eu#1`, `eu#2`. */
+const probe = (id: string, count = 1) => ({
+  id, name: id,
+  instances: Array.from({ length: count }, (_, i) => ({ id: count > 1 ? `${id}#${i + 1}` : id, key: `key-${i + 1}`, url: `${endpoint(id)}${count > 1 ? `/${i + 1}` : ""}` })),
+});
 const live = (over: Partial<LiveProbe> = {}): LiveProbe => ({
   checkedAt: "2026-12-27T12:00:00.000Z", reachable: true, ready: true, readyError: null,
   version: "0.1.0", capabilities: ["http-request-body-v1", "status-spec-v1"], infoObserved: true, error: null, ...over,
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); resetProbeHealthCache(); });
 
 describe("probe health helpers", () => {
   it("parses capability answers and leaves missing version or capabilities unknown", () => {
@@ -51,11 +57,11 @@ describe("probe health helpers", () => {
   });
 
   it("keeps free-form probe metadata and readiness errors out of the operator response", async () => {
-    const endpoint = "https://probe.test/api/probe/eu?key=sample";
+    const url = "https://probe.test/api/probe/eu?key=sample";
     vi.stubGlobal("fetch", vi.fn(async (input: string) => String(input).endsWith("/ready")
       ? Response.json({ ready: false, error: "cannot load probe.test config, key=sample" }, { status: 503 })
-      : Response.json({ version: endpoint, capabilities: ["status-spec-v1", endpoint, "key=sample"] })));
-    const result = await fetchLiveProbe(probe("eu", endpoint));
+      : Response.json({ version: url, capabilities: ["status-spec-v1", url, "key=sample"] })));
+    const result = await fetchLiveProbe(url);
     expect(result).toMatchObject({ ready: false, readyError: "Probe is not ready", version: null, capabilities: ["status-spec-v1"] });
     expect(JSON.stringify(result)).not.toMatch(/probe\.test|sample/);
   });
@@ -67,7 +73,7 @@ describe("probe health helpers", () => {
       if (String(input).endsWith("/ready")) return Response.json({ ok: true, ready: true, region: "eu", version: "0.1.0" });
       return Response.json({ ok: true, region: "eu", version: "0.1.0", capabilities: ["status-spec-v1"] });
     }));
-    const result = await fetchLiveProbe(probe("eu"));
+    const result = await fetchLiveProbe(endpoint("eu"));
     expect(result).toMatchObject({ reachable: true, ready: true, version: "0.1.0", capabilities: ["status-spec-v1"], infoObserved: true, error: null });
     expect(calls.every((c) => c.method === "GET")).toBe(true);
     expect(calls.map((c) => c.url).sort()).toEqual(["https://probe.test/api/probe/eu", "https://probe.test/api/probe/eu/ready"]);
@@ -77,14 +83,53 @@ describe("probe health helpers", () => {
     vi.stubGlobal("fetch", vi.fn(async (input: string) => String(input).endsWith("/ready")
       ? Response.json({ ok: true, capabilities: [] })
       : Response.json({ ok: true, capabilities: ["http-request-body-v1"] })));
-    expect(await fetchLiveProbe(probe("old"))).toMatchObject({ reachable: true, ready: null, version: null, capabilities: ["http-request-body-v1"], infoObserved: true });
+    expect(await fetchLiveProbe(endpoint("old"))).toMatchObject({ reachable: true, ready: null, version: null, capabilities: ["http-request-body-v1"], infoObserved: true });
 
     vi.stubGlobal("fetch", vi.fn(async () => { throw new Error("connect ECONNREFUSED https://probe.test/api/probe/down?token=secret"); }));
-    const down = await fetchLiveProbe(probe("down", "https://probe.test/api/probe/down?token=secret"));
+    const down = await fetchLiveProbe("https://probe.test/api/probe/down?token=secret");
     expect(down).toMatchObject({ reachable: false, ready: null, version: null, capabilities: null });
     expect(down.error).toContain("Probe unreachable");
     expect(down.error).not.toContain("probe.test");
     expect(down.error).not.toContain("secret");
+  });
+
+  it("asks once when the capability answer already says the probe is ready", async () => {
+    const get = vi.fn(async () => Response.json({ ok: true, ready: true, version: "0.1.0", capabilities: [] }));
+    vi.stubGlobal("fetch", get);
+    expect(await fetchLiveProbe(endpoint("eu"))).toMatchObject({ reachable: true, ready: true });
+    expect(get).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses recent live answers and reads only a few probes at a time", async () => {
+    let running = 0, most = 0;
+    const get = vi.fn(async () => {
+      most = Math.max(most, ++running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return Response.json({ ok: true, ready: true, capabilities: [] });
+    });
+    vi.stubGlobal("fetch", get);
+    const definitions = [probe("eu", 10), probe("us", 10)];
+    const now = new Date("2026-12-27T12:00:00.000Z");
+    expect((await readLiveProbes(definitions, now)).size).toBe(20);
+    expect(most).toBeLessThanOrEqual(6);
+    expect((await readLiveProbes(definitions, new Date(now.getTime() + PROBE_LIVE_TTL_MS - 1))).size).toBe(20);
+    expect(get).toHaveBeenCalledTimes(20);
+    await readLiveProbes(definitions, new Date(now.getTime() + PROBE_LIVE_TTL_MS));
+    expect(get).toHaveBeenCalledTimes(40);
+  });
+
+  it("reuses workload counts for the same workspace and projects only", async () => {
+    const now = new Date("2026-12-27T12:00:00.000Z");
+    const load = vi.fn(async () => []);
+    await recentWorkload("org", ["a", "b"], now, load);
+    await recentWorkload("org", ["b", "a"], now, load);
+    expect(load).toHaveBeenCalledTimes(1);
+    await recentWorkload("org", ["a"], now, load);
+    await recentWorkload("other", ["a", "b"], now, load);
+    expect(load).toHaveBeenCalledTimes(3);
+    await recentWorkload("org", ["a", "b"], new Date(now.getTime() + PROBE_WORKLOAD_TTL_MS), load);
+    expect(load).toHaveBeenCalledTimes(4);
   });
 });
 
@@ -111,7 +156,7 @@ describe("assembleProbeHealth", () => {
 
     const old = new Date(now.getTime() - PROBE_OBSERVATION_STALE_MS - 1000);
     const stale = assembleProbeHealth({
-      definitions: [probe("eu")], statuses: [{ region: "eu", lastAttemptAt: old, lastSuccessAt: old, lastFailureAt: null, lastFailureReason: null, version: "0.1.0", capabilities: ["status-spec-v1"], infoObservedAt: old, updatedAt: old }],
+      definitions: [probe("eu")], statuses: [{ region: "eu", instance: "key-1", lastAttemptAt: old, lastSuccessAt: old, lastFailureAt: null, lastFailureReason: null, version: "0.1.0", capabilities: ["status-spec-v1"], infoObservedAt: old, updatedAt: old }],
       monitors: [monitor({})], workload: [], live: new Map([["eu", live()]]), now, scope,
     });
     expect(stale.probes[0]).toMatchObject({ state: "stale", stale: true, selectedMonitors: 1 });
@@ -155,7 +200,7 @@ describe("assembleProbeHealth", () => {
     const at = new Date(now.getTime() - 10_000);
     const failedTarget = assembleProbeHealth({
       definitions: [probe("eu")], monitors: [monitor({ acceptedStatuses: null })], workload: [{ region: "eu", checks: 1, failed: 1, lastCheckAt: at }],
-      statuses: [{ region: "eu", lastAttemptAt: at, lastSuccessAt: at, lastFailureAt: null, lastFailureReason: null, version: "0.1.0", capabilities: null, infoObservedAt: null, updatedAt: at }],
+      statuses: [{ region: "eu", instance: "key-1", lastAttemptAt: at, lastSuccessAt: at, lastFailureAt: null, lastFailureReason: null, version: "0.1.0", capabilities: null, infoObservedAt: null, updatedAt: at }],
       live: new Map([["eu", live({ capabilities: null })]]), now, scope,
     });
     expect(failedTarget.probes[0]).toMatchObject({ state: "healthy", reason: null, workload: { checks: 1, ok: 0, failed: 1 } });
@@ -163,9 +208,63 @@ describe("assembleProbeHealth", () => {
     const later = new Date(now.getTime() - 5_000);
     const unreachable = assembleProbeHealth({
       definitions: [probe("eu")], monitors: [monitor({ acceptedStatuses: null })], workload: [],
-      statuses: [{ region: "eu", lastAttemptAt: later, lastSuccessAt: at, lastFailureAt: later, lastFailureReason: "Probe answered 503", version: null, capabilities: null, infoObservedAt: null, updatedAt: later }],
+      statuses: [{ region: "eu", instance: "key-1", lastAttemptAt: later, lastSuccessAt: at, lastFailureAt: later, lastFailureReason: "Probe answered 503", version: null, capabilities: null, infoObservedAt: null, updatedAt: later }],
       live: new Map([["eu", live({ capabilities: null })]]), now, scope,
     });
     expect(unreachable.probes[0]).toMatchObject({ state: "unreachable", reason: "Probe answered 503" });
+  });
+
+  const status = (instance: string, over: { success?: number; failure?: number; reason?: string }) => {
+    const at = (ago?: number) => (ago === undefined ? null : new Date(now.getTime() - ago));
+    const newest = at(Math.min(over.success ?? Infinity, over.failure ?? Infinity));
+    return { region: "eu", instance, lastAttemptAt: newest, lastSuccessAt: at(over.success), lastFailureAt: at(over.failure), lastFailureReason: over.reason ?? null, version: null, capabilities: null, infoObservedAt: null, updatedAt: now };
+  };
+  const MIN = 60_000;
+
+  it("does not keep a recovered probe unreachable when nothing has checked from it since", () => {
+    const view = (reason: string, ago: number) => assembleProbeHealth({
+      definitions: [probe("eu")], monitors: [monitor({})], workload: [], now, scope,
+      statuses: [status("key-1", { success: ago + MIN, failure: ago, reason })], live: new Map([["eu", live()]]),
+    }).probes[0];
+    expect(view("Probe answered 503", 30_000).state).toBe("unreachable");
+    expect(view("Probe answered 503", 2 * MIN)).toMatchObject({ state: "healthy", lastFailureReason: "Probe answered 503" });
+    // A plain GET cannot show that the shared secret matches again.
+    expect(view("Probe answered 401", 2 * MIN)).toMatchObject({ state: "unreachable", reason: "Probe answered 401" });
+  });
+
+  it("allows for the interval of the region's own monitors before calling contact stale", () => {
+    const view = (intervalSec: number, ago: number) => assembleProbeHealth({
+      definitions: [probe("eu")], monitors: [monitor({ intervalSec })], workload: [], now, scope,
+      statuses: [status("key-1", { success: ago })], live: new Map([["eu", live()]]),
+    }).probes[0];
+    expect(view(3600, 50 * MIN)).toMatchObject({ state: "healthy", stale: false, staleAfterMs: 120 * MIN });
+    expect(view(3600, 121 * MIN).state).toBe("stale");
+    expect(view(60, 6 * MIN)).toMatchObject({ state: "stale", staleAfterMs: 5 * MIN });
+  });
+
+  it("reports each probe of a region and calls the region degraded while another probe still works", () => {
+    const down = live({ reachable: false, ready: null, version: null, capabilities: null, infoObserved: false, error: "Probe unreachable" });
+    const input = {
+      definitions: [probe("eu", 2)], monitors: [monitor({})], workload: [], now, scope,
+      statuses: [status("key-1", { success: 10 * MIN, failure: 1000, reason: "Probe unreachable" }), status("key-2", { success: 1000 }), status("removed", { failure: 500, reason: "Probe answered 500" })],
+    };
+    const degraded = assembleProbeHealth({ ...input, live: new Map([["eu#1", down], ["eu#2", live()]]) }).probes[0];
+    expect(degraded).toMatchObject({ state: "degraded", reason: "Probe unreachable", readiness: "ready", blockedCount: 0, lastFailureReason: "Probe unreachable" });
+    expect(degraded.instances.map((i) => [i.id, i.state])).toEqual([["eu#1", "unreachable"], ["eu#2", "healthy"]]);
+    expect(JSON.stringify(degraded)).not.toMatch(/key-|probe\.test/);
+
+    const gone = assembleProbeHealth({ ...input, live: new Map([["eu#1", down], ["eu#2", down]]) }).probes[0];
+    expect(gone.state).toBe("unreachable");
+  });
+
+  it("blocks a monitor only when no working probe of the region can run it", () => {
+    const old = live({ version: "0.0.9", capabilities: ["http-request-body-v1"] });
+    const view = (first: LiveProbe, second: LiveProbe) => assembleProbeHealth({
+      definitions: [probe("eu", 2)], monitors: [monitor({})], workload: [], now, scope,
+      statuses: [status("key-1", { success: 1000 }), status("key-2", { success: 1000 })], live: new Map([["eu#1", first], ["eu#2", second]]),
+    }).probes[0];
+    expect(view(old, live())).toMatchObject({ state: "healthy", blockedCount: 0, version: null });
+    expect(view(old, old)).toMatchObject({ state: "unsupported", blockedCount: 1, version: "0.0.9" });
+    expect(view(old, live({ ready: false, readyError: "Probe is not ready" }))).toMatchObject({ state: "unsupported", blockedCount: 1 });
   });
 });

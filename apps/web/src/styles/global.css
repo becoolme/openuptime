@@ -505,8 +505,10 @@ button.route.tog{width:100%;text-align:left;background:none;border:0;border-top:
 .probe-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .probe-head h3{margin:0;font-size:16px}
 .probe-reason{margin:0;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--warn) 10%,transparent);color:var(--warn);font-size:13px}
-.probe-cap,.probe-work,.probe-blocked{display:grid;gap:4px;font-size:13px;overflow-wrap:anywhere}
+.probe-cap,.probe-work,.probe-blocked,.probe-instances{display:grid;gap:4px;font-size:13px;overflow-wrap:anywhere}
 .probe-cap .mono{font-size:12px;color:var(--muted)}
+.probe-instances ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.probe-instances li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
 .probe-blocked ul{margin:0;padding-left:18px;display:grid;gap:3px;font-size:13px}
 .probe-blocked .warn,.kv .warn{color:var(--warn)}
 .probe-blocked{color:var(--muted)}

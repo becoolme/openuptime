@@ -23,6 +23,18 @@ describe("MCP regional checks", () => {
     expect(await runInRegion("private-a", m)).toMatchObject({ unreachable: expect.stringContaining("upgrade") });
     expect(fetcher).toHaveBeenCalledTimes(1);
   });
+  it("honours a withdrawn MCP capability even within the positive cache lifetime", async () => {
+    configure();
+    let posts = 0;
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ capabilities: posts ? [] : ["mcp-monitor-v2"] });
+      posts++;
+      return Response.json({ ok: true, mcp: observation });
+    });
+    expect(await runInRegion("private-a", m)).toMatchObject({ outcome: { ok: true } });
+    expect(await runInRegion("private-a", m)).toMatchObject({ unreachable: expect.stringContaining("upgrade") });
+    expect(posts).toBe(1);
+  });
   it("signs MCP config, retains phase diagnostics and establishes a consistent multi-region schema", async () => {
     configure(); let posts = 0;
     vi.stubGlobal("fetch", vi.fn(async (_url: string, init?: RequestInit) => {

@@ -1,6 +1,8 @@
 import { openDatabase } from "@openuptime/db-pg";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app";
+import { probeInstanceKey } from "./probe-contact";
+import { resetProbeHealthCache } from "./probe-health";
 import { configureProbes } from "./probes";
 
 const url = process.env.TEST_DATABASE_URL;
@@ -110,7 +112,7 @@ describe.skipIf(!url)("probe health view", () => {
     const db = openDatabase(url!, { max: 1 });
     try {
       const old = new Date(Date.now() - 60 * 60_000);
-      await db.repo.recordProbeStatus({ region: "stale-probe", attemptedAt: old, succeededAt: old });
+      await db.repo.recordProbeStatus({ region: "stale-probe", instance: await probeInstanceKey(PROBES["stale-probe"]), attemptedAt: old, succeededAt: old });
     } finally {
       await db.close(1);
     }
@@ -185,14 +187,16 @@ describe.skipIf(!url)("probe health view", () => {
     await call("GET", "/me");
     // Take the live probe out of the picture so the persisted cross-worker metadata is the evidence shown.
     down.add("shared-probe");
+    resetProbeHealthCache();
     const db = openDatabase(url!, { max: 1 });
+    const instance = await probeInstanceKey(PROBES["shared-probe"]);
     const t1 = new Date(Date.now() - 15 * 60_000);
     const t2 = new Date(Date.now() - 10 * 60_000);
     const t3 = new Date(Date.now() - 60_000);
     try {
       // Worker B reports a successful contact; Worker A then reports an older failure late.
-      await db.repo.recordProbeStatus({ region: "shared-probe", attemptedAt: t2, succeededAt: t2, info: { observedAt: t2, version: "0.2.0", capabilities: ["status-spec-v1"] } });
-      await db.repo.recordProbeStatus({ region: "shared-probe", attemptedAt: t1, failedAt: t1, failureReason: "Probe did not answer in time", info: { observedAt: t1, version: "0.1.0", capabilities: [] } });
+      await db.repo.recordProbeStatus({ region: "shared-probe", instance, attemptedAt: t2, succeededAt: t2, info: { observedAt: t2, version: "0.2.0", capabilities: ["status-spec-v1"] } });
+      await db.repo.recordProbeStatus({ region: "shared-probe", instance, attemptedAt: t1, failedAt: t1, failureReason: "Probe did not answer in time", info: { observedAt: t1, version: "0.1.0", capabilities: [] } });
       const afterOrder = Object.fromEntries((await call("GET", "/probes")).body.probes.map((p: any) => [p.region, p]));
       expect(afterOrder["shared-probe"]).toMatchObject({
         version: "0.2.0", lastAttemptAt: t2.toISOString(), lastSuccessAt: t2.toISOString(),
@@ -203,13 +207,19 @@ describe.skipIf(!url)("probe health view", () => {
       expect(afterOrder["shared-probe"].stale).toBe(true);
 
       // Another Worker reports a newer failure: it becomes the latest contact and failure reason.
-      await db.repo.recordProbeStatus({ region: "shared-probe", attemptedAt: t3, failedAt: t3, failureReason: "Probe answered 503" });
+      await db.repo.recordProbeStatus({ region: "shared-probe", instance, attemptedAt: t3, failedAt: t3, failureReason: "Probe answered 503" });
       const afterFailure = Object.fromEntries((await call("GET", "/probes")).body.probes.map((p: any) => [p.region, p]));
       expect(afterFailure["shared-probe"]).toMatchObject({
         state: "unreachable", lastAttemptAt: t3.toISOString(), lastSuccessAt: t2.toISOString(),
         lastFailureAt: t3.toISOString(), lastFailureReason: "Probe answered 503",
       });
+
+      // A second probe of the region has a record of its own.
+      await db.repo.recordProbeStatus({ region: "shared-probe", instance: "removed-probe", attemptedAt: t3, succeededAt: t3 });
+      const rows = await db.repo.listProbeStatus(["shared-probe"]);
+      expect(rows.map((r) => [r.instance, r.lastSuccessAt?.getTime()]).sort()).toEqual([[instance, t2.getTime()], ["removed-probe", t3.getTime()]].sort());
       down.delete("shared-probe");
+      resetProbeHealthCache();
     } finally {
       await db.close(1);
     }

@@ -1,98 +1,25 @@
-import { log } from "@openuptime/kit/logger";
-import type { MonitorListItem, ProbeStatus, Repo, RegionWorkload } from "@openuptime/repo";
-import type { CheckInput } from "./checker";
-import { API_FLOW_CAPABILITY } from "./api-flow";
-import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY } from "./field-changes";
-import { HTTP_REQUEST_CAPABILITY } from "./http-request";
-import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, needsAssertV2 } from "./json-assert";
-import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
+import type { MonitorListItem, ProbeStatus, RegionWorkload } from "@openuptime/repo";
 import { readCapped } from "./netguard";
-import { ICMP_PING_CAPABILITY } from "./ping";
-import { MCP_MONITOR_CAPABILITY } from "./probe-protocol";
+import { capabilityNeeds, parseProbeAdvertisement, type CapabilityInput, type CapabilityNeed } from "./probe-info";
 import { PROBE_TYPES, effectiveRegions } from "./regions";
-import { STATUS_SPEC_CAPABILITY } from "./status-spec";
 
-/** A probe health observation older than this is shown as stale. */
+/** Checks of a region are overdue after this, or after twice its shortest check interval when that is longer. */
 export const PROBE_OBSERVATION_STALE_MS = 5 * 60_000;
 /** Recent workload is the check results from this window. */
 export const PROBE_WORKLOAD_WINDOW_MS = 24 * 60 * 60_000;
 /** Live readiness and capability reads must not make the health page wait like a target check. */
 export const PROBE_HEALTH_TIMEOUT_MS = 3000;
+/** How long a live answer and the workload counts are reused, so open pages do not multiply the work. */
+export const PROBE_LIVE_TTL_MS = 15_000;
+export const PROBE_WORKLOAD_TTL_MS = 60_000;
+/** A failed contact older than this no longer outweighs a probe that answers as ready now. */
+export const PROBE_RECENT_FAILURE_MS = 60_000;
+const MAX_LIVE_READS = 6;
+const MAX_CACHED_WORKLOADS = 200;
 const MAX_BLOCKED = 20;
 
-export type ProbeDefinition = { id: string; name: string; url: string };
-
-export type ProbeAdvertisement = { version: string | null; capabilities: string[] | null };
-
-/** Parses a probe's capability answer; an older probe has no version and yields null rather than a guess. */
-export function parseProbeAdvertisement(value: unknown): ProbeAdvertisement | null {
-  const o = value as Record<string, unknown> | null;
-  if (!o || typeof o !== "object" || Array.isArray(o)) return null;
-  // Probe metadata goes to every reader of this view. Keep identifiers, never arbitrary response text or URLs.
-  const raw = o.capabilities;
-  const capabilities = Array.isArray(raw)
-    ? [...new Set(raw.filter((v): v is string => typeof v === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(v)))].slice(0, 64)
-    : null;
-  const label = typeof o.version === "string" ? o.version.trim() : "";
-  const version = label.length <= 40 && /^v?\d+\.\d+\.\d+(?:[-+][a-z0-9.+-]+)?$/i.test(label) ? label : null;
-  return { version, capabilities };
-}
-
-export type CapabilityNeed = { capability: string; reason: string };
-
-type CapabilityInput = Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "apiFlow">;
-
-/** What a probe must advertise before it can run this check, with the concise reason an operator sees when it cannot. */
-export function capabilityNeeds(input: CapabilityInput): CapabilityNeed[] {
-  const needs: CapabilityNeed[] = [];
-  if (input.type === "mcp") needs.push({ capability: MCP_MONITOR_CAPABILITY, reason: "Probe upgrade required for MCP monitoring" });
-  if (input.type === "http" && (input.requestBody || !["GET", "HEAD", "POST"].includes(input.method))) needs.push({ capability: HTTP_REQUEST_CAPABILITY, reason: "Probe upgrade required for HTTP request bodies and methods" });
-  if (input.type === "http" && input.changePaths?.includes("$")) needs.push({ capability: BODY_CHANGES_CAPABILITY, reason: "Probe upgrade required for whole-response change alerts" });
-  if (input.type === "http" && input.changePaths?.length) needs.push({ capability: FIELD_CHANGES_CAPABILITY, reason: "Probe upgrade required for field change alerts" });
-  if (input.type === "http" && input.jsonAssertions?.length) needs.push({ capability: JSON_ASSERT_CAPABILITY, reason: "Probe upgrade required for JSON assertions" });
-  if (input.type === "http" && input.jsonAssertions?.some(needsAssertV2)) needs.push({ capability: JSON_ASSERT_V2_CAPABILITY, reason: "Probe upgrade required for typed JSON assertions and assertions limited to a status" });
-  if (input.type === "http" && input.acceptedStatuses) needs.push({ capability: STATUS_SPEC_CAPABILITY, reason: "Probe upgrade required for status lists and ranges" });
-  if (input.keyword && isPatternMode(input.keywordMode)) needs.push({ capability: KEYWORD_REGEX_CAPABILITY, reason: "Probe upgrade required for keyword patterns" });
-  if (input.type === "http" && input.apiFlow?.steps.length) needs.push({ capability: API_FLOW_CAPABILITY, reason: "Probe upgrade required for multi-step API checks" });
-  // A probe offers ping only where it can send ICMP; an old probe and one without permission look the same.
-  if (input.type === "ping") needs.push({ capability: ICMP_PING_CAPABILITY, reason: "This probe cannot run ping checks" });
-  return needs;
-}
-
-/** Removes URLs, endpoint addresses, secrets and control characters before a probe error becomes operator-visible text. */
-export function probeReason(value: string, secrets: string[] = []): string {
-  let text = value;
-  for (const secret of secrets) if (secret) text = text.split(secret).join("[probe]");
-  return text
-    .replace(/https?:\/\/[^\s"'<>]+/gi, "[probe]")
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "[probe]")
-    .replace(/\[[0-9a-f:]{2,}\](?::\d+)?/gi, "[probe]")
-    .replace(/\blocalhost(?::\d+)?\b/gi, "[probe]")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 240);
-}
-
-export type ProbeContactInput = {
-  region: string;
-  attemptedAt?: Date;
-  succeededAt?: Date;
-  failedAt?: Date;
-  failureReason?: string | null;
-  info?: { observedAt: Date; version: string | null; capabilities: string[] | null };
-};
-
-/** Writes the shared bounded record; an unavailable record must never fail or change a check. */
-export async function recordProbeContact(repo: Repo | undefined, update: ProbeContactInput): Promise<void> {
-  if (!repo || typeof repo.recordProbeStatus !== "function") return;
-  try {
-    await repo.recordProbeStatus({
-      ...update,
-      // Free-form transport errors can contain the probe's private endpoint; the shared record keeps only the class.
-      ...(update.failureReason ? { failureReason: /^Probe unreachable\b/i.test(update.failureReason) ? "Probe unreachable" : probeReason(update.failureReason) } : {}),
-    });
-  } catch (e) {
-    log.warn("could not record probe status", { err: e, region: update.region });
-  }
-}
+/** `key` is the instance's key in the shared record; `id` is what the view shows. */
+export type ProbeDefinition = { id: string; name: string; instances: { id: string; key: string; url: string }[] };
 
 export type LiveProbe = {
   checkedAt: string;
@@ -132,65 +59,91 @@ async function readJson(res: Response): Promise<Record<string, unknown> | null> 
   }
 }
 
+/** Errors of the bundled probe that are safe to repeat: a proxy can put endpoints or credentials in its own. */
+const READY_ERRORS = ["Probe has no PROBE_SECRET configured"];
+
 /**
- * Readiness and capabilities straight from a probe. This sends the same GET answers the scheduler discovers probes
- * with (plus `/ready`), never a check request, so opening the operator view cannot run a target check, change a
- * verdict or send an alert.
+ * Readiness and capabilities straight from a probe. This sends the same GET the scheduler discovers probes with, and
+ * `/ready` when that answer does not say the probe is ready, never a check request, so opening the operator view cannot
+ * run a target check, change a verdict or send an alert.
  */
-export async function fetchLiveProbe(probe: ProbeDefinition, now = new Date()): Promise<LiveProbe> {
-  const checkedAt = now.toISOString();
-  const endpoints = await Promise.all([
-    fetch(probe.url, { redirect: "manual", signal: timeout() }).then(async (res) => {
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        return { ok: false as const, status: res.status, body: null, error: `Probe answered ${res.status}` };
-      }
-      const body = await readJson(res);
-      return body
-        ? { ok: true as const, status: res.status, body, error: null }
-        : { ok: false as const, status: res.status, body: null, error: "Probe answered with something that is not a capability list" };
-    }, (e) => ({ ok: false as const, status: 0, body: null, error: fetchError(e) })),
-    fetch(probeReadyUrl(probe.url), { redirect: "manual", signal: timeout() }).then(async (res) => {
-      if (res.ok || res.status === 503) {
-        const body = await readJson(res);
-        const ready = body && typeof body.ready === "boolean" ? body.ready : null;
-        // A proxy can include endpoints or credentials in its error. Recognize the bundled probe's
-        // configuration error and use a generic message for all other readiness failures.
-        const error = body?.error === "Probe has no PROBE_SECRET configured" ? body.error : null;
-        return { ok: ready !== null, status: res.status, body: ready !== null ? { ready, error } : null, error: !res.ok && ready === null ? `Probe answered ${res.status}` : null };
-      }
+export async function fetchLiveProbe(url: string, now = new Date()): Promise<LiveProbe> {
+  const read = async (endpoint: string) => {
+    try {
+      const res = await fetch(endpoint, { redirect: "manual", signal: timeout() });
+      if (res.ok || res.status === 503) return { status: res.status, body: await readJson(res), error: res.ok ? null : `Probe answered ${res.status}` };
       await res.body?.cancel().catch(() => {});
-      return { ok: false as const, status: res.status, body: null, error: `Probe answered ${res.status}` };
-    }, (e) => ({ ok: false as const, status: 0, body: null, error: fetchError(e) })),
-  ]);
-  const [cap, readyAnswer] = endpoints;
-  const advertisement = cap.ok ? parseProbeAdvertisement(cap.body) : null;
-  const readyBody = readyAnswer.body as { ready?: unknown; error?: unknown } | null;
-  const ready = readyBody && typeof readyBody.ready === "boolean" ? readyBody.ready : null;
-  const readyError = ready === false ? (typeof readyBody?.error === "string" && readyBody.error ? readyBody.error : "Probe is not ready") : null;
-  const reachable = Boolean(advertisement || ready !== null);
+      return { status: res.status, body: null, error: `Probe answered ${res.status}` };
+    } catch (e) {
+      return { status: 0, body: null, error: fetchError(e) };
+    }
+  };
+  const info = await read(url);
+  const advertisement = info.status === 200 ? parseProbeAdvertisement(info.body) : null;
+  let ready = advertisement && typeof info.body?.ready === "boolean" ? info.body.ready : null;
+  let readyError: string | null = null;
+  // Older probes answer readiness only here, and this answer says why a probe is not ready.
+  if (ready !== true && info.status) {
+    const answer = await read(probeReadyUrl(url));
+    if (typeof answer.body?.ready === "boolean") ready = answer.body.ready;
+    if (ready === false) readyError = READY_ERRORS.find((known) => known === answer.body?.error) ?? "Probe is not ready";
+  }
+  const reachable = Boolean(advertisement) || ready !== null;
   return {
-    checkedAt,
+    checkedAt: now.toISOString(),
     reachable,
     ready,
     readyError,
     version: advertisement?.version ?? null,
     capabilities: advertisement?.capabilities ?? null,
     infoObserved: Boolean(advertisement),
-    error: reachable ? null : (cap.error ?? readyAnswer.error ?? "Probe unreachable"),
+    error: reachable ? null : (info.error ?? "Probe answered with something that is not a capability list"),
   };
 }
 
-export type ProbeHealthState = "new" | "idle" | "healthy" | "stale" | "unreachable" | "not_ready" | "unsupported" | "unknown";
+const liveCache = new Map<string, { at: number; probe: LiveProbe }>();
+const workloadCache = new Map<string, { at: number; rows: RegionWorkload[] }>();
+/** Forgets live answers and workload counts (tests). */
+export function resetProbeHealthCache() { liveCache.clear(); workloadCache.clear(); }
+
+/** Live answers of every probe by instance id, a few at a time, reusing recent ones. Only finished answers are shared between requests. */
+export async function readLiveProbes(definitions: ProbeDefinition[], now = new Date()): Promise<Map<string, LiveProbe>> {
+  const out = new Map<string, LiveProbe>();
+  const queue = definitions.flatMap((d) => d.instances);
+  await Promise.all(Array.from({ length: Math.min(MAX_LIVE_READS, queue.length) }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) {
+      const cached = liveCache.get(next.url);
+      if (cached && now.getTime() - cached.at < PROBE_LIVE_TTL_MS) { out.set(next.id, cached.probe); continue; }
+      const probe = await fetchLiveProbe(next.url, now);
+      liveCache.set(next.url, { at: now.getTime(), probe });
+      out.set(next.id, probe);
+    }
+  }));
+  return out;
+}
+
+/** `load` counts a day of raw results, too much to repeat for every open page. */
+export async function recentWorkload(orgId: string, projectIds: string[], now: Date, load: () => Promise<RegionWorkload[]>): Promise<RegionWorkload[]> {
+  const key = JSON.stringify([orgId, ...[...projectIds].sort()]);
+  const cached = workloadCache.get(key);
+  if (cached && now.getTime() - cached.at < PROBE_WORKLOAD_TTL_MS) return cached.rows;
+  const rows = await load();
+  workloadCache.delete(key);
+  workloadCache.set(key, { at: now.getTime(), rows });
+  if (workloadCache.size > MAX_CACHED_WORKLOADS) workloadCache.delete(workloadCache.keys().next().value!);
+  return rows;
+}
+
+export type ProbeInstanceState = "new" | "healthy" | "stale" | "unreachable" | "not_ready" | "unknown";
+export type ProbeHealthState = ProbeInstanceState | "idle" | "degraded" | "unsupported";
 export type ProbeHealthScope = { workspaceId: string; projectId: string | null; allProjects: boolean; projectIds: string[] };
 export type ProbeBlocker = { monitorId: string; monitorName: string; monitorType: string; reason: string };
-export type ProbeHealthItem = {
-  region: string;
-  name: string;
-  state: ProbeHealthState;
+type ProbeObservation = {
   reason: string | null;
   readiness: "ready" | "not_ready" | "unknown";
+  /** For a region, null also when its probes run different versions; `instances` has each one. */
   version: string | null;
+  /** For a region, what at least one of its usable probes advertises. */
   capabilities: string[] | null;
   metadataObservedAt: string | null;
   lastAttemptAt: string | null;
@@ -198,12 +151,20 @@ export type ProbeHealthItem = {
   lastFailureAt: string | null;
   lastFailureReason: string | null;
   live: { checkedAt: string; reachable: boolean; error: string | null };
-  observedAt: string;
   stale: boolean;
+};
+export type ProbeInstanceHealth = ProbeObservation & { id: string; state: ProbeInstanceState };
+export type ProbeHealthItem = ProbeObservation & {
+  region: string;
+  name: string;
+  state: ProbeHealthState;
+  observedAt: string;
+  staleAfterMs: number;
   selectedMonitors: number;
   workload: { windowSec: number; checks: number; ok: number; failed: number; lastCheckAt: string | null };
   blocked: ProbeBlocker[];
   blockedCount: number;
+  instances: ProbeInstanceHealth[];
 };
 export type ProbeHealth = {
   observedAt: string;
@@ -214,7 +175,45 @@ export type ProbeHealth = {
 };
 
 const iso = (d: Date | string | null | undefined) => (d ? (d instanceof Date ? d : new Date(d)).toISOString() : null);
-const latest = (...values: (Date | null | undefined)[]) => values.reduce<Date | null>((max, v) => (v && (!max || v > max) ? v : max), null);
+/** The newest of several ISO times, which sort as text. */
+const latest = (values: (string | null)[]) => values.reduce<string | null>((max, v) => (v && (!max || v > max) ? v : max), null);
+
+function observeInstance(id: string, stored: ProbeStatus | undefined, answer: LiveProbe | undefined, now: Date, staleAfterMs: number): ProbeInstanceHealth {
+  const live = answer ?? { checkedAt: now.toISOString(), reachable: false, ready: null, readyError: null, version: null, capabilities: null, infoObserved: false, error: "Probe has not been checked" };
+  const attempt = stored?.lastAttemptAt ?? null, success = stored?.lastSuccessAt ?? null, failure = stored?.lastFailureAt ?? null;
+  const contact = Math.max(attempt?.getTime() ?? 0, success?.getTime() ?? 0);
+  const stale = contact > 0 && now.getTime() - contact > staleAfterMs;
+  // A probe that answers now has recovered from an older failure, unless it refused our signature: only a check shows that.
+  const failureCountsMs = stored?.lastFailureReason === "Probe answered 401" ? staleAfterMs : PROBE_RECENT_FAILURE_MS;
+  const contactFailed = !!failure && (!success || failure > success) && now.getTime() - failure.getTime() <= failureCountsMs;
+  let state: ProbeInstanceState, reason: string | null = null;
+  if (!live.reachable) { state = "unreachable"; reason = live.error ?? "Probe unreachable"; }
+  else if (live.ready === false) { state = "not_ready"; reason = live.readyError ?? "Probe is not ready"; }
+  else if (contactFailed) { state = "unreachable"; reason = stored?.lastFailureReason ?? "Probe unreachable"; }
+  else if (!contact) state = "new";
+  else if (stale) state = "stale";
+  else state = success || live.ready ? "healthy" : "unknown";
+  return {
+    id, state, reason, stale,
+    readiness: live.ready === true ? "ready" : live.ready === false ? "not_ready" : "unknown",
+    version: live.infoObserved ? live.version : (stored?.version ?? null),
+    capabilities: live.infoObserved ? live.capabilities : (stored?.capabilities ?? null),
+    metadataObservedAt: live.infoObserved ? live.checkedAt : iso(stored?.infoObservedAt),
+    lastAttemptAt: iso(attempt), lastSuccessAt: iso(success), lastFailureAt: iso(failure), lastFailureReason: stored?.lastFailureReason ?? null,
+    live: { checkedAt: live.checkedAt, reachable: live.reachable, error: live.error },
+  };
+}
+
+/** What keeps a check from running on any of these probes: the gaps of the one that comes closest, none if one fits. */
+function missingEverywhere(needs: CapabilityNeed[], instances: ProbeInstanceHealth[]): CapabilityNeed[] {
+  let fewest: CapabilityNeed[] | null = null;
+  for (const instance of instances) {
+    // Without any capability answer nothing is known; an answer without a list is an old probe, which cannot run it.
+    const missing = instance.metadataObservedAt || instance.capabilities ? needs.filter((n) => !instance.capabilities?.includes(n.capability)) : [];
+    if (!fewest || missing.length < fewest.length) fewest = missing;
+  }
+  return fewest ?? [];
+}
 
 /** Builds the scoped operator view from observations, live probe answers and the project's recent check history. */
 export function assembleProbeHealth(input: {
@@ -227,78 +226,64 @@ export function assembleProbeHealth(input: {
   now: Date;
 }): ProbeHealth {
   const { definitions, statuses, monitors, workload, live, scope, now } = input;
-  const statusByRegion = new Map(statuses.map((s) => [s.region, s] as const));
+  const statusOf = new Map(statuses.map((s) => [`${s.region}#${s.instance}`, s] as const));
   const workloadByRegion = new Map(workload.map((w) => [w.region, w] as const));
   const active = monitors.filter((m) => !m.paused && (PROBE_TYPES as readonly string[]).includes(m.type));
   const probes = definitions.map((definition): ProbeHealthItem => {
-    const stored = statusByRegion.get(definition.id);
-    const state = live.get(definition.id);
-    const liveCheckedAt = state?.checkedAt ?? now.toISOString();
-    const liveState = state ?? { checkedAt: liveCheckedAt, reachable: false, ready: null, readyError: null, version: null, capabilities: null, infoObserved: false, error: "Probe has not been checked" };
-    const version = liveState.infoObserved ? liveState.version : (stored?.version ?? null);
-    const capabilities = liveState.infoObserved ? liveState.capabilities : (stored?.capabilities ?? null);
-    const metadataObservedAt = liveState.infoObserved ? liveState.checkedAt : iso(stored?.infoObservedAt);
-    const readiness = liveState.ready === true ? "ready" : liveState.ready === false ? "not_ready" : "unknown";
     const selected = active.filter((m) => effectiveRegions(m).includes(definition.id));
-    const blockedAll: ProbeBlocker[] = [];
-    // The scheduler refuses capability-dependent checks on a legacy GET answer with no list.
-    // A missing GET answer is inconclusive unless a stored advertisement is available.
-    if (liveState.infoObserved || stored?.infoObservedAt || capabilities) {
-      for (const m of selected) {
-        const needs = capabilityNeeds(m as unknown as CapabilityInput);
-        for (const need of needs) {
-          if (!capabilities?.includes(need.capability)) blockedAll.push({ monitorId: m.id, monitorName: m.name, monitorType: m.type, reason: need.reason });
-        }
-      }
+    const shortest = selected.length ? Math.min(...selected.map((m) => m.intervalSec)) : 0;
+    const staleAfterMs = Math.max(PROBE_OBSERVATION_STALE_MS, 2 * shortest * 1000);
+    const instances = definition.instances.map((i) => observeInstance(i.id, statusOf.get(`${definition.id}#${i.key}`), live.get(i.id), now, staleAfterMs));
+    const usable = instances.filter((i) => i.state !== "unreachable" && i.state !== "not_ready");
+    const relevant = usable.length ? usable : instances;
+    const blockedAll = selected.flatMap((m): ProbeBlocker[] => missingEverywhere(capabilityNeeds(m as unknown as CapabilityInput), relevant)
+      .map((need) => ({ monitorId: m.id, monitorName: m.name, monitorType: m.type, reason: need.reason })));
+
+    const contacted = relevant.some((i) => i.state !== "new");
+    const stale = contacted && relevant.every((i) => i.stale || i.state === "new");
+    const failing = instances.find((i) => !usable.includes(i));
+    let state: ProbeHealthState, reason: string | null = null;
+    if (!usable.length) {
+      const shown = instances.find((i) => i.state === "not_ready") ?? instances[0];
+      state = shown.state; reason = shown.reason;
     }
-    const blocked = blockedAll.slice(0, MAX_BLOCKED);
-    const selectedMonitors = selected.length;
-    const lastAttemptAt = stored?.lastAttemptAt ?? null;
-    const lastSuccessAt = stored?.lastSuccessAt ?? null;
-    const lastFailureAt = stored?.lastFailureAt ?? null;
-    const lastFailureReason = stored?.lastFailureReason ?? null;
-    const contact = latest(lastAttemptAt, lastSuccessAt);
-    const stale = !!contact && now.getTime() - contact.getTime() > PROBE_OBSERVATION_STALE_MS;
-    const contactFailed = !!lastFailureAt && (!lastSuccessAt || lastFailureAt > lastSuccessAt);
-    let probeState: ProbeHealthState;
-    if (!liveState.reachable) probeState = "unreachable";
-    else if (readiness === "not_ready") probeState = "not_ready";
-    else if (contactFailed) probeState = "unreachable";
-    else if (blockedAll.length) probeState = "unsupported";
-    else if (!lastAttemptAt && !lastSuccessAt) probeState = "new";
-    else if (selectedMonitors === 0) probeState = "idle";
-    else if (stale) probeState = "stale";
-    else if (lastSuccessAt) probeState = "healthy";
-    else probeState = "unknown";
-    const reason = !liveState.reachable
-      ? (liveState.error ?? "Probe unreachable")
-      : readiness === "not_ready"
-        ? (liveState.readyError ?? "Probe is not ready")
-        : contactFailed
-          ? (lastFailureReason ?? "Probe unreachable")
-          : blockedAll.length
-            ? blockedAll[0].reason
-            : null;
+    else if (blockedAll.length) { state = "unsupported"; reason = blockedAll[0].reason; }
+    else if (failing) { state = "degraded"; reason = failing.reason; }
+    else if (!contacted) state = "new";
+    else if (!selected.length) state = "idle";
+    else if (stale) state = "stale";
+    else state = relevant.some((i) => i.state === "healthy") ? "healthy" : "unknown";
+
+    const versions = new Set(instances.map((i) => i.version));
+    const lists = relevant.flatMap((i) => (i.capabilities ? [i.capabilities] : []));
+    const lastFailed = instances.reduce((a, b) => ((b.lastFailureAt ?? "") > (a.lastFailureAt ?? "") ? b : a));
+    const lastAttemptAt = latest(instances.map((i) => i.lastAttemptAt)), lastSuccessAt = latest(instances.map((i) => i.lastSuccessAt));
+    const metadataObservedAt = latest(instances.map((i) => i.metadataObservedAt));
     const w = workloadByRegion.get(definition.id);
     const checks = w?.checks ?? 0;
     const failed = w?.failed ?? 0;
     return {
       region: definition.id,
       name: definition.name,
-      state: probeState,
+      state,
       reason,
-      readiness,
-      version,
-      capabilities,
+      readiness: instances.some((i) => i.readiness === "ready") ? "ready" : instances.every((i) => i.readiness === "not_ready") ? "not_ready" : "unknown",
+      version: versions.size === 1 ? instances[0].version : null,
+      capabilities: lists.length ? [...new Set(lists.flat())] : null,
       metadataObservedAt,
-      lastAttemptAt: iso(lastAttemptAt),
-      lastSuccessAt: iso(lastSuccessAt),
-      lastFailureAt: iso(lastFailureAt),
-      lastFailureReason,
-      live: { checkedAt: liveCheckedAt, reachable: liveState.reachable, error: liveState.error },
-      observedAt: iso(latest(now, lastAttemptAt, lastSuccessAt, stored?.infoObservedAt))!,
+      lastAttemptAt,
+      lastSuccessAt,
+      lastFailureAt: lastFailed.lastFailureAt,
+      lastFailureReason: lastFailed.lastFailureReason,
+      live: {
+        checkedAt: latest(instances.map((i) => i.live.checkedAt))!,
+        reachable: instances.some((i) => i.live.reachable),
+        error: instances.some((i) => i.live.reachable) ? null : instances[0].live.error,
+      },
+      observedAt: latest([now.toISOString(), lastAttemptAt, lastSuccessAt, metadataObservedAt])!,
       stale,
-      selectedMonitors,
+      staleAfterMs,
+      selectedMonitors: selected.length,
       workload: {
         windowSec: Math.round(PROBE_WORKLOAD_WINDOW_MS / 1000),
         checks,
@@ -306,8 +291,9 @@ export function assembleProbeHealth(input: {
         failed,
         lastCheckAt: iso(w?.lastCheckAt ?? null),
       },
-      blocked,
+      blocked: blockedAll.slice(0, MAX_BLOCKED),
       blockedCount: blockedAll.length,
+      instances,
     };
   });
   return {

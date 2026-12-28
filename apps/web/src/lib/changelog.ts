@@ -36,11 +36,52 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "See the region, readiness, version when known, capabilities, last successful and attempted contact, and whether the observation is stale for each probe.", zh: "每个探针都会显示区域、就绪状态、已知版本、能力、最近成功及尝试联系的时间，以及观测是否已过期。" },
       { en: "A failed target check still counts as successful probe contact, and the page explains when an older probe omits a required capability.", zh: "目标检测失败仍算成功联系到探针，旧探针未声明检测所需的能力时会显示原因。" },
       { en: "Recent workload and blockers are scoped to the active project or the all-projects view; endpoint URLs, credentials and target payloads are never returned.", zh: "近期负载和受阻检测只统计当前项目或全部项目视图中的内容；不会返回端点地址、凭据或目标负载。" },
-      { en: "Contact history is kept in a bounded shared record so a restart or another worker keeps reporting at different times without losing newer results.", zh: "联系记录保存在有界的共享记录中，重启或另一个 worker 在不同时间上报时不会覆盖较新的结果。" },
+      { en: "A region with several probes lists each one and shows as degraded when some fail while another still works; contact history survives restarts.", zh: "有多个探针的区域会逐一列出，部分探针故障而仍有探针可用时显示为降级；联系记录在重启后仍会保留。" },
       { en: "Opening the view reads readiness and capability answers only; it never runs a target check, changes a verdict or sends an alert.", zh: "打开该页面只读取就绪状态和能力应答，不会执行目标检测、改变监控结论或发送告警。" },
     ],
     upgrade: { en: "Update remote probes to report their version and readiness; older probes keep working and show their version as unknown.", zh: "请更新远程探针以报告版本和就绪状态；旧版探针仍可继续使用，版本会显示为未知。" },
     link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
+    id: "probe-pools", date: "2026-12-27", edition: "community",
+    title: { en: "Several probes per region", zh: "同一区域支持多个探针" },
+    summary: { en: "A region can now run checks across several probes, with safe replacement and one regional result per run.", zh: "一个区域现在可以在多个探针之间分配检测，支持安全改派，每轮仍只产生一个区域结果。" },
+    points: [
+      { en: "List several probe URLs under one region in PROBE_REGIONS; successive checks spread across ready instances and concurrent work avoids busy ones, while each run still counts once for the region.", zh: "在 PROBE_REGIONS 的同一区域下列出多个探针 URL，连续检测会分摊到就绪实例，并发检测会避开忙碌实例，而每轮仍只按该区域计一次。" },
+      { en: "A probe that cannot be reached before dispatch or refuses the request, including one with the wrong secret, is replaced within the same region and network scope; checks needing newer features only use probes that advertise them.", zh: "在发出检测前无法连接，或拒绝请求（包括密钥不一致）的探针，会由同一区域、同一网络范围内的探针接替；需要新功能的检测只会发给声明支持它的探针。" },
+      { en: "A real target failure is final and is never retried on another probe to look for a passing result; a mutating HTTP or MCP call with an uncertain result after a timeout or gateway error is not replayed, and late answers are ignored.", zh: "真实的目标失败就是最终结果，不会为了找到成功结果而改到其他探针重试；超时或网关异常导致结果不确定时，不会重复发送可能产生副作用的 HTTP 请求或 MCP 调用，迟到的回应会被忽略。" },
+      { en: "Private regions only use their own private probes; when a monitor selects a private region and no selected region answers, the result is inconclusive and names the reason instead of running from the coordinator.", zh: "私有区域只会使用自己的私有探针；监控选择了私有区域而所选区域都没有应答时，结果为无法确定并说明原因，不会改由协调器执行。" },
+    ],
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
+    id: "workspace-retry-scope", date: "2026-12-27", edition: "community",
+    title: { en: "Consistent workspace retries", zh: "工作区创建重试" },
+    summary: { en: "Retrying a workspace creation with the same idempotency key no longer creates a duplicate when no workspace is selected.", zh: "未选择工作区时，使用同一幂等键重试创建请求不会再重复创建工作区。" },
+    points: [
+      { en: "When no workspace is selected, requests consistently use the workspace you joined first.", zh: "未选择工作区时，请求默认使用你最早加入的工作区。" },
+    ],
+  },
+  {
+    id: "monitor-templates", date: "2026-12-27", edition: "community",
+    title: { en: "Monitor templates", zh: "监控模板" },
+    summary: { en: "Start common health checks from reusable templates, then review and edit the finished monitor before creating it.", zh: "从可复用模板开始常见健康检查，创建前可审阅并修改完整监控配置。" },
+    points: [
+      { en: "The dashboard has a Templates picker with OpenUptime readiness and Spring Boot Actuator health examples.", zh: "控制台新增模板选择器，内置 OpenUptime 就绪检查和 Spring Boot Actuator 健康检查示例。" },
+      { en: "REST and MCP expose the same read-only catalog and draft preparation; saving still uses the normal monitor creation permissions, limits and target validation.", zh: "REST 和 MCP 使用同一套只读目录与草稿准备接口；保存仍沿用正常的监控创建权限、套餐限制和目标校验。" },
+      { en: "Share links omit secret inputs and require URLs without credentials, queries or fragments.", zh: "分享链接不包含密钥输入，网址也不能包含凭据、查询参数或片段。" },
+    ],
+    link: { href: "/docs/monitor-templates", label: { en: "Read the monitor template guide", zh: "阅读监控模板指南" } },
+  },
+  {
+    id: "compose-postgresql-19", date: "2026-12-27", edition: "community",
+    title: { en: "PostgreSQL 19 in Compose", zh: "Compose 使用 PostgreSQL 19" },
+    summary: { en: "New Docker Compose deployments start with PostgreSQL 19.", zh: "新部署的 Docker Compose 默认使用 PostgreSQL 19。" },
+    points: [
+      { en: "The database stays in a named volume across container restarts.", zh: "重启容器后，数据库仍保存在命名数据卷中。" },
+    ],
+    upgrade: { en: "Before switching from 18, stop the app, back up the database and restore into a fresh volume on 19. Keep the old volume for rollback.", zh: "从 18 升级前先停止应用并备份数据库，再将备份恢复到 19 的新数据卷。保留旧卷以便回退。" },
+    link: { href: "/docs/backup", label: { en: "Upgrade PostgreSQL", zh: "升级 PostgreSQL" } },
   },
   {
     id: "server-report-retry", date: "2026-12-19", edition: "community",

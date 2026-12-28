@@ -10,6 +10,7 @@ const STATE_LABEL: Record<ProbeHealthItem["state"], string> = {
   new: "New",
   idle: "Idle",
   healthy: "Healthy",
+  degraded: "Degraded",
   stale: "Stale",
   unreachable: "Unreachable",
   not_ready: "Not ready",
@@ -20,6 +21,7 @@ const STATE_CLASS: Record<ProbeHealthItem["state"], string> = {
   new: "unknown",
   idle: "unknown",
   healthy: "up",
+  degraded: "warn",
   stale: "warn",
   unreachable: "down",
   not_ready: "down",
@@ -48,12 +50,26 @@ function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
       {probe.reason && <p className="probe-reason" role="status">{t(probe.reason)}</p>}
       <dl className="kv">
         <div><dt>{t("Readiness")}</dt><dd>{probe.readiness === "ready" ? t("Ready for checks") : probe.readiness === "not_ready" ? t("Not ready") : t("Unknown")}</dd></div>
-        <div><dt>{t("Version")}</dt><dd className="mono">{probe.version ?? t("Unknown")}</dd></div>
+        <div><dt>{t("Version")}</dt><dd className="mono">{probe.version ?? (new Set(probe.instances.map((i) => i.version)).size > 1 ? t("Mixed") : t("Unknown"))}</dd></div>
         <div><dt>{t("Last successful contact")}</dt><dd>{when(probe.lastSuccessAt)}</dd></div>
         <div><dt>{t("Last attempted contact")}</dt><dd>{when(probe.lastAttemptAt)}</dd></div>
         {probe.lastFailureReason && <div><dt>{t("Last failure")}</dt><dd>{t(probe.lastFailureReason)} · {when(probe.lastFailureAt)}</dd></div>}
-        {probe.stale && <div><dt>{t("Observation")}</dt><dd className="warn">{t("Stale observation")}</dd></div>}
+        {probe.state === "stale" && <div><dt>{t("Observation")}</dt><dd className="warn">{t("Stale observation")}</dd></div>}
       </dl>
+      {probe.instances.length > 1 && (
+        <div className="probe-instances">
+          <span className="faint">{t("Probes in this region")}</span>
+          <ul>
+            {probe.instances.map((i) => (
+              <li key={i.id}>
+                <span className="mono">{i.id}</span>
+                <span className={`pill ${STATE_CLASS[i.state]}`}>{t(STATE_LABEL[i.state])}</span>
+                <span className="faint">{t("Version")} {i.version ?? t("Unknown")} · {t("Last successful contact")} {when(i.lastSuccessAt)}{i.reason ? ` · ${t(i.reason)}` : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       <div className="probe-cap">
         <span className="faint">{t("Capabilities")}</span>
         <span className="mono">{capabilityText}</span>
@@ -98,7 +114,7 @@ export default function Probes() {
           <div className="probe-meta">
             <span>{t("Observed")} {since(data.observedAt)}</span>
             <span>{t("Scope")}: {scope?.allProjects ? t("All permitted projects") : t("This project")}</span>
-            <span>{t("Observations older than {n} minutes are shown as stale").replace("{n}", String(Math.round(data.staleAfterMs / 60_000)))}</span>
+            <span>{t("Contact is stale after {n} minutes, or after two check intervals when that is longer").replace("{n}", String(Math.round(data.staleAfterMs / 60_000)))}</span>
           </div>
           {data.probes.length === 0
             ? <EmptyState title={t("No remote probes configured")} description={t("Add probes to PROBE_REGIONS and PROBE_SECRET on the API. The multi-region guide explains how.")} />
