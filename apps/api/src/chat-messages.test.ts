@@ -45,6 +45,7 @@ describe("chat message templates", () => {
   it("localizes state and duration for the workspace language", () => {
     const values = chatTemplateValues(resolved, "zh-CN", link);
     expect(values).toMatchObject({ state: "已恢复", duration: "15分钟", time: "2026-01-01 10:15 UTC" });
+    expect(chatTemplateValues(resolved, "zh-TW" as never, link).duration).toBe("15分鐘");
     expect(chatTemplateValues({ ...opened, slow: true }, "en", link).state).toBe("Slow");
     expect(chatTemplateValues({ ...opened, schemaDrift: true }, "en", link).state).toBe("Schema changed");
   });

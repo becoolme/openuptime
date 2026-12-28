@@ -88,8 +88,10 @@ export type ChatMessageEvent = {
 export const utc = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
 export const duration = (ms: number, lang: Lang = "en") => {
   const m = Math.max(1, Math.round(ms / 60000));
-  const [h, min] = lang === "zh-CN" ? ["小时", "分钟"] : ["h", "min"];
-  const sp = lang === "zh-CN" ? "" : " ";
+  // The hosted edition also has Traditional Chinese; keep its unit wording when that language is present.
+  const traditional = (lang as string) === "zh-TW";
+  const [h, min] = lang === "zh-CN" ? ["小时", "分钟"] : traditional ? ["小時", "分鐘"] : ["h", "min"];
+  const sp = lang === "zh-CN" || traditional ? "" : " ";
   return m < 60 ? `${m}${sp}${min}` : `${Math.floor(m / 60)}${sp}${h}${m % 60 ? ` ${m % 60}${sp}${min}` : ""}`;
 };
 
