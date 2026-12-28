@@ -13,8 +13,10 @@ import {
   type Repo,
   type Scope,
 } from "@openuptime/repo";
+import { log } from "@openuptime/kit/logger";
 import { and, asc, count, desc, eq, gt, gte, isNotNull, isNull, lt, lte, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { type Db, inArray, notInArray, batch, clock, insertWhere, decode } from "./client";
+import { defaultChannelRepo } from "./default-channels";
 import { ensureDefaultProject } from "./writes";
 import * as schema from "./schema";
 import { recordHeartbeatObservation, recordObservation, timeCoverage } from "./coverage";
@@ -177,6 +179,7 @@ export function baseRepo(db: Db) {
           if (["headers", "config", "tags"].includes(key) && typeof value === "string") {
             try { return [key, JSON.parse(value)]; } catch { /* Keep a legacy non-JSON value exportable. */ }
           }
+          if (["enabled", "auto"].includes(key) && typeof value === "number") return [key, value === 1];
           return [key, value];
         }))) as T[];
       };
@@ -206,8 +209,7 @@ export function baseRepo(db: Db) {
     async counts(o, p) {
       const r = await rows<Record<string, number>>(db.all(sql`select
         (select count(*) from monitor where organization_id = ${o} and project_id = ${p}) as monitors,
-        (select count(*) from incident i left join monitor m on m.id = i.monitor_id
-           where i.organization_id = ${o} and i.status <> 'resolved' and (m.project_id = ${p} or i.monitor_id is null)) as incidents,
+        (select count(*) from incident i where i.organization_id = ${o} and i.status <> 'resolved' and i.project_id = ${p}) as incidents,
         (select count(*) from status_page where organization_id = ${o} and project_id = ${p}) as "status-pages",
         (select count(*) from alert_channel where organization_id = ${o} and (project_id = ${p} or project_id is null)) as alerting`));
       return r[0] as never;
@@ -236,9 +238,15 @@ export function baseRepo(db: Db) {
       for (const id of ids) await db.delete(schema.organization).where(eq(schema.organization.id, id));
     },
     async createPersonalWorkspace(w) {
-      await db.insert(schema.organization).values({ id: w.id, name: w.name, slug: w.slug, createdAt: new Date() });
-      await db.insert(schema.member).values({ id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: new Date() });
-      await ensureDefaultProject(db, w.id);
+      const at = new Date();
+      // one batch, so a failed step leaves no workspace without an owner behind
+      await batch(db, [
+        insertWhere(schema.organization, { id: w.id, name: w.name, slug: w.slug, createdAt: at }),
+        insertWhere(schema.member, { id: crypto.randomUUID(), organizationId: w.id, userId: w.ownerId, role: "owner", createdAt: at }),
+        insertWhere(schema.project, { organizationId: w.id, name: "Default" }),
+      ]);
+      // alerts need somewhere to go from the first monitor on: the owner's own address, when it is verified
+      await defaultChannelRepo(db).addDefaultEmailChannels({ orgId: w.id }).catch((e) => log.error("default email channel failed", e));
     },
     async preferredWorkspace(userId) {
       const mine = await db
@@ -748,8 +756,8 @@ export function baseRepo(db: Db) {
             eq(schema.alertChannel.organizationId, orgId),
             o.withDisabled ? undefined : eq(schema.alertChannel.enabled, true),
             o.channelIds.length ? inArray(schema.alertChannel.id, o.channelIds) : undefined,
-            // without an explicit list, only the monitor's own project (plus any workspace-wide legacy channel) is alerted
-            !o.channelIds.length && o.projectId ? or(eq(schema.alertChannel.projectId, o.projectId), isNull(schema.alertChannel.projectId)) : undefined,
+            // only the monitor's own project (plus workspace-wide channels) is alerted, whether or not channels were named
+            o.projectId ? or(eq(schema.alertChannel.projectId, o.projectId), isNull(schema.alertChannel.projectId)) : undefined,
           ),
         ),
     channelsByIds: (orgId, ids) =>

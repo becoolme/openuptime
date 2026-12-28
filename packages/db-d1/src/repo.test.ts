@@ -20,6 +20,35 @@ describe("D1 storage", () => {
   it("applies migrations once", async () => {
     expect(await migrate(test.binding)).toEqual([]);
   });
+  it("creates a personal workspace whole or not at all, with an email channel for a verified owner", async () => {
+    const person = async (id: string, emailVerified: boolean) => { await test.db.insert(s.user).values({ id, name: "T", email: `${id}@example.test`, emailVerified }); };
+    const channels = (id: string) => test.db.select().from(s.alertChannel).where(eq(s.alertChannel.organizationId, id));
+    await expect(test.repo.createPersonalWorkspace({ id: "no-owner", name: "W", slug: "no-owner", ownerId: "missing" })).rejects.toThrow();
+    expect(await test.db.select().from(s.organization).where(eq(s.organization.id, "no-owner"))).toHaveLength(0);
+    expect(await test.db.select().from(s.project).where(eq(s.project.organizationId, "no-owner"))).toHaveLength(0);
+    await person("verified", true); await person("unverified", false);
+    await test.repo.createPersonalWorkspace({ id: "ws-verified", name: "W", slug: "ws-verified", ownerId: "verified" });
+    const list = await channels("ws-verified");
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ type: "email", projectId: null, enabled: true, autoEnable: true, config: { to: "verified@example.test" } });
+    await test.repo.createPersonalWorkspace({ id: "ws-unverified", name: "W", slug: "ws-unverified", ownerId: "unverified" });
+    expect(await channels("ws-unverified")).toHaveLength(0);
+    await test.db.update(s.user).set({ emailVerified: true }).where(eq(s.user.id, "unverified"));
+    expect(await test.repo.addDefaultEmailChannels({ ownerId: "unverified" })).toBe(1);
+    expect(await test.repo.addDefaultEmailChannels({ ownerId: "unverified" })).toBe(0);
+    const data = await test.repo.exportAccount("verified") as { workspaces: { id: string; channels: { enabled: unknown }[] }[] };
+    expect(data.workspaces.find((w) => w.id === "ws-verified")!.channels[0].enabled).toBe(true);
+  });
+  it("keeps incident counts and alert channels inside their project", async () => {
+    const id = "two-projects"; await test.db.insert(s.organization).values({ id, name: id, slug: id, createdAt: new Date() });
+    const [a, b] = await test.db.insert(s.project).values([{ organizationId: id, name: "A" }, { organizationId: id, name: "B" }]).returning();
+    await test.db.insert(s.incident).values({ organizationId: id, projectId: a.id, monitorId: null, title: "Manual", number: 1 });
+    expect((await test.repo.counts(id, a.id)).incidents).toBe(1);
+    expect((await test.repo.counts(id, b.id)).incidents).toBe(0);
+    const [other] = await test.db.insert(s.alertChannel).values({ organizationId: id, projectId: b.id, type: "webhook", name: "B", config: { url: "https://example.com/h" } }).returning();
+    expect(await test.repo.channelsToAlert(id, { channelIds: [other.id], projectId: a.id })).toEqual([]);
+    expect(await test.repo.channelsToAlert(id, { channelIds: [other.id], projectId: b.id })).toHaveLength(1);
+  });
   it("creates one default project under concurrent first requests", async () => {
     const id = "first-use"; await test.db.insert(s.organization).values({ id, name: id, slug: id, createdAt: new Date() });
     const ids = await Promise.all(Array.from({ length: 6 }, () => test.repo.resolveProject(id)));

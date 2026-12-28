@@ -219,6 +219,9 @@ importers:
 
   packages/db-d1:
     dependencies:
+      '@openuptime/kit':
+        specifier: workspace:*
+        version: link:../kit
       '@openuptime/repo':
         specifier: workspace:*
         version: link:../repo
