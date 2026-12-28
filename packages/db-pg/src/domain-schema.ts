@@ -591,3 +591,68 @@ export const idempotencyKey = pgTable(
   (t) => [uniqueIndex("idempotency_key_unique").on(t.scope, t.organizationId, t.method, t.path, t.key), index("idempotency_key_created_idx").on(t.createdAt)],
 );
 
+
+/**
+ * A probe that polls the API over an outbound HTTPS connection to claim checks for a private region. It belongs to one
+ * project: its region and credential can only receive that project's jobs. A revoked row stays for connection history.
+ */
+export const enrolledProbe = pgTable(
+  "enrolled_probe",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: requiredProjectRef(),
+    name: text("name").notNull(),
+    /** Region id monitors in its project select; private to that project while active. */
+    region: text("region").notNull(),
+    /** SHA-256 of the bearer token; the token itself is only shown once at enrollment or rotation. */
+    tokenHash: text("token_hash").notNull(),
+    tokenHint: text("token_hint").notNull(),
+    capabilities: jsonb("capabilities").$type<string[]>().notNull().default([]),
+    version: text("version").notNull().default(""),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    lastClaimAt: timestamp("last_claim_at", { withTimezone: true }),
+    lastResultAt: timestamp("last_result_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("enrolled_probe_token_idx").on(t.tokenHash),
+    uniqueIndex("enrolled_probe_region_active_idx").on(t.region).where(sql`${t.revokedAt} is null`),
+    index("enrolled_probe_org_project_idx").on(t.organizationId, t.projectId),
+    foreignKey({ name: "enrolled_probe_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/**
+ * One check leased to an enrolled probe. A lease is time-limited; an expired lease may be claimed again, while a
+ * result is accepted only for the current lease before expiry. The payload is cleared once the job finishes so
+ * monitor headers and bodies are not kept longer than needed.
+ */
+export const probeJob = pgTable(
+  "probe_job",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    probeId: uuid("probe_id").notNull().references(() => enrolledProbe.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id").notNull(),
+    projectId: requiredProjectRef(),
+    monitorId: uuid("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
+    region: text("region").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    state: text("state").$type<"pending" | "leased" | "completed" | "expired" | "cancelled">().notNull().default("pending"),
+    leaseToken: uuid("lease_token"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    result: jsonb("result").$type<Record<string, unknown> | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("probe_job_claim_idx").on(t.probeId, t.state, t.leaseUntil),
+    index("probe_job_expiry_idx").on(t.expiresAt),
+    foreignKey({ name: "probe_job_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);

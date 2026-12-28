@@ -14,6 +14,7 @@ import Alerting from "./Alerting";
 import Maintenance from "./Maintenance";
 import Servers from "./Servers";
 import ServerDetail from "./ServerDetail";
+import Probes from "./Probes";
 import Team from "./Team";
 import Account from "./Account";
 import ApiKeys from "./ApiKeys";
@@ -55,6 +56,7 @@ function View({ name, params, title }: { name: string; params: string[]; title: 
     case "MonitorDetail": return <MonitorDetail id={params[0]} />;
     case "Servers": return <Servers />;
     case "ServerDetail": return <ServerDetail id={params[0]} />;
+    case "Probes": return <Probes />;
     case "Incidents": return <Incidents />;
     case "IncidentDetail": return <IncidentDetail id={params[0]} />;
     case "StatusPages": return <StatusPages />;

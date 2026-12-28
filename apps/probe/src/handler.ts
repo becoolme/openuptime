@@ -128,7 +128,7 @@ async function sameSecret(given: string | null, expected: string): Promise<boole
  * adapters around it differ. Nothing here depends on where it runs, so the region a result comes from is the place the
  * function is deployed to.
  */
-export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string }): Promise<Response> {
+export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string; outbound?: boolean }): Promise<Response> {
   // Liveness is process-only. Readiness is "can accept signed checks": without a secret this probe refuses every
   // check, so it must not report ready. They are answered at the root (the Node server) and under a Vercel region
   // function (/api/probe/<region>/live); a plain GET elsewhere keeps answering the capability list the scheduler
@@ -136,9 +136,9 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   const path = new URL(req.url).pathname;
   const at = (name: string) => path === `/${name}` || new RegExp(`^/api/probe/[A-Za-z0-9_-]+/${name}$`).test(path);
   if (req.method === "GET" && at("live")) return json(200, { ok: true, region: o.region ?? null });
-  if (req.method === "GET" && at("ready")) return o.secret
-    ? json(200, { ok: true, ready: true, region: o.region ?? null })
-    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET configured" });
+  if (req.method === "GET" && at("ready")) return o.secret || o.outbound
+    ? json(200, { ok: true, ready: true, region: o.region ?? null, ...(o.outbound ? { outbound: true } : {}) })
+    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET or PROBE_TOKEN configured" });
   if (req.method === "GET" && at("metrics")) {
     if (!o.secret || !(await sameSecret(req.headers.get("authorization"), `Bearer ${o.secret}`))) {
       return json(401, { error: "Send the probe secret as a bearer token" });

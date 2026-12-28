@@ -1,0 +1,328 @@
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer as createTcpServer, type AddressInfo } from "node:net";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { getRequestListener } from "@hono/node-server";
+import { openDatabase } from "@openuptime/db-pg";
+import type { Database } from "@openuptime/repo";
+import { createApp } from "./app";
+import { configureNetGuard } from "./netguard";
+import { OutboundProbe } from "../../probe/src/outbound";
+import { parseTargetPolicy } from "../../probe/src/target-policy";
+
+// Runs only when TEST_DATABASE_URL points at a database (shared with the other end-to-end tests).
+const url = process.env.TEST_DATABASE_URL;
+const silent = { info() {}, warn() {}, error() {} } as never;
+
+describe.skipIf(!url)("outbound private probes", () => {
+  let admin: Database;
+  let server: ReturnType<typeof createHttpServer>;
+  let origin = "";
+  let app: ReturnType<typeof createApp>;
+  let env: Record<string, unknown>;
+  let httpTarget: ReturnType<typeof createHttpServer>;
+  let tcpTarget: ReturnType<typeof createTcpServer>;
+  let httpBase = "";
+  let tcpPort = 0;
+  let tcpHits = 0;
+  const hits = new Map<string, number>();
+
+  beforeAll(async () => {
+    admin = openDatabase(url!, { max: 2 });
+    await admin.migrate();
+    httpTarget = createHttpServer((req, res) => {
+      const path = req.url ?? "/";
+      hits.set(path, (hits.get(path) ?? 0) + 1);
+      if (path === "/fail") { res.statusCode = 503; res.end("down"); return; }
+      if (path === "/echo-auth") { res.statusCode = 500; res.end(`upstream saw ${req.headers.authorization ?? ""}`); return; }
+      res.statusCode = 200;
+      res.end("ok");
+    });
+    await new Promise<void>((resolve) => httpTarget.listen(0, "127.0.0.1", resolve));
+    httpBase = `http://127.0.0.1:${(httpTarget.address() as AddressInfo).port}`;
+    tcpTarget = createTcpServer((socket) => { tcpHits++; socket.end(); });
+    await new Promise<void>((resolve) => tcpTarget.listen(0, "127.0.0.1", resolve));
+    tcpPort = (tcpTarget.address() as AddressInfo).port;
+
+    let listener: (req: IncomingMessage, res: ServerResponse) => void = (_req, res) => { res.statusCode = 503; res.end(); };
+    server = createHttpServer((req, res) => listener(req, res));
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    env = {
+      DATABASE_URL: url, BETTER_AUTH_SECRET: "x".repeat(64), BETTER_AUTH_URL: origin, WEB_ORIGIN: origin,
+      CRON_SECRET: "cron-secret", ALLOW_PRIVATE_TARGETS: "true",
+    };
+    app = createApp(openDatabase);
+    const hono = getRequestListener((req) => app.fetch(req, env as never));
+    listener = hono;
+    // the outbound runner's own check uses the same private-target policy a probe operator would configure
+    configureNetGuard({ ALLOW_PRIVATE_TARGETS: "true" });
+  });
+
+  afterAll(async () => {
+    configureNetGuard({});
+    await new Promise<void>((resolve) => server?.close(() => resolve()));
+    await new Promise<void>((resolve) => httpTarget?.close(() => resolve()));
+    tcpTarget?.close();
+    await admin?.close(0);
+  });
+
+  async function signUp() {
+    const email = `probe-${Date.now()}-${Math.random().toString(36).slice(2)}@example.com`;
+    const res = await fetch(`${origin}/api/auth/sign-up/email`, {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ email, password: "correct horse battery", name: "Ada" }),
+    });
+    const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const call = async (method: string, path: string, body?: unknown, headers: Record<string, string> = {}) => {
+      const r = await fetch(`${origin}/api${path}`, { method, headers: { cookie, "content-type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+      return { status: r.status, body: (await r.json().catch(() => null)) as any };
+    };
+    const me = (await call("GET", "/me")).body;
+    return { call, orgId: me.organization.id as string, projectId: me.projectId as string };
+  }
+
+  async function waitFor<T>(fn: () => Promise<T | null | undefined | false>, timeoutMs = 8000): Promise<T> {
+    const started = Date.now();
+    for (;;) {
+      const v = await fn();
+      if (v) return v;
+      if (Date.now() - started > timeoutMs) throw new Error("timed out waiting for condition");
+      await new Promise((r) => setTimeout(r, 40));
+    }
+  }
+
+  const claim = (token: string, body: Record<string, unknown> = {}) =>
+    fetch(`${origin}/api/probe/claim`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+  const submit = (token: string, jobId: string, leaseToken: string, result: unknown) =>
+    fetch(`${origin}/api/probe/jobs/${jobId}/result`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ leaseToken, result }) });
+
+  const payload = () => ({ type: "http", target: `${httpBase}/ok`, method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", expectedLocation: null, headers: {}, wsMessage: null, requestBody: null });
+
+  it("enrolls a probe, runs private HTTP GET and TCP checks, and treats a disconnected private region as inconclusive", async () => {
+    const { call, orgId, projectId } = await signUp();
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const region = `office-${suffix}`;
+    const enrolled = await call("POST", "/probes", { name: "Office network", region });
+    expect(enrolled.status).toBe(201);
+    expect(enrolled.body.token).toMatch(/^oup_[a-f0-9]{64}$/);
+    expect(enrolled.body.probe).toMatchObject({ name: "Office network", region, connection: "disconnected" });
+    const token = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+
+    const listed = await call("GET", "/probes");
+    expect(JSON.stringify(listed.body)).not.toContain(token);
+    const regions = await call("GET", "/regions");
+    expect(regions.body.regions).toEqual(expect.arrayContaining([expect.objectContaining({ id: region, private: true, outbound: true })]));
+
+    const httpMonitor = await call("POST", "/monitors", { name: "Internal web", type: "http", target: `${httpBase}/ok`, regions: [region], failureThreshold: 1 });
+    expect(httpMonitor.status).toBe(201);
+    const postMonitor = await call("POST", "/monitors", { name: "Internal post", type: "http", target: `${httpBase}/ok`, method: "POST", regions: [region] });
+    expect(postMonitor.status).toBe(400);
+    expect(postMonitor.body.code).toBe("regions_not_supported");
+    const mixed = await call("POST", "/monitors", { name: "Mixed", type: "http", target: `${httpBase}/ok`, regions: [region, "auto"] });
+    expect(mixed.status).toBe(400);
+    expect(mixed.body.code).toBe("regions_mixed_private");
+    const tcpMonitor = await call("POST", "/monitors", { name: "Internal tcp", type: "tcp", target: `127.0.0.1:${tcpPort}`, regions: [region], failureThreshold: 1 });
+    expect(tcpMonitor.status).toBe(201);
+
+    const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 2, pollMs: 30, log: silent });
+    const started = runner.start();
+    try {
+      await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+
+      const httpCheck = await call("POST", `/monitors/${httpMonitor.body.id}/check`);
+      expect(httpCheck.status).toBe(200);
+      expect(httpCheck.body).toEqual({ ok: true });
+      const httpDetail = await call("GET", `/monitors/${httpMonitor.body.id}`);
+      expect(httpDetail.body.results[0]).toMatchObject({ region, ok: true, statusCode: 200 });
+      expect(httpDetail.body.status).toBe("up");
+
+      const tcpCheck = await call("POST", `/monitors/${tcpMonitor.body.id}/check`);
+      expect(tcpCheck.status).toBe(200);
+      const tcpDetail = await call("GET", `/monitors/${tcpMonitor.body.id}`);
+      expect(tcpDetail.body.results[0]).toMatchObject({ region, ok: true });
+
+      // a genuine target failure from a connected probe follows normal thresholds
+      const failing = await call("POST", "/monitors", { name: "Internal failing", type: "http", target: `${httpBase}/fail`, regions: [region], failureThreshold: 2 });
+      expect(failing.status).toBe(201);
+      expect((await call("POST", `/monitors/${failing.body.id}/check`)).status).toBe(200);
+      expect((await call("POST", `/monitors/${failing.body.id}/check`)).status).toBe(200);
+      const failingDetail = await call("GET", `/monitors/${failing.body.id}`);
+      expect(failingDetail.body.status).toBe("down");
+      expect(failingDetail.body.results).toHaveLength(2);
+      expect(failingDetail.body.results.every((r: { ok: boolean; region: string }) => !r.ok && r.region === region)).toBe(true);
+      const incidents = await call("GET", "/incidents");
+      expect(incidents.body.some((i: { monitorId: string }) => i.monitorId === failing.body.id)).toBe(true);
+
+      // disconnect (last seen older than the connection window): inconclusive, nothing recorded, coordinator not retried
+      runner.stop();
+      await started;
+      await admin.repo.touchEnrolledProbe(probeId, { at: new Date(Date.now() - 60_000), capabilities: [], version: "" });
+      await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "disconnected");
+      const before = hits.get("/ok") ?? 0;
+      const offline = await call("POST", `/monitors/${httpMonitor.body.id}/check`);
+      expect(offline.status).toBe(502);
+      expect(offline.body.code).toBe("probe_unreachable");
+      expect(hits.get("/ok")).toBe(before);
+      const stillOne = await call("GET", `/monitors/${httpMonitor.body.id}`);
+      expect(stillOne.body.results).toHaveLength(1);
+
+      // reconnect: the probe polls again and checks succeed
+      const restarted = new OutboundProbe({ apiUrl: origin, token, concurrency: 2, pollMs: 30, log: silent });
+      const again = restarted.start();
+      try {
+        await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+        expect((await call("POST", `/monitors/${httpMonitor.body.id}/check`)).status).toBe(200);
+        const reconnected = await call("GET", `/monitors/${httpMonitor.body.id}`);
+        expect(reconnected.body.results).toHaveLength(2);
+      } finally {
+        restarted.stop();
+        await again;
+      }
+    } finally {
+      runner.stop();
+      await started;
+    }
+    expect(orgId).toBeTruthy();
+    expect(projectId).toBeTruthy();
+  });
+
+  it("restricts targets locally and keeps jobs inside the probe's project", async () => {
+    const { call, orgId, projectId } = await signUp();
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const regionA = `office-a-${suffix}`;
+    const enrolledA = await call("POST", "/probes", { name: "Office A", region: regionA });
+    expect(enrolledA.status).toBe(201);
+    const tokenA = enrolledA.body.token as string;
+    const probeAId = enrolledA.body.probe.id as string;
+
+    const otherProject = await call("POST", "/projects", { name: "Other" });
+    expect(otherProject.status).toBe(201);
+    const projectB = otherProject.body.id as string;
+    const otherCall = (method: string, path: string, body?: unknown) => call(method, path, body, { "x-project-id": projectB });
+    expect((await otherCall("GET", "/regions")).body.regions.map((r: { id: string }) => r.id)).not.toContain(regionA);
+    expect((await otherCall("POST", "/monitors", { name: "Cross", type: "http", target: `${httpBase}/ok`, regions: [regionA] })).status).toBe(400);
+
+    const regionB = `office-b-${suffix}`;
+    const enrolledB = await otherCall("POST", "/probes", { name: "Office B", region: regionB });
+    expect(enrolledB.status).toBe(201);
+    const tokenB = enrolledB.body.token as string;
+    const probeBId = enrolledB.body.probe.id as string;
+    const jobB = await admin.repo.createProbeJob({ probeId: probeBId, organizationId: orgId, projectId: projectB, monitorId: null, region: regionB, payload: payload(), expiresAt: new Date(Date.now() + 30_000) });
+
+    // probe A cannot see or answer project B's job
+    const claimedA = await (await claim(tokenA, { limit: 10 })).json() as { jobs: { id: string }[] };
+    expect(claimedA.jobs.map((j) => j.id)).not.toContain(jobB.id);
+    expect((await submit(tokenA, jobB.id, "11111111-1111-1111-1111-111111111111", { ok: true })).status).toBe(404);
+
+    const claimedB = await (await claim(tokenB, { limit: 1 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(claimedB.jobs[0].id).toBe(jobB.id);
+    expect((await submit(tokenA, jobB.id, claimedB.jobs[0].leaseToken, { ok: true })).status).toBe(404);
+    expect((await submit(tokenB, jobB.id, claimedB.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 3 })).status).toBe(200);
+
+    // a revoked probe receives no more jobs and cannot submit an accepted result
+    const jobA = await admin.repo.createProbeJob({ probeId: probeAId, organizationId: orgId, projectId, monitorId: null, region: regionA, payload: payload(), expiresAt: new Date(Date.now() + 30_000) });
+    const claimA = await (await claim(tokenA, { limit: 1 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(claimA.jobs[0].id).toBe(jobA.id);
+    expect((await call("DELETE", `/probes/${probeAId}`)).status).toBe(204);
+    const afterRevoke = await claim(tokenA, { limit: 1 });
+    expect(afterRevoke.status).toBe(401);
+    expect(await afterRevoke.json()).toMatchObject({ code: "invalid_probe_token" });
+    expect((await submit(tokenA, jobA.id, claimA.jobs[0].leaseToken, { ok: true })).status).toBe(401);
+    expect((await admin.repo.probeJob(jobA.id))?.state).toBe("expired");
+    const revokedRow = await admin.query<{ payload: unknown }>("select payload from probe_job where id = $1", [jobA.id]);
+    expect(revokedRow[0].payload).toEqual({});
+
+    // local target allowlist: a job for another port is refused without touching the target
+    hits.clear();
+    tcpHits = 0;
+    const policy = parseTargetPolicy(`127.0.0.1:${new URL(httpBase).port}`);
+    const runner = new OutboundProbe({ apiUrl: origin, token: tokenB, concurrency: 1, pollMs: 20, policy, log: silent });
+    const started = runner.start();
+    try {
+      await waitFor(async () => (await otherCall("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeBId)?.connection === "connected");
+      const tcpMonitor = await otherCall("POST", "/monitors", { name: "Denied tcp", type: "tcp", target: `127.0.0.1:${tcpPort}`, regions: [regionB] });
+      expect(tcpMonitor.status).toBe(201);
+      const refused = await otherCall("POST", `/monitors/${tcpMonitor.body.id}/check`);
+      expect(refused.status).toBe(502);
+      expect(refused.body.code).toBe("probe_unreachable");
+      expect(tcpHits).toBe(0);
+      expect((await otherCall("GET", `/monitors/${tcpMonitor.body.id}`)).body.results).toHaveLength(0);
+    } finally {
+      runner.stop();
+      await started;
+    }
+  });
+
+  it("rejects duplicate and stale results and lets a new lease reclaim an expired one", async () => {
+    const { call, orgId, projectId } = await signUp();
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const region = `lease-${suffix}`;
+    const enrolled = await call("POST", "/probes", { name: "Lease", region });
+    const token = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+    const makeJob = (expiresAt: Date) => admin.repo.createProbeJob({ probeId, organizationId: orgId, projectId, monitorId: null, region, payload: payload(), expiresAt });
+
+    const job1 = await makeJob(new Date(Date.now() + 30_000));
+    const claim1 = await (await claim(token, { limit: 1, leaseSec: 5 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(claim1.jobs[0].id).toBe(job1.id);
+    expect((await submit(token, job1.id, claim1.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 4 })).status).toBe(200);
+    const duplicate = await submit(token, job1.id, claim1.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 4 });
+    expect(duplicate.status).toBe(409);
+    expect(await duplicate.json()).toMatchObject({ code: "duplicate_result" });
+
+    const job2 = await makeJob(new Date(Date.now() + 30_000));
+    const firstLease = await (await claim(token, { limit: 1, leaseSec: 1 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(firstLease.jobs[0].id).toBe(job2.id);
+    await new Promise((r) => setTimeout(r, 1100));
+    const secondLease = await (await claim(token, { limit: 1, leaseSec: 5 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(secondLease.jobs[0].id).toBe(job2.id);
+    expect(secondLease.jobs[0].leaseToken).not.toBe(firstLease.jobs[0].leaseToken);
+    const stale = await submit(token, job2.id, firstLease.jobs[0].leaseToken, { ok: true });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "stale_lease" });
+    expect((await submit(token, job2.id, secondLease.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 5 })).status).toBe(200);
+    expect((await submit(token, job2.id, secondLease.jobs[0].leaseToken, { ok: true })).status).toBe(409);
+
+    const job3 = await makeJob(new Date(Date.now() + 800));
+    const third = await (await claim(token, { limit: 1, leaseSec: 5 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(third.jobs[0].id).toBe(job3.id);
+    await new Promise((r) => setTimeout(r, 900));
+    const expired = await submit(token, job3.id, third.jobs[0].leaseToken, { ok: true });
+    expect(expired.status).toBe(410);
+    expect(await expired.json()).toMatchObject({ code: "job_expired" });
+  });
+
+  it("redacts credentials from results, incidents and finished jobs", async () => {
+    const { call, orgId } = await signUp();
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const region = `redact-${suffix}`;
+    const enrolled = await call("POST", "/probes", { name: "Redaction", region });
+    const token = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+    const secret = "super-secret-probe-credential-12345";
+    const monitor = await call("POST", "/monitors", {
+      name: "Echo auth", type: "http", target: `${httpBase}/echo-auth`, regions: [region], failureThreshold: 1, headers: { authorization: `Bearer ${secret}` },
+    });
+    expect(monitor.status).toBe(201);
+    const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 1, pollMs: 20, log: silent });
+    const started = runner.start();
+    try {
+      await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+      expect((await call("POST", `/monitors/${monitor.body.id}/check`)).status).toBe(200);
+    } finally {
+      runner.stop();
+      await started;
+    }
+    const detail = await call("GET", `/monitors/${monitor.body.id}`);
+    expect(JSON.stringify(detail.body.results)).not.toContain(secret);
+    const incidents = await call("GET", "/incidents");
+    expect(JSON.stringify(incidents.body)).not.toContain(secret);
+    const stored = await admin.query<{ payload: unknown; result: unknown }>("select payload, result from probe_job where probe_id = $1", [probeId]);
+    expect(stored).toHaveLength(1);
+    expect(stored[0].payload).toEqual({});
+    expect(JSON.stringify(stored[0].result)).not.toContain(secret);
+    expect(JSON.stringify((await call("GET", "/probes")).body)).not.toContain(secret);
+    expect(orgId).toBeTruthy();
+  });
+});

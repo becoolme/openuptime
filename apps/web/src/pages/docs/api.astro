@@ -206,6 +206,8 @@ const groups: Group[] = [
         <tr><td>Projects: create, rename, or delete</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
         <tr><td>Servers: rename, replace tags, or change the report interval</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
         <tr><td>Servers: read or rotate the agent key, create an install command, or delete a server</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
+        <tr><td>Probes: read enrolled outbound probes and their connection state</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
+        <tr><td>Probes: enroll, rotate the token of, or revoke an outbound probe</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
         <tr><td>Workspace settings and default alerting rules</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
         <tr><td>Read the workspace list, own profile and active workspace metadata, usage, counts and available regions</td><td>Yes</td><td>Yes</td><td>Yes; workspace and project listings are limited to the credential's grant</td></tr>
         <tr><td>Own push devices</td><td>Yes</td><td>Yes</td><td>Yes; they belong to the user, not to a project</td></tr>
@@ -328,6 +330,8 @@ contentType  the body's media type when a template is set (default "application/
         <tr><td>项目：创建、重命名或删除</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
         <tr><td>服务器：重命名、替换标签或修改上报间隔</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
         <tr><td>服务器：读取或轮换 Agent 密钥、生成安装命令或删除服务器</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
+        <tr><td>探针：读取已登记的出站探针及其连接状态</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
+        <tr><td>探针：登记出站探针、轮换令牌或撤销探针</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
         <tr><td>工作区设置和默认告警规则</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
         <tr><td>读取工作区列表、自己的资料和当前工作区元数据、用量、计数和可用区域</td><td>可以</td><td>可以</td><td>可以；工作区和项目列表按凭证授权范围过滤</td></tr>
         <tr><td>自己的推送设备</td><td>可以</td><td>可以</td><td>可以；设备属于用户，不属于项目</td></tr>

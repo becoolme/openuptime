@@ -651,6 +651,59 @@ export interface ServerMetricPoint {
   load1: number;
 }
 
+// ── outbound probes (enrolled by a project, polling for private-network jobs) ─────────────────────────────
+export interface EnrolledProbe {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  name: string;
+  region: string;
+  tokenHint: string;
+  capabilities: string[];
+  version: string;
+  lastSeenAt: Date | null;
+  lastClaimAt: Date | null;
+  lastResultAt: Date | null;
+  lastError: string | null;
+  createdAt: Date;
+  rotatedAt: Date | null;
+  revokedAt: Date | null;
+}
+export type NewEnrolledProbe = Pick<EnrolledProbe, "organizationId" | "projectId" | "name" | "region" | "tokenHint"> & { tokenHash: string };
+export type ProbeJobState = "pending" | "leased" | "completed" | "expired" | "cancelled";
+/** The bounded outcome a probe may submit for a job; never carries raw response bodies or credentials beyond diagnostics. */
+export type ProbeJobOutcome = {
+  ok: boolean;
+  statusCode?: number;
+  latencyMs?: number;
+  error?: string;
+  inconclusive?: boolean;
+  degraded?: boolean;
+  diagnosis?: CheckDiagnosis;
+  steps?: ApiStepResult[];
+  fieldValues?: Record<string, FieldValue>;
+};
+export interface ProbeJob {
+  id: string;
+  probeId: string;
+  organizationId: string;
+  projectId: string;
+  monitorId: string | null;
+  region: string;
+  payload: Record<string, unknown>;
+  state: ProbeJobState;
+  leaseToken: string | null;
+  leaseUntil: Date | null;
+  attempts: number;
+  expiresAt: Date;
+  result: ProbeJobOutcome | null;
+  createdAt: Date;
+  completedAt: Date | null;
+}
+export type NewProbeJob = Pick<ProbeJob, "probeId" | "organizationId" | "projectId" | "monitorId" | "region" | "payload" | "expiresAt">;
+export type ProbeJobCompletion = "accepted" | "duplicate" | "stale" | "expired" | "revoked" | "not_found";
+export type ProbeJobSnapshot = Pick<ProbeJob, "id" | "probeId" | "state" | "result" | "expiresAt" | "leaseUntil">;
+
 export interface Repo {
   // ── workspaces, users, projects ──────────────────────────────────────────────
   isMember(userId: string, orgId: string): Promise<boolean>;
@@ -1003,6 +1056,34 @@ export interface Repo {
   deleteServer(orgId: string, projectId: string, id: string): Promise<Server | null>;
   /** Chart points since `from`, averaged per `stepSec` bucket, oldest first. */
   serverMetrics(serverId: string, from: Date, stepSec: number): Promise<ServerMetricPoint[]>;
+
+  // ── outbound probes ──────────────────────────────────────────────────────────
+  /** Enrolled probes of one project, or of several for the "All projects" view, revoked ones included. */
+  listEnrolledProbes(orgId: string, projectId: string | string[]): Promise<EnrolledProbe[]>;
+  /** Registers a probe; null when its region is already in use by an active probe or its token hash collides. */
+  createEnrolledProbe(input: NewEnrolledProbe): Promise<EnrolledProbe | null>;
+  enrolledProbe(orgId: string, id: string, scope: Scope): Promise<EnrolledProbe | null>;
+  /** A probe by its project's region. Revoked rows are only returned with `includeRevoked`. */
+  enrolledProbeByRegion(orgId: string, projectId: string, region: string, options?: { includeRevoked?: boolean }): Promise<EnrolledProbe | null>;
+  /** The active probe the token belongs to, or null for an unknown, rotated or revoked token. */
+  enrolledProbeByTokenHash(tokenHash: string): Promise<EnrolledProbe | null>;
+  revokeEnrolledProbe(orgId: string, id: string, scope: Scope, now?: Date): Promise<EnrolledProbe | null>;
+  rotateEnrolledProbeToken(orgId: string, id: string, scope: Scope, tokenHash: string, tokenHint: string, now?: Date): Promise<EnrolledProbe | null>;
+  /** Records a claim/heartbeat from a probe and its advertised capabilities. Returns false when it was revoked meanwhile. */
+  touchEnrolledProbe(probeId: string, info: { at: Date; capabilities: string[]; version: string; claimed?: boolean }): Promise<boolean>;
+  /** Records a result or refusal from a probe; never fails a check when the probe was revoked meanwhile. */
+  recordEnrolledProbeResult(probeId: string, info: { at: Date; error?: string | null }): Promise<void>;
+  createProbeJob(input: NewProbeJob): Promise<ProbeJob>;
+  /** Leases pending jobs or jobs whose lease expired, up to `limit`, for this probe only. */
+  claimProbeJobs(probeId: string, limit: number, leaseSec: number, now?: Date): Promise<ProbeJob[]>;
+  /**
+   * Accepts a result only from the current lease of an unexpired job of an active probe. A duplicate answer, an old
+   * lease token, an expired lease/job, a revoked probe and an unknown/wrong-probe job are all refused distinctly.
+   */
+  completeProbeJob(input: { probeId: string; jobId: string; leaseToken: string; result: ProbeJobOutcome; now?: Date }): Promise<ProbeJobCompletion>;
+  probeJob(jobId: string): Promise<ProbeJobSnapshot | null>;
+  /** Cancels a job the coordinator no longer waits for and clears its payload; late results are refused. */
+  expireProbeJob(jobId: string, now?: Date): Promise<void>;
 
   // ── idempotency ──────────────────────────────────────────────────────────────────
   /**

@@ -29,6 +29,19 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "outbound-private-probes", date: "2026-12-27", edition: "community",
+    title: { en: "Monitor private networks with outbound probes", zh: "用出站探针监控私有网络" },
+    summary: { en: "Enroll a probe that connects out to OpenUptime and checks internal HTTP and TCP services without an inbound port.", zh: "登记一个主动连接 OpenUptime 的探针，无需开放入站端口即可检测内网的 HTTP 和 TCP 服务。" },
+    points: [
+      { en: "A project administrator enrolls a probe, chooses its private region, can rotate its token and can revoke it.", zh: "项目管理员可以登记探针、选择私有区域、轮换令牌，也可以撤销探针。" },
+      { en: "The probe polls for time-limited jobs over an outbound HTTPS connection and submits results against a lease, so a disconnected probe leaves a check inconclusive instead of retrying the private target elsewhere.", zh: "探针通过出站 HTTPS 连接领取限时任务并按租约提交结果；探针断开时检测结果为无法确定，不会在其他位置重试私有目标。" },
+      { en: "HTTP GET and TCP checks work inside the network, with per-project isolation, optional local target restrictions and bounded concurrency.", zh: "支持网络内的 HTTP GET 和 TCP 检测，并按项目隔离任务，还可选配本地目标限制和控制并发数。" },
+      { en: "The Probes view shows each enrolled probe's connection state, capabilities and recent activity.", zh: "探针页面会显示每个已登记探针的连接状态、能力和最近活动。" },
+    ],
+    upgrade: { en: "Existing URL-based probes and server agents keep working unchanged. Update a probe before running it in outbound mode with PROBE_TOKEN and OPENUPTIME_URL.", zh: "现有基于 URL 的探针和服务器 agent 无需任何改动即可继续工作。要以出站模式运行探针，请先更新探针并设置 PROBE_TOKEN 和 OPENUPTIME_URL。" },
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
     title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
     summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },
