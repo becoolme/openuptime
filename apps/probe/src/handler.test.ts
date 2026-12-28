@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "../../api/src/probe-protocol";
 import { configureNetGuard } from "../../api/src/netguard";
 import { MAX_BODY_BYTES, MAX_CONCURRENT_CHECKS, SMALL_BODY_BYTES, handleProbe, parseCheck } from "./handler";
+import { PROBE_VERSION } from "./version";
 
 const secret = "s3cret";
 const check = { type: "http", target: "https://example.com", method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", headers: {} };
@@ -23,7 +24,7 @@ async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
 describe("probe handler", () => {
   it("answers a health GET without credentials", async () => {
     const res = await handleProbe(new Request("http://probe/"), { secret, region: "fra1" });
-    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION, capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
     const unready = await handleProbe(new Request("http://probe/"), { secret: undefined, region: "fra1" });
     expect(await unready.json()).toMatchObject({ ok: true, ready: false, capabilities: expect.any(Array) });
   });
@@ -44,7 +45,7 @@ describe("probe handler", () => {
     expect(await ready.json()).toMatchObject({ ok: false, ready: false });
     const readyUp = await handleProbe(new Request("http://probe/api/probe/fra1/ready"), { secret, region: "fra1" });
     expect(readyUp.status).toBe(200);
-    expect(await readyUp.json()).toMatchObject({ ok: true, ready: true, region: "fra1" });
+    expect(await readyUp.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION });
     // only the root and a region function's own paths: anything else ending in /live is the capability answer
     expect(await (await handleProbe(new Request("http://probe/some/where/live"), { secret })).json()).toHaveProperty("capabilities");
   });

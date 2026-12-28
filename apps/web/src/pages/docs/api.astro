@@ -74,11 +74,13 @@ const groups: Group[] = [
   },
   {
     id: "regions", en: "Regions", zh: "检测区域",
-    noteEn: "A monitor checks from its own location (auto) unless regions says otherwise; list regions only for http, tcp, websocket and mcp monitors. With several regions a run is down when most of the regions that answered failed, so one region's bad route does not page you. Each region counts as one check of your allowance. Errors: 400 unknown_region, 400 regions_not_supported (other monitor types), 402 regions_not_allowed (more regions than the plan allows).",
-    noteZh: "监控项默认从服务自身所在位置（auto）检测，仅当设置 regions 时才走多区域，且只适用于 http、tcp、websocket 与 mcp 类型。多区域时，只有多数应答的区域都失败才判定为故障，单个区域的线路问题不会触发告警。每个区域各计一次检查额度。错误：400 unknown_region、400 regions_not_supported（其他类型）、402 regions_not_allowed（超出套餐允许的区域数）。",
+    noteEn: "A monitor checks from its own location (auto) unless regions says otherwise; list regions only for http, tcp, websocket and mcp monitors. With several regions a run is down when most of the regions that answered failed, so one region's bad route does not page you. Each region counts as one check of your allowance. GET /probes reads readiness and capabilities live (never a target check) and returns observations and recent workload only for the active project, or all permitted projects with x-project-id: all. Errors: 400 unknown_region, 400 regions_not_supported (other monitor types), 402 regions_not_allowed (more regions than the plan allows).",
+    noteZh: "监控项默认从服务自身所在位置（auto）检测，仅当设置 regions 时才走多区域，且只适用于 http、tcp、websocket 与 mcp 类型。多区域时，只有多数应答的区域都失败才判定为故障，单个区域的线路问题不会触发告警。每个区域各计一次检查额度。GET /probes 会实时读取就绪状态和能力（不会执行目标检测），并只返回当前项目（或带 x-project-id: all 时所有有权查看的项目）的观测和近期负载。错误：400 unknown_region、400 regions_not_supported（其他类型）、402 regions_not_allowed（超出套餐允许的区域数）。",
     eps: [
       { m: "GET", p: "/regions", en: "The regions this deployment can check from, the monitor types that support them and how many one monitor may list (null: no limit, which is always the case when self-hosting).", zh: "当前部署可用的检测区域、支持区域检测的监控类型，以及单个监控项最多可选的区域数（null 表示不限，自部署始终不限）。",
         res: `{ regions: [{ id: "auto", name: "Auto" }, { id: "us-east", name: "US East (Virginia)" }, ...],\n  types: ["http", "tcp", "websocket", "mcp"], maxPerMonitor: 3 }   // null: no limit` },
+      { m: "GET", p: "/probes", en: "Operator health of each configured remote probe: live readiness, version when known and advertised capabilities (null when unknown), last successful and attempted contact, recent project workload and a concise blocker reason when a selected check needs a missing capability. Reads /ready and the capability GET only; never runs a target check, changes a monitor verdict or sends an alert. No endpoint URLs, credentials or target payloads are returned, and contact older than the region's staleAfterMs is marked stale. A region with several probes lists each in instances, and its state is degraded when some fail while another works; its version is null when they differ. Live answers may be up to 15 seconds old and workload a minute.", zh: "每个已配置远程探针的运维健康状况：实时就绪状态、已知的版本和声明的能力（未知时为 null）、最近成功和尝试联系的时间、当前项目的近期负载，以及已选检测缺少所需能力时的简短原因。只读取 /ready 和能力 GET，不执行目标检测、不改变监控结论、不发送告警；不返回端点地址、凭据或目标负载；联系时间早于该区域 staleAfterMs 时标记为已过期。有多个探针的区域会在 instances 中逐一列出，部分故障而仍有探针可用时状态为 degraded；各探针版本不同时 version 为 null。实时应答最多缓存 15 秒，负载统计最多缓存一分钟。",
+        res: `{ observedAt, staleAfterMs: 300000, workloadWindowSec: 86400,\n  scope: { workspaceId, projectId, allProjects, projectIds },\n  probes: [{ region, name, state, reason, readiness: "ready" | "not_ready" | "unknown",\n    version, capabilities, metadataObservedAt, lastAttemptAt, lastSuccessAt,\n    lastFailureAt, lastFailureReason, live: { checkedAt, reachable, error },\n    observedAt, stale, staleAfterMs, selectedMonitors, workload: { windowSec, checks, ok, failed, lastCheckAt },\n    blocked: [{ monitorId, monitorName, monitorType, reason }], blockedCount,\n    instances: [{ id, state, reason, readiness, version, capabilities, lastSuccessAt, ... }] }] }` },
     ],
   },
   {
@@ -223,7 +225,7 @@ const groups: Group[] = [
         <tr><td>Servers: rename, replace tags, or change the report interval</td><td>Yes</td><td>Yes</td><td>Same as the user's role, inside permitted projects</td></tr>
         <tr><td>Servers: read or rotate the agent key, create an install command, or delete a server</td><td>No</td><td>Yes</td><td>Only for a manager, inside permitted projects</td></tr>
         <tr><td>Workspace settings and default alerting rules</td><td>No</td><td>Yes</td><td>Only for a manager who is not limited to specific projects</td></tr>
-        <tr><td>Read the workspace list, own profile and active workspace metadata, usage, counts and available regions</td><td>Yes</td><td>Yes</td><td>Yes; workspace and project listings are limited to the credential's grant</td></tr>
+        <tr><td>Read the workspace list, own profile and active workspace metadata, usage, counts, available regions and probe health</td><td>Yes</td><td>Yes</td><td>Yes; workspace, project and probe-health scope listings are limited to the credential's grant</td></tr>
         <tr><td>Own push devices</td><td>Yes</td><td>Yes</td><td>Yes; they belong to the user, not to a project</td></tr>
         <tr><td>Own email language and account export</td><td>Yes, with a browser session</td><td>Yes, with a browser session</td><td>No: keys and agents receive 403</td></tr>
         <tr><td>Create a workspace</td><td>Yes</td><td>Yes</td><td>No for a workspace- or project-scoped credential; an OAuth agent authorized for all workspaces may</td></tr>
@@ -349,7 +351,7 @@ contentType  the body's media type when a template is set (default "application/
         <tr><td>服务器：重命名、替换标签或修改上报间隔</td><td>可以</td><td>可以</td><td>按用户角色，在已授权项目内执行</td></tr>
         <tr><td>服务器：读取或轮换 Agent 密钥、生成安装命令或删除服务器</td><td>不可以</td><td>可以</td><td>仅限所有者/管理员，在已授权项目内执行</td></tr>
         <tr><td>工作区设置和默认告警规则</td><td>不可以</td><td>可以</td><td>仅限未限定到特定项目的所有者/管理员凭证</td></tr>
-        <tr><td>读取工作区列表、自己的资料和当前工作区元数据、用量、计数和可用区域</td><td>可以</td><td>可以</td><td>可以；工作区和项目列表按凭证授权范围过滤</td></tr>
+        <tr><td>读取工作区列表、自己的资料和当前工作区元数据、用量、计数、可用区域和探针健康状况</td><td>可以</td><td>可以</td><td>可以；工作区、项目和探针健康范围列表按凭证授权范围过滤</td></tr>
         <tr><td>自己的推送设备</td><td>可以</td><td>可以</td><td>可以；设备属于用户，不属于项目</td></tr>
         <tr><td>自己的邮件语言和账号导出</td><td>可以，但需浏览器会话</td><td>可以，但需浏览器会话</td><td>不可以：密钥和 Agent 会得到 403</td></tr>
         <tr><td>创建工作区</td><td>可以</td><td>可以</td><td>工作区或项目受限凭证不可以；已授权全部工作区的 OAuth Agent 可以</td></tr>

@@ -98,6 +98,7 @@ const MATRIX = [
   ["GET", "/me/export", "member"],
   ["GET", "/usage", "member"],
   ["GET", "/regions", "member"],
+  ["GET", "/probes", "member"],
   ["GET", "/counts", "member"],
   ["POST", "/workspaces", "member"],
   ["PATCH", "/me/locale", "member"],
@@ -118,6 +119,7 @@ const APPS = [
   { file: "apps/api/src/routes/maintenance.ts", owner: "maintenance" },
   { file: "apps/api/src/routes/status.ts", owner: "statusPages" },
   { file: "apps/api/src/routes/servers.ts", owner: "servers" },
+  { file: "apps/api/src/routes/probes.ts", owner: "probes" },
   { file: "apps/api/src/app.ts", owner: "authed" },
 ] as const;
 

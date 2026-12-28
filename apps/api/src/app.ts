@@ -12,6 +12,7 @@ import { apiBodyLimit, channelPreviewPost, credentialRateLimit, nonMutatingPost,
 import { alertLog, settings } from "./routes/alert-log";
 import { channels } from "./routes/channels";
 import { push } from "./routes/push";
+import { probes } from "./routes/probes";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
 import { monitors } from "./routes/monitors";
@@ -356,6 +357,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   authed.route("/maintenance", maintenance);
   authed.route("/status-pages", statusPages);
   authed.route("/servers", servers);
+  authed.route("/probes", probes);
   // what this credential may reach: a session sees every workspace of the user, a key or an agent only what it was given
   authed.get("/workspaces", async (c) => {
     const repo = c.get("repo");

@@ -498,6 +498,22 @@ button.route.tog{width:100%;text-align:left;background:none;border:0;border-top:
 .modal .type-grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:6px}
 .modal .fld .seg{margin-top:6px}
 .modal .fld .route.tog{width:100%;margin-top:6px;border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:none;cursor:pointer;font:inherit;color:inherit;text-align:left}
+/* probe health: one card per configured region */
+.probe-meta{display:flex;gap:8px 18px;flex-wrap:wrap;color:var(--faint);font-size:13px;margin-bottom:16px}
+.probe-list{display:grid;gap:14px}
+.probe-card{padding:18px 20px;display:grid;gap:12px}
+.probe-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
+.probe-head h3{margin:0;font-size:16px}
+.probe-reason{margin:0;padding:9px 12px;border-radius:9px;background:color-mix(in srgb,var(--warn) 10%,transparent);color:var(--warn);font-size:13px}
+.probe-cap,.probe-work,.probe-blocked,.probe-instances{display:grid;gap:4px;font-size:13px;overflow-wrap:anywhere}
+.probe-cap .mono{font-size:12px;color:var(--muted)}
+.probe-instances ul{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.probe-instances li{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px}
+.probe-blocked ul{margin:0;padding-left:18px;display:grid;gap:3px;font-size:13px}
+.probe-blocked .warn,.kv .warn{color:var(--warn)}
+.probe-blocked{color:var(--muted)}
+.probe-blocked b{color:var(--ink);font-weight:500}
+
 /* collapsible card: a one-line header that opens into the card body (time coverage) */
 .fold{padding:0}
 .fold>summary{display:flex;align-items:center;gap:12px;padding:14px 20px;cursor:pointer;list-style:none;user-select:none}

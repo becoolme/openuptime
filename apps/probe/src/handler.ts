@@ -10,6 +10,7 @@ import { parseStatusSpec, STATUS_SPEC_CAPABILITY } from "../../api/src/status-sp
 import { ICMP_PING_CAPABILITY, pingAvailable } from "../../api/src/ping";
 import { ENVELOPE_HEADER, MAX_SKEW_SEC, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
 import { metrics } from "@openuptime/kit/metrics";
+import { PROBE_VERSION } from "./version";
 
 /** Any request whose length is not vouched for by a valid envelope signature: every non-MCP check fits. */
 export const SMALL_BODY_BYTES = 64 * 1024;
@@ -135,17 +136,17 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   // discovers probes with. Metrics need the probe secret as a bearer token, so a public probe does not publish them.
   const path = new URL(req.url).pathname;
   const at = (name: string) => path === `/${name}` || new RegExp(`^/api/probe/[A-Za-z0-9_-]+/${name}$`).test(path);
-  if (req.method === "GET" && at("live")) return json(200, { ok: true, region: o.region ?? null });
+  if (req.method === "GET" && at("live")) return json(200, { ok: true, region: o.region ?? null, version: PROBE_VERSION });
   if (req.method === "GET" && at("ready")) return o.secret
-    ? json(200, { ok: true, ready: true, region: o.region ?? null })
-    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET configured" });
+    ? json(200, { ok: true, ready: true, region: o.region ?? null, version: PROBE_VERSION })
+    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET configured", version: PROBE_VERSION });
   if (req.method === "GET" && at("metrics")) {
     if (!o.secret || !(await sameSecret(req.headers.get("authorization"), `Bearer ${o.secret}`))) {
       return json(401, { error: "Send the probe secret as a bearer token" });
     }
     return new Response(metrics.render(), { status: 200, headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" } });
   }
-  if (req.method === "GET") return json(200, { ok: true, ready: Boolean(o.secret), region: o.region ?? null, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
+  if (req.method === "GET") return json(200, { ok: true, ready: Boolean(o.secret), region: o.region ?? null, version: PROBE_VERSION, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
   if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint", code: "bad_request" });
   if (!o.secret) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "no_secret" }); return json(503, { error: "Probe has no PROBE_SECRET configured", code: "probe_not_ready" }); }
   const declared = req.headers.get("content-length");

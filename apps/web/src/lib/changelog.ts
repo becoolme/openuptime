@@ -29,6 +29,20 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "probe-health-view", date: "2026-12-27", edition: "community",
+    title: { en: "Probe health by region", zh: "按区域查看探针健康状况" },
+    summary: { en: "A new Probes page and scoped read API show each remote probe's readiness, capabilities, recent workload and why a selected check cannot run there.", zh: "新增“探针”页面和按范围读取的接口，显示每个远程探针的就绪状态、能力、近期负载，以及已选检测无法在该区域运行的原因。" },
+    points: [
+      { en: "See the region, readiness, version when known, capabilities, last successful and attempted contact, and whether the observation is stale for each probe.", zh: "每个探针都会显示区域、就绪状态、已知版本、能力、最近成功及尝试联系的时间，以及观测是否已过期。" },
+      { en: "A failed target check still counts as successful probe contact, and the page explains when an older probe omits a required capability.", zh: "目标检测失败仍算成功联系到探针，旧探针未声明检测所需的能力时会显示原因。" },
+      { en: "Recent workload and blockers are scoped to the active project or the all-projects view; endpoint URLs, credentials and target payloads are never returned.", zh: "近期负载和受阻检测只统计当前项目或全部项目视图中的内容；不会返回端点地址、凭据或目标负载。" },
+      { en: "A region with several probes lists each one and shows as degraded when some fail while another still works; contact history survives restarts.", zh: "有多个探针的区域会逐一列出，部分探针故障而仍有探针可用时显示为降级；联系记录在重启后仍会保留。" },
+      { en: "Opening the view reads readiness and capability answers only; it never runs a target check, changes a verdict or sends an alert.", zh: "打开该页面只读取就绪状态和能力应答，不会执行目标检测、改变监控结论或发送告警。" },
+    ],
+    upgrade: { en: "Update remote probes to report their version and readiness; older probes keep working and show their version as unknown.", zh: "请更新远程探针以报告版本和就绪状态；旧版探针仍可继续使用，版本会显示为未知。" },
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
     id: "probe-pools", date: "2026-12-27", edition: "community",
     title: { en: "Several probes per region", zh: "同一区域支持多个探针" },
     summary: { en: "A region can now run checks across several probes, with safe replacement and one regional result per run.", zh: "一个区域现在可以在多个探针之间分配检测，支持安全改派，每轮仍只产生一个区域结果。" },

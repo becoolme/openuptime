@@ -25,6 +25,7 @@ import {
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
+  type ProbeStatus,
   type FieldChangeEvent,
   type ServerMetricReading,
 } from "@openuptime/repo";
@@ -864,6 +865,65 @@ export function createRepo(db: DbExecutor): Repo {
           ok = check_rollup.ok + excluded.ok,
           latency_sum = check_rollup.latency_sum + excluded.latency_sum,
           latency_n = check_rollup.latency_n + excluded.latency_n`);
+    },
+    async recordProbeStatus(u) {
+      const hasInfo = u.info !== undefined;
+      await db.insert(schema.probeStatus).values({
+        region: u.region,
+        instance: u.instance,
+        lastAttemptAt: u.attemptedAt ?? null,
+        lastSuccessAt: u.succeededAt ?? null,
+        lastFailureAt: u.failedAt ?? null,
+        lastFailureReason: u.failedAt ? (u.failureReason ?? null) : null,
+        version: hasInfo ? u.info!.version : null,
+        capabilities: hasInfo ? u.info!.capabilities : null,
+        infoObservedAt: hasInfo ? u.info!.observedAt : null,
+        updatedAt: new Date(),
+      }).onConflictDoUpdate({
+        target: [schema.probeStatus.region, schema.probeStatus.instance],
+        set: {
+          // PostgreSQL GREATEST ignores nulls, so an absent field never erases a known one.
+          lastAttemptAt: sql`greatest(${schema.probeStatus.lastAttemptAt}, excluded.last_attempt_at)`,
+          lastSuccessAt: sql`greatest(${schema.probeStatus.lastSuccessAt}, excluded.last_success_at)`,
+          lastFailureAt: sql`greatest(${schema.probeStatus.lastFailureAt}, excluded.last_failure_at)`,
+          lastFailureReason: sql`case when excluded.last_failure_at is not null and (${schema.probeStatus.lastFailureAt} is null or excluded.last_failure_at >= ${schema.probeStatus.lastFailureAt}) then excluded.last_failure_reason else ${schema.probeStatus.lastFailureReason} end`,
+          ...(hasInfo ? {
+            version: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.version else ${schema.probeStatus.version} end`,
+            capabilities: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.capabilities else ${schema.probeStatus.capabilities} end`,
+            infoObservedAt: sql`greatest(${schema.probeStatus.infoObservedAt}, excluded.info_observed_at)`,
+          } : {}),
+          updatedAt: sql`now()`,
+        },
+      });
+    },
+    async listProbeStatus(regions) {
+      if (!regions.length) return [];
+      const rows = await db.select().from(schema.probeStatus).where(inArray(schema.probeStatus.region, regions));
+      return rows as unknown as ProbeStatus[];
+    },
+    async regionWorkload(orgId, projectId, since) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const rows = await db.select({
+        region: schema.checkResult.region,
+        checks: sql<number>`count(*)::int`,
+        failed: sql<number>`count(*) filter (where not ${schema.checkResult.ok})::int`,
+        lastCheckAt: sql<Date | string | null>`max(${schema.checkResult.checkedAt})`,
+      }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(
+          eq(schema.monitor.organizationId, orgId),
+          inArray(schema.monitor.projectId, ids),
+          gte(schema.checkResult.checkedAt, since),
+          ne(schema.checkResult.region, "auto"),
+        ))
+        .groupBy(schema.checkResult.region);
+      return rows.map((r) => ({
+        region: r.region,
+        checks: Number(r.checks),
+        failed: Number(r.failed),
+        lastCheckAt: r.lastCheckAt ? new Date(r.lastCheckAt) : null,
+      }));
     },
     async recordRegionResults(monitorId, results, summary) {
       if (!results.length) return;

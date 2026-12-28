@@ -19,6 +19,7 @@ import Account from "./Account";
 import ApiKeys from "./ApiKeys";
 import Settings from "./Settings";
 import Usage from "./Usage";
+import Probes from "./Probes";
 import { ChooseProject } from "./AllProjects";
 import { isAllProjects } from "../lib/scope";
 
@@ -29,7 +30,7 @@ function syncShell(pathname: string) {
   const hit = resolveRoute(pathname);
   const key = hit?.route.key ?? "";
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => el.classList.toggle("on", el.dataset.nav === key));
-  document.getElementById("tab-more")?.classList.toggle("on", ["maintenance", "team", "settings", "usage"].includes(key));
+  document.getElementById("tab-more")?.classList.toggle("on", ["maintenance", "probes", "team", "settings", "usage"].includes(key));
   const label = hit ? t(NAV_LABEL[hit.route.key]) : t("Not found");
   const crumb = document.querySelector(".crumb b");
   if (crumb) crumb.textContent = label;
@@ -61,6 +62,7 @@ function View({ name, params, title }: { name: string; params: string[]; title: 
     case "StatusPageEditor": return <StatusPageEditor id={params[0]} />;
     case "Alerting": return <Alerting />;
     case "Maintenance": return <Maintenance />;
+    case "Probes": return <Probes />;
     case "Team": return <Team />;
     case "Account": return <Account />;
     case "ApiKeys": return <ApiKeys />;

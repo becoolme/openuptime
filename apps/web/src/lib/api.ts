@@ -65,6 +65,41 @@ export type RegionStat = {
   last: { ok: boolean; statusCode: number | null; latencyMs: number | null; error: string | null; checkedAt: string } | null;
 };
 export type RegionList = { regions: { id: string; name: string }[]; types: string[]; maxPerMonitor: number | null; ping?: boolean };
+export type ProbeBlocker = { monitorId: string; monitorName: string; monitorType: string; reason: string };
+export type ProbeHealthItem = {
+  region: string; name: string;
+  state: "new" | "idle" | "healthy" | "degraded" | "stale" | "unreachable" | "not_ready" | "unsupported" | "unknown";
+  reason: string | null;
+  readiness: "ready" | "not_ready" | "unknown";
+  version: string | null;
+  capabilities: string[] | null;
+  metadataObservedAt: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureReason: string | null;
+  live: { checkedAt: string; reachable: boolean; error: string | null };
+  observedAt: string;
+  stale: boolean;
+  selectedMonitors: number;
+  workload: { windowSec: number; checks: number; ok: number; failed: number; lastCheckAt: string | null };
+  blocked: ProbeBlocker[];
+  blockedCount: number;
+  /** contact with this region is stale after this long */
+  staleAfterMs: number;
+  /** each probe of the region; the fields above sum them up */
+  instances: ProbeInstanceHealth[];
+};
+export type ProbeInstanceHealth = Pick<ProbeHealthItem, "reason" | "readiness" | "version" | "capabilities" | "metadataObservedAt" | "lastAttemptAt" | "lastSuccessAt" | "lastFailureAt" | "lastFailureReason" | "live" | "stale"> & {
+  id: string; state: "new" | "healthy" | "stale" | "unreachable" | "not_ready" | "unknown";
+};
+export type ProbeHealth = {
+  observedAt: string;
+  staleAfterMs: number;
+  workloadWindowSec: number;
+  scope: { workspaceId: string; projectId: string | null; allProjects: boolean; projectIds: string[] };
+  probes: ProbeHealthItem[];
+};
 export type SpotCheck = { ok: true; region?: string; result?: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string } };
 export type DiagnosisKind = "dns" | "connect" | "tls" | "timeout" | "http" | "assertion" | "blocked" | "other";
 export type CheckDiagnosis = {
@@ -318,6 +353,7 @@ export const api = {
   monitors: () => req<Monitor[]>("/monitors"),
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
+  probes: () => req<ProbeHealth>("/probes"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
   listMonitorTemplates: () => req<MonitorTemplateList>("/monitor-templates"),
   getMonitorTemplate: (id: string) => req<MonitorTemplate>(`/monitor-templates/${encodeURIComponent(id)}`),

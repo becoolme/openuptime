@@ -5,16 +5,12 @@ import { mcpToolsEqual } from "./mcp-monitor-schema";
 import { mcpObservationSchema } from "./mcp-config";
 import { readCapped } from "./netguard";
 import { sanitizeDiagnosis, sanitizeSteps } from "./diagnosis";
-import { HTTP_REQUEST_CAPABILITY } from "./http-request";
-import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, fieldValuesSchema, canonicalValue } from "./field-changes";
-import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, needsAssertV2 } from "./json-assert";
-import { STATUS_SPEC_CAPABILITY } from "./status-spec";
-import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
-import { API_FLOW_CAPABILITY } from "./api-flow";
-import { ICMP_PING_CAPABILITY } from "./ping";
+import { fieldValuesSchema, canonicalValue } from "./field-changes";
 import type { Monitor, RegionResult, Repo } from "@openuptime/repo";
 import { runCheck, type CheckInput, type CheckOutcome } from "./checker";
-import { ENVELOPE_HEADER, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "./probe-protocol";
+import { recordProbeContact } from "./probe-contact";
+import { capabilityNeeds, parseProbeAdvertisement, probeReason, type CapabilityNeed } from "./probe-info";
+import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "./probe-protocol";
 import { AUTO, REGION_ID, REGION_NAMES, effectiveRegions } from "./regions";
 
 /**
@@ -149,6 +145,9 @@ export function configureProbes(env: { PROBE_REGIONS?: string; PROBE_SECRET?: st
   regions = new Map(secret ? parsed.regions.map((r) => [r.id, r] as const) : []);
 }
 
+/** The probe endpoints this deployment is configured with, for the operator view; URLs never leave the server. */
+export const configuredProbes = (): ProbeRegion[] => [...regions.values()];
+
 /** The regions a monitor may use here, `auto` first. */
 export function availableRegions(): { id: string; name: string }[] {
   return [{ id: AUTO, name: "Auto" }, ...[...regions.values()].map(({ id, name }) => ({ id, name }))];
@@ -193,23 +192,6 @@ const DISPATCH_GRACE_MS = 8000;
 /** Forgets positive capability answers and probe health (tests, and a configuration reload). */
 export function resetProbeCapabilities() { states.clear(); useSeq = 0; }
 
-export type CapabilityNeed = { capability: string; reason: string };
-export function capabilityNeeds(input: Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "apiFlow">): CapabilityNeed[] {
-  const needs: CapabilityNeed[] = [];
-  if (input.type === "mcp") needs.push({ capability: MCP_MONITOR_CAPABILITY, reason: "Probe upgrade required for MCP monitoring" });
-  if (input.type === "http" && (input.requestBody || !["GET", "HEAD", "POST"].includes(input.method))) needs.push({ capability: HTTP_REQUEST_CAPABILITY, reason: "Probe upgrade required for HTTP request bodies and methods" });
-  if (input.type === "http" && input.changePaths?.includes("$")) needs.push({ capability: BODY_CHANGES_CAPABILITY, reason: "Probe upgrade required for whole-response change alerts" });
-  if (input.type === "http" && input.changePaths?.length) needs.push({ capability: FIELD_CHANGES_CAPABILITY, reason: "Probe upgrade required for field change alerts" });
-  if (input.type === "http" && input.jsonAssertions?.length) needs.push({ capability: JSON_ASSERT_CAPABILITY, reason: "Probe upgrade required for JSON assertions" });
-  if (input.type === "http" && input.jsonAssertions?.some(needsAssertV2)) needs.push({ capability: JSON_ASSERT_V2_CAPABILITY, reason: "Probe upgrade required for typed JSON assertions and assertions limited to a status" });
-  if (input.type === "http" && input.acceptedStatuses) needs.push({ capability: STATUS_SPEC_CAPABILITY, reason: "Probe upgrade required for status lists and ranges" });
-  if (input.keyword && isPatternMode(input.keywordMode)) needs.push({ capability: KEYWORD_REGEX_CAPABILITY, reason: "Probe upgrade required for keyword patterns" });
-  if (input.type === "http" && input.apiFlow?.steps.length) needs.push({ capability: API_FLOW_CAPABILITY, reason: "Probe upgrade required for multi-step API checks" });
-  // a probe offers ping only where it can send ICMP: an old probe and one without permission are told apart by nobody
-  if (input.type === "ping") needs.push({ capability: ICMP_PING_CAPABILITY, reason: "This probe cannot run ping checks" });
-  return needs;
-}
-
 /** Could repeating this check duplicate a side effect? Only reads and connection checks are safe to try on another probe. */
 export function isReplaySafe(input: Pick<CheckInput, "type" | "method" | "requestBody" | "apiFlow" | "wsMessage">): boolean {
   if (input.type === "http") return (input.method === "GET" || input.method === "HEAD") && !input.requestBody && !input.apiFlow?.steps?.length;
@@ -218,20 +200,7 @@ export function isReplaySafe(input: Pick<CheckInput, "type" | "method" | "reques
   return false;
 }
 
-/** Removes probe URLs, addresses, secrets and control characters before an error becomes operator-visible text. */
-function safeErrorText(value: string): string {
-  let text = value;
-  if (secret) text = text.split(secret).join("[probe]");
-  return text
-    .replace(/https?:\/\/[^\s"'<>]+/gi, "[probe]")
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "[probe]")
-    .replace(/\[[0-9a-f:]{2,}\](?::\d+)?/gi, "[probe]")
-    .replace(/\blocalhost(?::\d+)?\b/gi, "[probe]")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240) || "network error";
-}
+const safeErrorText = (value: string) => probeReason(value, [secret]) || "network error";
 
 function fetchFailureReason(error: unknown, timedOut: boolean): { uncertain: boolean; reason: string } {
   const err = error as { name?: string; message?: string; code?: string; cause?: { code?: string; message?: string } } | null;
@@ -262,11 +231,6 @@ function withDeadline<T>(promise: Promise<T>, ms: number, onTimeout: () => void)
 
 type HealthResult = { ok: boolean; reason?: string; capabilities?: string[] | null; version?: string | null };
 
-function parseCapabilities(raw: unknown): string[] | null {
-  if (!Array.isArray(raw)) return null;
-  return [...new Set(raw.filter((v): v is string => typeof v === "string").map((v) => v.slice(0, 64)))].slice(0, 64);
-}
-
 async function checkInstanceHealth(instance: ProbeInstance): Promise<HealthResult> {
   const controller = new AbortController();
   let timedOut = false;
@@ -283,14 +247,13 @@ async function checkInstanceHealth(instance: ProbeInstance): Promise<HealthResul
       try { body = JSON.parse(raw); } catch { body = null; }
       const o = body && typeof body === "object" && !Array.isArray(body) ? body as Record<string, unknown> : null;
       if (!o) return { ok: false, reason: "Probe answered with something that is not a capability list" };
-      const capabilities = parseCapabilities(o.capabilities);
+      const { version, capabilities } = parseProbeAdvertisement(o)!;
       // Current probes advertise readiness on the same GET; an older probe without the field is judged by its answer.
       const notReady = o.ready === false || (o.ok === false && !("statusCode" in o) && !("latencyMs" in o));
       if (notReady) {
         const reason = typeof o.error === "string" && o.error.trim() ? safeErrorText(o.error) : "Probe is not ready";
-        return { ok: false, reason, capabilities };
+        return { ok: false, reason, capabilities, version };
       }
-      const version = typeof o.version === "string" && o.version.trim() ? o.version.trim().slice(0, 40) : null;
       return { ok: true, capabilities, version };
     })(), HEALTH_TIMEOUT_MS, () => { timedOut = true; controller.abort(); });
   } catch (e) {
@@ -298,7 +261,8 @@ async function checkInstanceHealth(instance: ProbeInstance): Promise<HealthResul
   }
 }
 
-async function refreshHealth(instance: ProbeInstance): Promise<HealthResult> {
+/** `repo` records the contact; a recheck beside the run passes none, as its database may be closed by then. */
+async function refreshHealth(instance: ProbeInstance, repo?: Repo): Promise<HealthResult> {
   const state = stateOf(instance);
   state.checkedAt = Date.now();
   const result = await checkInstanceHealth(instance);
@@ -318,12 +282,23 @@ async function refreshHealth(instance: ProbeInstance): Promise<HealthResult> {
     if (result.capabilities !== undefined) {
       state.capabilities = result.capabilities;
       state.capabilitiesAt = now;
+      state.version = result.version ?? null;
     }
   }
+  await recordContact(instance, repo, result.ok ? null : state.lastError);
   return result;
 }
 
-async function ensureCapabilities(instance: ProbeInstance, needs: CapabilityNeed[], preloaded?: HealthResult): Promise<{ ok: true } | { ok: false; reason: string; missingFeature: boolean }> {
+/** Keeps what this contact showed for the Probes page. `failure` is null when the probe answered. */
+function recordContact(instance: ProbeInstance, repo: Repo | undefined, failure: string | null): Promise<void> {
+  const state = stateOf(instance);
+  return recordProbeContact(repo, {
+    region: instance.id.slice(0, instance.id.lastIndexOf("#")), url: instance.url, at: new Date(), failure,
+    info: state.capabilitiesAt ? { observedAt: new Date(state.capabilitiesAt), version: state.version, capabilities: state.capabilities } : null,
+  });
+}
+
+async function ensureCapabilities(instance: ProbeInstance, needs: CapabilityNeed[], preloaded?: HealthResult, repo?: Repo): Promise<{ ok: true } | { ok: false; reason: string; missingFeature: boolean }> {
   if (!needs.length) return { ok: true };
   const state = stateOf(instance);
   const now = Date.now();
@@ -331,7 +306,7 @@ async function ensureCapabilities(instance: ProbeInstance, needs: CapabilityNeed
   if (!preloaded && state.capabilities && now - state.capabilitiesAt <= CAPABILITY_TTL_MS && needs.every(({ capability }) => state.capabilities!.includes(capability))) {
     return { ok: true };
   }
-  const health = preloaded ?? await refreshHealth(instance);
+  const health = preloaded ?? await refreshHealth(instance, repo);
   if (!health.ok) return { ok: false, reason: health.reason ?? "Probe unreachable", missingFeature: false };
   const missing = needs.find(({ capability }) => !health.capabilities?.includes(capability));
   return missing ? { ok: false, reason: missing.reason, missingFeature: true } : { ok: true };
@@ -514,7 +489,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   // so an endpoint that hangs cannot delay every check of the region; the run after a good answer uses it again.
   const recheck = async (list: ProbeInstance[]) => {
     await Promise.all(list.map(async (instance) => {
-      const result = await refreshHealth(instance);
+      const result = await refreshHealth(instance, repo);
       healthThisRun.set(instance.id, result);
       if (!result.ok) lastReason.value = result.reason ?? "Probe is not ready";
     }));
@@ -562,7 +537,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       let preloaded = healthThisRun.get(instance.id);
       // MCP is always checked against a current advertisement right before a possibly mutating call.
       if (input.type === "mcp" && (!preloaded || !preloaded.ok)) {
-        preloaded = await refreshHealth(instance);
+        preloaded = await refreshHealth(instance, repo);
         healthThisRun.set(instance.id, preloaded);
       }
       if (preloaded && !preloaded.ok) {
@@ -570,7 +545,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
         continue;
       }
       if (needs.length) {
-        const capabilities = await ensureCapabilities(instance, needs, preloaded);
+        const capabilities = await ensureCapabilities(instance, needs, preloaded, repo);
         if (!capabilities.ok) {
           lastReason.value = capabilities.reason;
           if (capabilities.missingFeature) missingReason ??= capabilities.reason;
@@ -586,6 +561,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     if (attempt.kind === "outcome") {
       // A target failure is still a real result: never reassign it to look for a passing answer.
       noteSuccess(instance);
+      await recordContact(instance, repo, null);
       return answered(attempt.outcome);
     }
     if (attempt.kind === "before") {
@@ -594,6 +570,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       if (attempt.busy) noteBusy(instance);
       else if (attempt.refused) noteSuccess(instance);
       else noteFailure(instance, attempt.reason);
+      await recordContact(instance, repo, attempt.busy || attempt.refused ? null : attempt.reason);
       continue;
     }
     // Ambiguous execution: the probe may have sent the request. Never replay a mutating check on a peer.
@@ -601,6 +578,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     attemptReason = attempt.reason;
     lastReason.value = attempt.reason;
     noteFailure(instance, attempt.reason);
+    await recordContact(instance, repo, attempt.reason);
     if (!replaySafe) return lost(attempt.reason, true);
     unanswered++;
   }

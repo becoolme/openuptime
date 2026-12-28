@@ -88,6 +88,15 @@ PROBE_REGIONS={
       <li>With <code>PROBE_REGIONS</code> set but no <code>PROBE_SECRET</code>, regions stay disabled and a warning is logged.</li>
     </ul>
     <p>Check a probe with a plain GET: <code>curl https://your-probe/</code> on Docker and Node, or <code>curl https://&lt;project&gt;.vercel.app/api/probe/eu-central</code> on Vercel, where the root path is a 404. It answers <code is:raw>{"ok":true,"region":"…"}</code> with the probe's <code>PROBE_REGION</code> label (the Vercel region code, such as <code>fra1</code>, on Vercel). The list the app offers is at <code>GET /api/regions</code>. Full deployment details are in the <a href="/docs/self-host#regions">self-hosting guide</a>.</p>
+    <h2 id="health">Probe health and workload</h2>
+    <p>Open <strong>Probes</strong> in the dashboard (or call <code>GET /api/probes</code>) to see, for each configured region, its region, readiness, version when known, advertised capabilities, last successful and last attempted contact, recent workload and whether the observation is stale. A failed target check still counts as successful probe contact; when a selected monitor needs a feature this probe does not advertise, the view shows a concise reason, such as a probe upgrade being required for JSON assertions.</p>
+    <ul>
+      <li>Readiness and capabilities are read live from the probe's own <code>/ready</code> and capability answers. Opening the view never runs a target check, changes a monitor verdict or sends an alert.</li>
+      <li>Recent workload counts the check results of the active project only; the all-projects view covers every project the caller may read. Endpoint URLs, credentials and target payloads are never returned.</li>
+      <li>Contact history is kept in a bounded shared record per probe, so a restart or several API workers reporting at different times keep the newest success, failure and capability answer. Observations about probes that have not been contacted or older probes without a version show unknown rather than a guess. Contact is marked stale after five minutes, or after twice the shortest check interval of the monitors that use the region when that is longer.</li>
+      <li>A region with several probes lists each of them. It shows as degraded when some of them fail while another still works, and a monitor is reported as blocked only when none of the working probes can run it.</li>
+      <li>Updating the probes makes them report their version and readiness; older probes keep working with an unknown readiness or version.</li>
+    </ul>
     <h2 id="limits">Good to know</h2>
     <ul>
       <li><strong>International regions only.</strong> The bundled Vercel build covers regions outside mainland China. To check from inside mainland China, run a probe on a host there yourself.</li>
@@ -183,6 +192,15 @@ PROBE_REGIONS={
       <li>设置了 <code>PROBE_REGIONS</code> 却没有 <code>PROBE_SECRET</code> 时，区域保持禁用并输出警告日志。</li>
     </ul>
     <p>用一次普通的 GET 检查探针：Docker 和 Node 用 <code>curl https://your-probe/</code>；Vercel 的根路径是 404，请用 <code>curl https://&lt;project&gt;.vercel.app/api/probe/eu-central</code>。它会返回 <code is:raw>{"ok":true,"region":"…"}</code>，其中是探针的 <code>PROBE_REGION</code> 标签（在 Vercel 上是 Vercel 区域代码，如 <code>fra1</code>）。应用提供的区域列表在 <code>GET /api/regions</code>。完整部署说明见<a href="/docs/self-host#regions-zh">自托管指南</a>。</p>
+    <h2 id="health-zh">探针健康状况与负载</h2>
+    <p>在仪表盘打开<strong>探针</strong>页面（或调用 <code>GET /api/probes</code>），可查看每个已配置区域的区域、就绪状态、已知版本、声明的能力、最近成功和尝试联系的时间、近期负载以及观测是否已过期。目标检测失败仍算成功联系到探针；当已选监控项需要此探针未声明的功能时，页面会显示简短原因，例如需要升级探针才能使用 JSON 断言。</p>
+    <ul>
+      <li>就绪状态和能力实时读取探针自身的 <code>/ready</code> 与能力应答。打开页面不会执行目标检测、改变监控结论或发送告警。</li>
+      <li>近期负载只统计当前项目的检测结果；全部项目视图包含调用者有权读取的所有项目。不会返回端点地址、凭据或目标负载。</li>
+      <li>联系记录保存在每个探针一条的有界共享记录中，因此重启或多个 API worker 在不同时间上报时，会保留最新的成功、失败和能力应答。尚未联系过的探针或缺少版本信息的旧探针会显示未知，而不是猜测。超过五分钟，或超过使用该区域的监控项中最短检测间隔的两倍（取较长者）没有联系时，会标记为已过期。</li>
+      <li>有多个探针的区域会逐一列出每个探针。部分探针出现故障而仍有探针可用时，该区域显示为降级；只有当所有可用探针都无法运行某个监控项时，才会报告该监控项受阻。</li>
+      <li>更新探针后会报告版本和就绪状态；旧版探针可继续使用，就绪状态或版本显示为未知。</li>
+    </ul>
     <h2 id="limits-zh">需要了解</h2>
     <ul>
       <li><strong>仅限国际区域。</strong>自带的 Vercel 构建只覆盖中国大陆以外的区域。要从中国大陆境内检测，需要你自己在那里的主机上运行探针。</li>
