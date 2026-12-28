@@ -34,11 +34,21 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     summary: { en: "A region can now run checks across several probes, with safe replacement and one regional result per run.", zh: "一个区域现在可以在多个探针之间分配检测，支持安全改派，每轮仍只产生一个区域结果。" },
     points: [
       { en: "List several probe URLs under one region in PROBE_REGIONS; successive checks spread across ready instances and concurrent work avoids busy ones, while each run still counts once for the region.", zh: "在 PROBE_REGIONS 的同一区域下列出多个探针 URL，连续检测会分摊到就绪实例，并发检测会避开忙碌实例，而每轮仍只按该区域计一次。" },
-      { en: "A probe that cannot be reached before dispatch or explicitly declines work is replaced within the same region and network scope; checks needing newer features only use probes that advertise them.", zh: "在发出检测前无法连接或明确拒绝工作的探针，会由同一区域、同一网络范围内的探针接替；需要新功能的检测只会发给声明支持它的探针。" },
+      { en: "A probe that cannot be reached before dispatch or refuses the request, including one with the wrong secret, is replaced within the same region and network scope; checks needing newer features only use probes that advertise them.", zh: "在发出检测前无法连接，或拒绝请求（包括密钥不一致）的探针，会由同一区域、同一网络范围内的探针接替；需要新功能的检测只会发给声明支持它的探针。" },
       { en: "A real target failure is final and is never retried on another probe to look for a passing result; a mutating HTTP or MCP call with an uncertain result after a timeout or gateway error is not replayed, and late answers are ignored.", zh: "真实的目标失败就是最终结果，不会为了找到成功结果而改到其他探针重试；超时或网关异常导致结果不确定时，不会重复发送可能产生副作用的 HTTP 请求或 MCP 调用，迟到的回应会被忽略。" },
-      { en: "Private regions only use their own private probes; when none is eligible the check returns an inconclusive result that names the reason instead of moving to a public probe or the coordinator.", zh: "私有区域只会使用自己的私有探针；没有合格探针时，检测会返回无法确定的结果并说明原因，而不会改用公共探针或协调器。" },
+      { en: "Private regions only use their own private probes; when a monitor selects a private region and no selected region answers, the result is inconclusive and names the reason instead of running from the coordinator.", zh: "私有区域只会使用自己的私有探针；监控选择了私有区域而所选区域都没有应答时，结果为无法确定并说明原因，不会改由协调器执行。" },
     ],
     link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
+    id: "compose-postgresql-19", date: "2026-12-27", edition: "community",
+    title: { en: "PostgreSQL 19 in Compose", zh: "Compose 使用 PostgreSQL 19" },
+    summary: { en: "New Docker Compose deployments start with PostgreSQL 19.", zh: "新部署的 Docker Compose 默认使用 PostgreSQL 19。" },
+    points: [
+      { en: "The database stays in a named volume across container restarts.", zh: "重启容器后，数据库仍保存在命名数据卷中。" },
+    ],
+    upgrade: { en: "Before switching from 18, stop the app, back up the database and restore into a fresh volume on 19. Keep the old volume for rollback.", zh: "从 18 升级前先停止应用并备份数据库，再将备份恢复到 19 的新数据卷。保留旧卷以便回退。" },
+    link: { href: "/docs/backup", label: { en: "Upgrade PostgreSQL", zh: "升级 PostgreSQL" } },
   },
   {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
