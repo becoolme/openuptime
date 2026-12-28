@@ -8,7 +8,7 @@ import { pollWhileVisible } from "../lib/poll";
 import { fmtDateTime, fmtTime } from "../lib/time";
 import { toast } from "@openuptime/ui/toast";
 import { diskUse, fmtBytes, fmtRate, fmtSpan, fullestDisk, hotReasons, ipRows, maskIp, memPct, pct, platformLabel, primaryIp, serverState, since, specLabel } from "../lib/servers";
-import { HideIpsButton, OfflineAlerts } from "./ServerAlerts";
+import { HideIpsButton, OfflineAlerts, ResourceAlerts } from "./ServerAlerts";
 import { CommandBox, Meter, SERVER_DOCS, ServerStatus, Tile, UNINSTALL_CMD } from "./Servers";
 import Segmented from "@openuptime/ui/segmented";
 import EmptyState from "@openuptime/ui/empty-state";
@@ -18,8 +18,8 @@ const RANGES: { k: ServerRange; sec: number }[] = [{ k: "1h", sec: 3600 }, { k: 
 type Series = { label: string; cls: string; get: (p: ServerMetricPoint) => number };
 
 /** A line chart over the selected range, with a gap where reports are missing and a readout on hover. */
-function Chart({ title, points, series, from, to, stepSec, fmt, max }: {
-  title: string; points: ServerMetricPoint[]; series: Series[]; from: number; to: number; stepSec: number; fmt: (v: number) => string; max?: number;
+function Chart({ title, points, series, from, to, stepSec, fmt, max, warnings = [], notes = [] }: {
+  title: string; points: ServerMetricPoint[]; series: Series[]; from: number; to: number; stepSec: number; fmt: (v: number) => string; max?: number; warnings?: string[]; notes?: string[];
 }) {
   const W = 600, H = 150;
   const ref = useRef<SVGSVGElement>(null);
@@ -54,6 +54,8 @@ function Chart({ title, points, series, from, to, stepSec, fmt, max }: {
           {series.map((s) => <span key={s.label}><i className={s.cls} />{s.label} <b className="mono">{(hp ?? last) ? fmt(s.get((hp ?? last)!)) : "—"}</b></span>)}
         </div>
       </div>
+      {notes.length > 0 && <div className="srv-chart-notes">{notes.map((n) => <span key={n}>{n}</span>)}</div>}
+      {warnings.length > 0 && <div className="srv-chart-warn" role="status">{warnings.map((w) => <span key={w}>{w}</span>)}</div>}
       {points.length === 0 ? <div className="srv-chart-empty faint">{t("No data in this range")}</div> : (
         <div className="srv-plot">
           <svg ref={ref} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" onMouseMove={onMove} onMouseLeave={() => setHover(null)}>
@@ -97,6 +99,24 @@ export default function ServerDetail({ id }: { id: string }) {
   const st = serverState(s);
   const ips = ipRows(s.snapshot);
   const ip = primaryIp(s);
+  const usageNotes = (metric: "cpu" | "memory" | "disk") => s.resourceRules.filter((r) => r.metric === metric).map((r) => {
+    const value = r.current == null ? "—" : `${r.current.toFixed(1)}%`;
+    const threshold = `${r.threshold}%`;
+    return r.metric === "disk"
+      ? t("Disk {mount}: {value} (limit {threshold})").replace("{mount}", r.mount).replace("{value}", value).replace("{threshold}", threshold)
+      : r.metric === "cpu"
+        ? t("CPU: {value} (limit {threshold})").replace("{value}", value).replace("{threshold}", threshold)
+        : t("Memory: {value} (limit {threshold})").replace("{value}", value).replace("{threshold}", threshold);
+  });
+  const usageWarnings = (metric: "cpu" | "memory" | "disk") => s.resourceRules.filter((r) => r.active && r.metric === metric).map((r) => {
+    const value = r.current == null ? "—" : `${r.current.toFixed(1)}%`;
+    const threshold = `${r.threshold}%`;
+    return r.metric === "disk"
+      ? t("Warning: disk {mount} {value} (threshold {threshold})").replace("{mount}", r.mount).replace("{value}", value).replace("{threshold}", threshold)
+      : r.metric === "cpu"
+        ? t("Warning: CPU {value} (threshold {threshold})").replace("{value}", value).replace("{threshold}", threshold)
+        : t("Warning: memory {value} (threshold {threshold})").replace("{value}", value).replace("{threshold}", threshold);
+  });
   const showIp = (v: string) => (hide ? maskIp(v) : v);
   const tagList = [...new Set(tags.split(",").map((x) => x.trim()).filter(Boolean))];
   const tagsChanged = tagList.join(",") !== s.tags.join(",");
@@ -165,11 +185,11 @@ export default function ServerDetail({ id }: { id: string }) {
       ) : <EmptyState style={{ marginBottom: 24 }} description={t("Waiting for the first report.")} />}
 
       <div className="srv-charts">
-        <Chart title={t("CPU")} {...common} max={100} fmt={(v) => `${v.toFixed(1)}%`} series={[{ label: t("CPU"), cls: "c1", get: (p) => p.cpu }]} />
-        <Chart title={t("Memory")} {...common} max={Math.max(1, s.memTotal)} fmt={fmtBytes} series={[{ label: t("Used"), cls: "c1", get: (p) => p.memUsed }, ...(s.swapTotal ? [{ label: t("Swap"), cls: "c2", get: (p: ServerMetricPoint) => p.swapUsed }] : [])]} />
+        <Chart title={t("CPU")} {...common} max={100} fmt={(v) => `${v.toFixed(1)}%`} series={[{ label: t("CPU"), cls: "c1", get: (p) => p.cpu }]} warnings={usageWarnings("cpu")} notes={usageNotes("cpu")} />
+        <Chart title={t("Memory")} {...common} max={Math.max(1, s.memTotal)} fmt={fmtBytes} series={[{ label: t("Used"), cls: "c1", get: (p) => p.memUsed }, ...(s.swapTotal ? [{ label: t("Swap"), cls: "c2", get: (p: ServerMetricPoint) => p.swapUsed }] : [])]} warnings={usageWarnings("memory")} notes={usageNotes("memory")} />
         <Chart title={t("Network")} {...common} fmt={fmtRate} series={[{ label: t("In"), cls: "c1", get: (p) => p.netRxBps }, { label: t("Out"), cls: "c2", get: (p) => p.netTxBps }]} />
         <Chart title={t("Disk I/O")} {...common} fmt={fmtRate} series={[{ label: t("Read"), cls: "c1", get: (p) => p.diskReadBps }, { label: t("Write"), cls: "c2", get: (p) => p.diskWriteBps }]} />
-        <Chart title={t("Disk usage")} {...common} max={Math.max(1, disk.total)} fmt={fmtBytes} series={[{ label: t("Used"), cls: "c1", get: (p) => p.diskUsed }]} />
+        <Chart title={t("Disk usage")} {...common} max={Math.max(1, disk.total)} fmt={fmtBytes} series={[{ label: t("Used"), cls: "c1", get: (p) => p.diskUsed }]} warnings={usageWarnings("disk")} notes={usageNotes("disk")} />
         <Chart title={t("Load")} {...common} fmt={(v) => v.toFixed(2)} series={[{ label: "1m", cls: "c1", get: (p) => p.load1 }]} />
       </div>
 
@@ -220,6 +240,10 @@ export default function ServerDetail({ id }: { id: string }) {
           </div>
         </div>
         <div className="srv-stack">
+        <div className="card cc" id="usage-alerts">
+          <div className="cc-h"><h3>{t("Usage alerts")}</h3></div>
+          <ResourceAlerts serverId={s.id} rules={s.resourceRules} disks={s.snapshot?.disks ?? []} onChange={(resourceRules) => setS((d) => (d ? { ...d, resourceRules } : d))} />
+        </div>
         <div className="card cc" id="alerts">
           <div className="cc-h"><h3>{t("Offline alerts")}</h3></div>
           <OfflineAlerts serverId={s.id} monitorId={s.monitorId} alerts={s.alerts} onChange={(alerts) => setS((d) => (d ? { ...d, alerts } : d))} />

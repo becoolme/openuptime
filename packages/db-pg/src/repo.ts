@@ -3,6 +3,8 @@ import {
   DEFAULT_ALERT_LOG_DAYS,
   PUSH_DEVICE_STALE_DAYS,
   DEFAULT_CHECK_RETENTION_DAYS,
+  FIELD_CHANGE_HISTORY_MAX_PER_MONITOR,
+  FIELD_CHANGE_HISTORY_RETENTION_DAYS,
   MAX_REMINDERS,
   NO_FOLLOW_UPS,
   type ProjectAlerting,
@@ -16,6 +18,7 @@ import {
   type PushDevice,
   type Repo,
   type ImportResult,
+  type InventoryApplyResult,
   type Scope,
   type DurableAlertTask,
   type NewMcpAlertTask,
@@ -23,6 +26,12 @@ import {
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
+  type EnrolledProbe,
+  type ProbeJob,
+  type ProbeJobOutcome,
+  type ProbeStatus,
+  type FieldChangeEvent,
+  type ServerMetricReading,
 } from "@openuptime/repo";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DbExecutor } from "./client";
@@ -88,6 +97,23 @@ async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldA
     }
   });
 }
+
+class InventoryApplyAbort extends Error {
+  constructor(readonly result: InventoryApplyResult) {
+    super("inventory apply aborted");
+  }
+}
+const enrolledProbeOf = (row: typeof schema.enrolledProbe.$inferSelect): EnrolledProbe => {
+  const { tokenHash: _tokenHash, ...probe } = row;
+  return probe;
+};
+const probeJobOf = (row: typeof schema.probeJob.$inferSelect): ProbeJob => ({
+  ...row,
+  result: (row.result ?? null) as ProbeJobOutcome | null,
+});
+/** Sorts a bounded read by how close a row is to a moment, so a limit drops the rows furthest from it. */
+const distanceFrom = (column: SQLWrapper, moment: Date) => sql`abs(extract(epoch from (${column} - ${moment.toISOString()}::timestamptz)))`;
+const oldestFirst = <T>(rows: T[], at: (row: T) => Date): T[] => rows.sort((a, b) => at(a).getTime() - at(b).getTime());
 
 /** Postgres implementation of the storage contract, on drizzle + postgres.js. */
 export function createRepo(db: DbExecutor): Repo {
@@ -276,7 +302,7 @@ export function createRepo(db: DbExecutor): Repo {
     // baseline, so a change made while paused is still reported on the first check after resuming.
     const resetFieldBaseline = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key)
       && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null, changeHistorySince: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
       .where(eq(schema.monitor.id, id)).returning();
     if (changed) {
       const at = await coverageTime(tx, id);
@@ -316,7 +342,10 @@ export function createRepo(db: DbExecutor): Repo {
       return m?.role ?? null;
     },
     async anyWorkspaceOf(userId) {
-      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member).where(eq(schema.member.userId, userId)).limit(1);
+      // Without an active workspace, creating another one must not change the scope of a retry.
+      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member)
+        .where(eq(schema.member.userId, userId))
+        .orderBy(asc(schema.member.createdAt), asc(schema.member.organizationId)).limit(1);
       return m?.id ?? null;
     },
     async hasOAuthConsent(userId, clientId) {
@@ -670,7 +699,13 @@ export function createRepo(db: DbExecutor): Repo {
         // A read-only preview never writes or reserves ids. Executions take the same per-workspace cap lock as
         // single creates and resumes, so no path can raise the count past the cap under another; the unique index
         // remains a second safeguard against duplicate source identities.
-        if (!options.preview) await monitorCapLock(tx, orgId);
+        if (!options.preview) {
+          await monitorCapLock(tx, orgId);
+          const sources = [...new Set(inputs.map((r) => r.source))];
+          const [reserved] = await tx.select({ id: schema.monitorInventory.id }).from(schema.monitorInventory)
+            .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId), inArray(schema.monitorInventory.source, sources))).limit(1);
+          if (reserved) return { reservedSource: true, rows: [], limit: null };
+        }
         const existing = await tx.select({ id: schema.monitor.id, source: schema.monitor.importSource, sourceId: schema.monitor.importSourceId, name: schema.monitor.name, target: schema.monitor.target })
           .from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId)));
         const seen = new Map(existing.map((r) => [r.id as string, { name: r.name, target: r.target }]));
@@ -709,6 +744,197 @@ export function createRepo(db: DbExecutor): Repo {
         }
         return { rows: results, limit: null };
       });
+    },
+
+    // ── JSON inventories ────────────────────────────────────────────────────────
+    async listInventories(orgId, projectId, scope) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      return db
+        .select()
+        .from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.organizationId, orgId), inArray(schema.monitorInventory.projectId, ids), inScope(scope, schema.monitorInventory.projectId)))
+        .orderBy(asc(schema.monitorInventory.name), asc(schema.monitorInventory.createdAt));
+    },
+    async getInventory(orgId, id, scope) {
+      const [row] = await db
+        .select()
+        .from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId), inScope(scope, schema.monitorInventory.projectId)));
+      return row ?? null;
+    },
+    async inventoryBySource(orgId, projectId, source) {
+      const [row] = await db
+        .select()
+        .from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId), eq(schema.monitorInventory.source, source)));
+      return row ?? null;
+    },
+    async monitorSourceExists(orgId, projectId, source) {
+      const [row] = await db
+        .select({ id: schema.monitor.id })
+        .from(schema.monitor)
+        .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, source)))
+        .limit(1);
+      return Boolean(row);
+    },
+    async reservedInventorySources(orgId, projectId) {
+      const [inventories, monitors] = await Promise.all([
+        db.select({ source: schema.monitorInventory.source }).from(schema.monitorInventory)
+          .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId))),
+        db.select({ source: schema.monitor.importSource }).from(schema.monitor)
+          .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), isNotNull(schema.monitor.importSource))),
+      ]);
+      return [...new Set([...inventories.map((r) => r.source), ...monitors.map((r) => r.source!).filter(Boolean)])];
+    },
+    async inventorySources(orgId, projectId) {
+      const rows = await db.select({ source: schema.monitorInventory.source }).from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId)));
+      return rows.map((r) => r.source);
+    },
+    async createInventory(orgId, projectId, input, maxPerWorkspace) {
+      return db.transaction(async (tx) => {
+        // Imports and inventory creation must reserve a source under the same lock.
+        await monitorCapLock(tx, orgId);
+        const [used] = await tx.select({ id: schema.monitor.id }).from(schema.monitor)
+          .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source))).limit(1);
+        if (used) return null;
+        const existing = await tx.$count(schema.monitorInventory, eq(schema.monitorInventory.organizationId, orgId));
+        if (existing >= maxPerWorkspace) return { limit: maxPerWorkspace };
+        const [row] = await tx.insert(schema.monitorInventory)
+          .values({ ...input, organizationId: orgId, projectId })
+          .onConflictDoNothing({ target: [schema.monitorInventory.organizationId, schema.monitorInventory.projectId, schema.monitorInventory.source] })
+          .returning();
+        return row ?? null;
+      });
+    },
+    async updateInventory(orgId, id, scope, patch, expectedUpdatedAt) {
+      const t = schema.monitorInventory;
+      const [row] = await db.update(t)
+        .set({ ...patch, updatedAt: new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1)) })
+        .where(and(eq(t.id, id), eq(t.organizationId, orgId), inScope(scope, t.projectId),
+          sql`date_trunc('milliseconds', ${t.updatedAt}) = ${expectedUpdatedAt.toISOString()}::timestamptz`))
+        .returning();
+      return row ?? null;
+    },
+    async deleteInventory(orgId, id, scope) {
+      const rows = await db
+        .delete(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId), inScope(scope, schema.monitorInventory.projectId)))
+        .returning({ id: schema.monitorInventory.id });
+      return rows.length > 0;
+    },
+    async recordInventoryAttempt(orgId, id, attempt) {
+      const set: Partial<typeof schema.monitorInventory.$inferInsert> = { lastAttemptAt: attempt.at };
+      if (attempt.fetched) set.lastFetchedAt = attempt.at;
+      if (attempt.synced) set.lastSyncedAt = attempt.at;
+      if (attempt.error !== undefined) {
+        if (attempt.error) {
+          set.lastError = attempt.error.slice(0, 500);
+          set.lastErrorAt = attempt.at;
+        } else {
+          set.lastError = null;
+          set.lastErrorAt = null;
+        }
+      }
+      const [row] = await db
+        .update(schema.monitorInventory)
+        .set(set)
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId),
+          sql`date_trunc('milliseconds', ${schema.monitorInventory.updatedAt}) = ${attempt.expectedUpdatedAt.toISOString()}::timestamptz`,
+          or(isNull(schema.monitorInventory.lastAttemptAt), lte(schema.monitorInventory.lastAttemptAt, attempt.at))))
+        .returning();
+      return row ?? null;
+    },
+    async claimDueInventories(limit) {
+      const t = schema.monitorInventory;
+      return db
+        .update(t)
+        .set({ nextRefreshAt: sql`now() + make_interval(secs => ${t.refreshIntervalSec})` })
+        .where(inArray(t.id, sql`(select id from monitor_inventory where refresh_enabled = true and (next_refresh_at is null or next_refresh_at <= now()) order by next_refresh_at nulls first limit ${limit} for update skip locked)`))
+        .returning();
+    },
+    async applyInventory(orgId, projectId, inventoryId, input) {
+      try {
+        return await db.transaction(async (tx) => {
+          // Every path that can raise the workspace active-monitor count shares this lock.
+          await monitorCapLock(tx, orgId);
+          const [inventory] = await tx.select().from(schema.monitorInventory)
+            .where(and(eq(schema.monitorInventory.id, inventoryId), eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId)))
+            .for("update");
+          if (!inventory) return { status: "not_found" } as InventoryApplyResult;
+          // Serialize overlapping syncs of this inventory's source namespace before comparing state.
+          const current = await tx.select().from(schema.monitor)
+            .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source)))
+            .for("update");
+          const actualState = await input.stateHash(current);
+          const claim = input.refreshClaim;
+          if (inventory.source !== input.source || inventory.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()
+            || (claim && (!inventory.refreshEnabled || inventory.nextRefreshAt?.getTime() !== claim.nextRefreshAt?.getTime()
+              || inventory.lastSyncedAt?.getTime() !== claim.lastSyncedAt?.getTime()))
+            || actualState !== input.expectedStateHash) return { status: "stale", stateHash: actualState } as InventoryApplyResult;
+          const bySourceId = new Map(current.map((m) => [(m.importSourceId ?? "").trim(), m] as const));
+          const byId = new Map(current.map((m) => [m.id, m] as const));
+          for (const u of input.update) {
+            const hit = bySourceId.get(u.sourceId.trim());
+            if (!hit || hit.id !== u.id) throw new InventoryApplyAbort({ status: "stale", stateHash: actualState });
+          }
+          for (const r of input.remove) {
+            const hit = byId.get(r.id);
+            if (!hit || (hit.importSourceId ?? "").trim() !== r.sourceId.trim()) throw new InventoryApplyAbort({ status: "stale", stateHash: actualState });
+          }
+          for (const c of input.create) {
+            if (bySourceId.has(c.sourceId.trim())) throw new InventoryApplyAbort({ status: "conflict", sourceId: c.sourceId });
+          }
+          if (input.maxActive !== null && input.create.length) {
+            const active = await countedMonitors(tx, orgId);
+            const removalIds = input.remove.map((r) => r.id);
+            const servers = removalIds.length
+              ? await tx.select({ monitorId: schema.server.monitorId }).from(schema.server)
+                .where(and(eq(schema.server.organizationId, orgId), inArray(schema.server.monitorId, removalIds)))
+              : [];
+            const serverIds = new Set(servers.map((r) => r.monitorId));
+            const removedActive = input.remove.filter((r) => {
+              const m = byId.get(r.id);
+              return m && m.status !== "paused" && !serverIds.has(m.id);
+            }).length;
+            if (active - removedActive + input.create.length > input.maxActive) {
+              return { status: "limit", limit: { active, max: input.maxActive }, requested: input.create.length } as InventoryApplyResult;
+            }
+          }
+          const at = new Date();
+          for (const r of input.remove) {
+            const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: at })
+              .where(and(eq(schema.incident.monitorId, r.id), isNull(schema.incident.resolvedAt)))
+              .returning({ id: schema.incident.id });
+            if (closed.length) await tx.insert(schema.incidentUpdate).values(closed.map((inc) => ({ incidentId: inc.id, status: "resolved" as const, body: "The monitor was deleted." })));
+            await tx.delete(schema.server).where(eq(schema.server.monitorId, r.id));
+            await tx.delete(schema.monitor).where(eq(schema.monitor.id, r.id));
+          }
+          for (const u of input.update) {
+            const updated = await applyMonitorPatch(tx, orgId, u.id, null, u.patch);
+            if (!updated) throw new InventoryApplyAbort({ status: "stale", stateHash: actualState });
+          }
+          if (input.create.length) {
+            const inserted = await tx.insert(schema.monitor)
+              .values(input.create.map((c) => ({ ...c.input, organizationId: orgId, projectId, importSource: input.source, importSourceId: c.sourceId })))
+              .onConflictDoNothing({ target: [schema.monitor.organizationId, schema.monitor.projectId, schema.monitor.importSource, schema.monitor.importSourceId] })
+              .returning({ id: schema.monitor.id, sourceId: schema.monitor.importSourceId });
+            if (inserted.length !== input.create.length) {
+              const made = new Set(inserted.map((r) => (r.sourceId ?? "").trim()));
+              const missing = input.create.find((c) => !made.has(c.sourceId.trim()));
+              throw new InventoryApplyAbort({ status: "conflict", sourceId: missing?.sourceId ?? input.create[0].sourceId });
+            }
+          }
+          await tx.update(schema.monitorInventory).set({
+            lastAttemptAt: at, lastFetchedAt: at, lastSyncedAt: at, lastError: null, lastErrorAt: null,
+          }).where(eq(schema.monitorInventory.id, inventoryId));
+          return { status: "applied", created: input.create.length, updated: input.update.length, removed: input.remove.length } as InventoryApplyResult;
+        });
+      } catch (e) {
+        if (e instanceof InventoryApplyAbort) return e.result;
+        throw e;
+      }
     },
     async updateMonitor(orgId, id, scope, patch) {
       const row = await db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
@@ -854,6 +1080,65 @@ export function createRepo(db: DbExecutor): Repo {
           latency_sum = check_rollup.latency_sum + excluded.latency_sum,
           latency_n = check_rollup.latency_n + excluded.latency_n`);
     },
+    async recordProbeStatus(u) {
+      const hasInfo = u.info !== undefined;
+      await db.insert(schema.probeStatus).values({
+        region: u.region,
+        instance: u.instance,
+        lastAttemptAt: u.attemptedAt ?? null,
+        lastSuccessAt: u.succeededAt ?? null,
+        lastFailureAt: u.failedAt ?? null,
+        lastFailureReason: u.failedAt ? (u.failureReason ?? null) : null,
+        version: hasInfo ? u.info!.version : null,
+        capabilities: hasInfo ? u.info!.capabilities : null,
+        infoObservedAt: hasInfo ? u.info!.observedAt : null,
+        updatedAt: new Date(),
+      }).onConflictDoUpdate({
+        target: [schema.probeStatus.region, schema.probeStatus.instance],
+        set: {
+          // PostgreSQL GREATEST ignores nulls, so an absent field never erases a known one.
+          lastAttemptAt: sql`greatest(${schema.probeStatus.lastAttemptAt}, excluded.last_attempt_at)`,
+          lastSuccessAt: sql`greatest(${schema.probeStatus.lastSuccessAt}, excluded.last_success_at)`,
+          lastFailureAt: sql`greatest(${schema.probeStatus.lastFailureAt}, excluded.last_failure_at)`,
+          lastFailureReason: sql`case when excluded.last_failure_at is not null and (${schema.probeStatus.lastFailureAt} is null or excluded.last_failure_at >= ${schema.probeStatus.lastFailureAt}) then excluded.last_failure_reason else ${schema.probeStatus.lastFailureReason} end`,
+          ...(hasInfo ? {
+            version: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.version else ${schema.probeStatus.version} end`,
+            capabilities: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.capabilities else ${schema.probeStatus.capabilities} end`,
+            infoObservedAt: sql`greatest(${schema.probeStatus.infoObservedAt}, excluded.info_observed_at)`,
+          } : {}),
+          updatedAt: sql`now()`,
+        },
+      });
+    },
+    async listProbeStatus(regions) {
+      if (!regions.length) return [];
+      const rows = await db.select().from(schema.probeStatus).where(inArray(schema.probeStatus.region, regions));
+      return rows as unknown as ProbeStatus[];
+    },
+    async regionWorkload(orgId, projectId, since) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const rows = await db.select({
+        region: schema.checkResult.region,
+        checks: sql<number>`count(*)::int`,
+        failed: sql<number>`count(*) filter (where not ${schema.checkResult.ok})::int`,
+        lastCheckAt: sql<Date | string | null>`max(${schema.checkResult.checkedAt})`,
+      }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(
+          eq(schema.monitor.organizationId, orgId),
+          inArray(schema.monitor.projectId, ids),
+          gte(schema.checkResult.checkedAt, since),
+          ne(schema.checkResult.region, "auto"),
+        ))
+        .groupBy(schema.checkResult.region);
+      return rows.map((r) => ({
+        region: r.region,
+        checks: Number(r.checks),
+        failed: Number(r.failed),
+        lastCheckAt: r.lastCheckAt ? new Date(r.lastCheckAt) : null,
+      }));
+    },
     async recordRegionResults(monitorId, results, summary) {
       if (!results.length) return;
       await db.insert(schema.checkResult).values(
@@ -928,7 +1213,11 @@ export function createRepo(db: DbExecutor): Repo {
       });
     },
     async setFieldBaseline(id, values, generation) {
-      await db.update(schema.monitor).set({ changeBaseline: values, changeGeneration: generation + 1 }).where(eq(schema.monitor.id, id));
+      await db.update(schema.monitor).set({
+        changeBaseline: values,
+        changeGeneration: generation + 1,
+        changeHistorySince: sql`coalesce(${schema.monitor.changeHistorySince}, now())`,
+      }).where(eq(schema.monitor.id, id));
     },
     async withMcpResult(snapshot, apply) {
       return db.transaction(async (tx) => {
@@ -1133,6 +1422,138 @@ export function createRepo(db: DbExecutor): Repo {
         .limit(1);
       return !!w;
     },
+    // ── outbound probes ────────────────────────────────────────────────────────
+    async listEnrolledProbes(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const found = await db.select().from(schema.enrolledProbe)
+        .where(and(eq(schema.enrolledProbe.organizationId, orgId), inArray(schema.enrolledProbe.projectId, ids)))
+        .orderBy(desc(schema.enrolledProbe.createdAt));
+      return found.map(enrolledProbeOf);
+    },
+    async createEnrolledProbe(input) {
+      const [row] = await db.insert(schema.enrolledProbe).values(input).onConflictDoNothing().returning();
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async enrolledProbe(orgId, id, scope) {
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId)));
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async enrolledProbeByRegion(orgId, projectId, region, options = {}) {
+      // PostgreSQL sorts nulls first for DESC: prefer an active row, then the latest revocation.
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(
+          eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.projectId, projectId),
+          eq(schema.enrolledProbe.region, region), options.includeRevoked ? undefined : isNull(schema.enrolledProbe.revokedAt),
+        ))
+        .orderBy(desc(schema.enrolledProbe.revokedAt)).limit(1);
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async enrolledProbeByTokenHash(tokenHash) {
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(eq(schema.enrolledProbe.tokenHash, tokenHash), isNull(schema.enrolledProbe.revokedAt)));
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async revokeEnrolledProbe(orgId, id, scope, now = new Date()) {
+      return db.transaction(async (tx) => {
+        const [row] = await tx.update(schema.enrolledProbe).set({ revokedAt: now })
+          .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId), isNull(schema.enrolledProbe.revokedAt)))
+          .returning();
+        if (row) {
+          // Revocation ends any pending or leased work and drops its payload (which may hold monitor credentials).
+          await tx.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null })
+            .where(and(eq(schema.probeJob.probeId, row.id), inArray(schema.probeJob.state, ["pending", "leased"])));
+          return enrolledProbeOf(row);
+        }
+        const [existing] = await tx.select().from(schema.enrolledProbe)
+          .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId)));
+        return existing ? enrolledProbeOf(existing) : null;
+      });
+    },
+    async rotateEnrolledProbeToken(orgId, id, scope, tokenHash, tokenHint, now = new Date()) {
+      const [row] = await db.update(schema.enrolledProbe).set({ tokenHash, tokenHint, rotatedAt: now })
+        .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId), isNull(schema.enrolledProbe.revokedAt)))
+        .returning();
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async touchEnrolledProbe(probeId, info) {
+      const updated = await db.update(schema.enrolledProbe).set({
+        lastSeenAt: info.at, capabilities: info.capabilities, version: info.version,
+        ...(info.claimed ? { lastClaimAt: info.at } : {}),
+      }).where(and(eq(schema.enrolledProbe.id, probeId), isNull(schema.enrolledProbe.revokedAt))).returning({ id: schema.enrolledProbe.id });
+      return updated.length > 0;
+    },
+    async recordEnrolledProbeResult(probeId, info) {
+      await db.update(schema.enrolledProbe).set({ lastResultAt: info.at, lastError: info.error ?? null }).where(eq(schema.enrolledProbe.id, probeId));
+    },
+    async createProbeJob(input) {
+      const [row] = await db.insert(schema.probeJob).values(input).returning();
+      return probeJobOf(row);
+    },
+    async claimProbeJobs(probeId, limit, leaseSec, now = new Date(), runGraceMs) {
+      const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit) || 1));
+      const lease = Math.max(1, Math.min(300, Math.trunc(leaseSec) || 30));
+      return db.transaction(async (tx) => {
+        // Serialize with a concurrent revocation: a revoked probe must not be handed another job.
+        const [probe] = await tx.select({ revokedAt: schema.enrolledProbe.revokedAt }).from(schema.enrolledProbe).where(eq(schema.enrolledProbe.id, probeId)).for("share");
+        if (!probe || probe.revokedAt) return [];
+        // Expired jobs are closed here so their payloads (and credentials) do not linger.
+        await tx.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null })
+          .where(and(eq(schema.probeJob.probeId, probeId), inArray(schema.probeJob.state, ["pending", "leased"]), lte(schema.probeJob.expiresAt, now)));
+        const due = await tx.select().from(schema.probeJob)
+          .where(and(eq(schema.probeJob.probeId, probeId), gt(schema.probeJob.expiresAt, now), or(eq(schema.probeJob.state, "pending"), and(eq(schema.probeJob.state, "leased"), lte(schema.probeJob.leaseUntil, now)))))
+          .orderBy(asc(schema.probeJob.createdAt)).limit(safeLimit).for("update", { skipLocked: true });
+        const out: ProbeJob[] = [];
+        for (const job of due) {
+          const leaseToken = crypto.randomUUID();
+          // The first claim ends the wait for a slot and starts the time the check itself has; claiming again never extends it.
+          const timeoutMs = Number((job.payload as { timeoutMs?: unknown } | null)?.timeoutMs) || 10_000;
+          const expiresAt = runGraceMs !== undefined && job.state === "pending" ? new Date(now.getTime() + timeoutMs + runGraceMs) : job.expiresAt;
+          const [updated] = await tx.update(schema.probeJob).set({
+            state: "leased", leaseToken, leaseUntil: new Date(now.getTime() + lease * 1000), attempts: job.attempts + 1, expiresAt,
+          }).where(eq(schema.probeJob.id, job.id)).returning();
+          if (updated) out.push(probeJobOf(updated));
+        }
+        return out;
+      });
+    },
+    async completeProbeJob(input) {
+      const now = input.now ?? new Date();
+      return db.transaction(async (tx) => {
+        // Share-lock the probe row so a concurrent revocation either finishes first (refused below) or waits for this result.
+        const [probe] = await tx.select({ revokedAt: schema.enrolledProbe.revokedAt }).from(schema.enrolledProbe).where(eq(schema.enrolledProbe.id, input.probeId)).for("share");
+        if (!probe) return "not_found";
+        if (probe.revokedAt) return "revoked";
+        const [job] = await tx.select().from(schema.probeJob)
+          .where(and(eq(schema.probeJob.id, input.jobId), eq(schema.probeJob.probeId, input.probeId))).for("update");
+        if (!job) return "not_found";
+        if (job.state === "completed") return "duplicate";
+        if (job.state === "expired" || job.state === "cancelled" || job.expiresAt <= now) {
+          if (job.state === "pending" || job.state === "leased") {
+            await tx.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null }).where(eq(schema.probeJob.id, job.id));
+          }
+          return "expired";
+        }
+        if (job.state !== "leased" || !job.leaseToken || job.leaseToken !== input.leaseToken || !job.leaseUntil || job.leaseUntil <= now) return "stale";
+        const updated = await tx.update(schema.probeJob).set({
+          state: "completed", result: input.result as Record<string, unknown>, completedAt: now, payload: {}, leaseToken: null, leaseUntil: null,
+        }).where(and(eq(schema.probeJob.id, input.jobId), eq(schema.probeJob.probeId, input.probeId), eq(schema.probeJob.state, "leased"), eq(schema.probeJob.leaseToken, input.leaseToken))).returning({ id: schema.probeJob.id });
+        return updated.length ? "accepted" : "stale";
+      });
+    },
+    async probeJob(jobId) {
+      const [row] = await db.select({
+        id: schema.probeJob.id, probeId: schema.probeJob.probeId, state: schema.probeJob.state,
+        result: schema.probeJob.result, expiresAt: schema.probeJob.expiresAt, leaseUntil: schema.probeJob.leaseUntil,
+      }).from(schema.probeJob).where(eq(schema.probeJob.id, jobId));
+      return row ? { ...row, result: (row.result ?? null) as ProbeJobOutcome | null } : null;
+    },
+    async expireProbeJob(jobId, now = new Date()) {
+      await db.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null })
+        .where(and(eq(schema.probeJob.id, jobId), inArray(schema.probeJob.state, ["pending", "leased"]), lte(schema.probeJob.expiresAt, now)));
+    },
+
     async purgeExpired() {
       // Keep one predecessor per monitor as the boundary anchor, including resume/unknown fences.
       // Retaining only old pauses would resurrect a pause after its resume was purged.
@@ -1156,6 +1577,9 @@ export function createRepo(db: DbExecutor): Repo {
           and not exists (select 1 from mcp_alert_outbox q where q.delivery_id = d.id and q.status in ('pending', 'leased'))`);
       // a phone that has not opened the app (which re-registers on launch) for half a year is gone or has a stale token
       await db.delete(schema.pushDevice).where(lte(schema.pushDevice.lastSeenAt, new Date(Date.now() - PUSH_DEVICE_STALE_DAYS * 864e5)));
+      // finished outbound probe jobs are only needed briefly for health/diagnostics; their payloads are already cleared
+      await db.delete(schema.probeJob).where(lt(schema.probeJob.expiresAt, new Date(Date.now() - 864e5)));
+      await db.delete(schema.fieldChangeEvent).where(lte(schema.fieldChangeEvent.changedAt, new Date(Date.now() - FIELD_CHANGE_HISTORY_RETENTION_DAYS * 864e5)));
       await purgeServerMetrics(db);
     },
     async claimPeriodicWork(key, o) {
@@ -1243,6 +1667,111 @@ export function createRepo(db: DbExecutor): Repo {
           : [],
       ]);
       return { incident: inc, updates, monitor, assignee, checks };
+    },
+    async fieldChangeHistory(orgId, projectId, monitorIds, from, to, anchor, limit) {
+      if (!monitorIds.length) return { items: [], truncated: false };
+      const rows = await db.select().from(schema.fieldChangeEvent).where(and(
+        eq(schema.fieldChangeEvent.organizationId, orgId),
+        eq(schema.fieldChangeEvent.projectId, projectId),
+        inArray(schema.fieldChangeEvent.monitorId, monitorIds),
+        gte(schema.fieldChangeEvent.changedAt, from),
+        lte(schema.fieldChangeEvent.changedAt, to),
+      )).orderBy(distanceFrom(schema.fieldChangeEvent.changedAt, anchor), asc(schema.fieldChangeEvent.id)).limit(limit + 1);
+      return { items: oldestFirst((rows as FieldChangeEvent[]).slice(0, limit), (r) => r.changedAt), truncated: rows.length > limit };
+    },
+    async recordFieldChange(orgId, projectId, monitorId, changedAt, generation, changes) {
+      if (!changes.length) return;
+      await db.insert(schema.fieldChangeEvent).values({
+        organizationId: orgId, projectId, monitorId, changedAt, generation,
+        changes: changes.slice(0, 10).map((c) => ({
+          path: c.path.slice(0, 256),
+          previous: { found: c.previous.found, ...(c.previous.text !== undefined ? { text: c.previous.text.slice(0, 300) } : {}) },
+          current: { found: c.current.found, ...(c.current.text !== undefined ? { text: c.current.text.slice(0, 300) } : {}) },
+        })),
+      }).onConflictDoNothing({ target: [schema.fieldChangeEvent.monitorId, schema.fieldChangeEvent.generation] });
+      await db.execute(sql`delete from field_change_event where monitor_id = ${monitorId}
+        and changed_at < now() - make_interval(days => ${FIELD_CHANGE_HISTORY_RETENTION_DAYS})`);
+      // A high-volume monitor can lose evidence well before the time-based cutoff. Advance the
+      // start of complete history past the last evicted event, including ties at that timestamp.
+      await db.execute(sql`with trimmed as (
+        delete from field_change_event where id in (
+          select id from field_change_event where monitor_id = ${monitorId}
+          order by changed_at desc, id desc offset ${FIELD_CHANGE_HISTORY_MAX_PER_MONITOR}
+        ) returning changed_at
+      )
+      update monitor set change_history_since = greatest(change_history_since,
+        (select max(changed_at) from trimmed) + interval '1 millisecond')
+      where id = ${monitorId} and change_history_since is not null and exists (select 1 from trimmed)`);
+    },
+    async windowChecks(orgId, projectId, monitorIds, from, to, anchor, limit) {
+      if (!monitorIds.length) return { items: [], truncated: false };
+      const rows = await db.select({
+        id: schema.checkResult.id, monitorId: schema.checkResult.monitorId, region: schema.checkResult.region,
+        ok: schema.checkResult.ok, statusCode: schema.checkResult.statusCode, latencyMs: schema.checkResult.latencyMs,
+        error: schema.checkResult.error, checkedAt: schema.checkResult.checkedAt,
+      }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(
+          eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId),
+          inArray(schema.checkResult.monitorId, monitorIds),
+          gte(schema.checkResult.checkedAt, from), lte(schema.checkResult.checkedAt, to),
+        )).orderBy(distanceFrom(schema.checkResult.checkedAt, anchor), asc(schema.checkResult.id)).limit(limit + 1);
+      return { items: oldestFirst((rows as import("@openuptime/repo").CheckResult[]).slice(0, limit), (r) => r.checkedAt), truncated: rows.length > limit };
+    },
+    async mcpContractRows(orgId, projectId, monitorIds, from, to, anchor, limit) {
+      if (!monitorIds.length) return { items: [], observed: false, truncated: false };
+      const scope = and(
+        eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId),
+        inArray(schema.checkResult.monitorId, monitorIds),
+        gte(schema.checkResult.checkedAt, from), lte(schema.checkResult.checkedAt, to),
+        isNotNull(schema.checkResult.mcp),
+      );
+      const [seen] = await db.select({ id: schema.checkResult.id }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(scope).limit(1);
+      const rows = await db.select().from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(scope, sql`(jsonb_array_length(coalesce(${schema.checkResult.mcp}->'changes', '[]'::jsonb)) > 0
+          or jsonb_array_length(coalesce(${schema.checkResult.mcp}->'drift', '[]'::jsonb)) > 0)`))
+        .orderBy(distanceFrom(schema.checkResult.checkedAt, anchor), asc(schema.checkResult.id)).limit(limit + 1);
+      return {
+        items: oldestFirst(rows.slice(0, limit).map((r) => r.check_result) as import("@openuptime/repo").CheckResult[], (r) => r.checkedAt),
+        observed: !!seen, truncated: rows.length > limit,
+      };
+    },
+    async incidentsOverlapping(orgId, projectId, from, to, excludeId, limit) {
+      const rows = await db.select().from(schema.incident).where(and(
+        eq(schema.incident.organizationId, orgId), eq(schema.incident.projectId, projectId),
+        ne(schema.incident.id, excludeId),
+        lte(schema.incident.startedAt, to),
+        or(isNull(schema.incident.resolvedAt), gte(schema.incident.resolvedAt, from)),
+      )).orderBy(asc(schema.incident.startedAt), asc(schema.incident.id)).limit(limit + 1);
+      return { items: rows, truncated: rows.length > limit };
+    },
+    async serverMetricReadings(orgId, projectId, serverIds, from, to, anchor, limit) {
+      if (!serverIds.length) return { items: [], truncated: false };
+      const rows = await db.select({
+        serverId: schema.serverMetric.serverId, t: schema.serverMetric.ts,
+        cpu: schema.serverMetric.cpu, memUsed: schema.serverMetric.memUsed, memCached: schema.serverMetric.memCached,
+        swapUsed: schema.serverMetric.swapUsed, diskUsed: schema.serverMetric.diskUsed, diskTotal: schema.serverMetric.diskTotal,
+        diskReadBps: schema.serverMetric.diskReadBps, diskWriteBps: schema.serverMetric.diskWriteBps,
+        netRxBps: schema.serverMetric.netRxBps, netTxBps: schema.serverMetric.netTxBps,
+        load1: schema.serverMetric.load1, load5: schema.serverMetric.load5, load15: schema.serverMetric.load15,
+      }).from(schema.serverMetric)
+        .innerJoin(schema.server, eq(schema.server.id, schema.serverMetric.serverId))
+        .where(and(
+          eq(schema.server.organizationId, orgId), eq(schema.server.projectId, projectId),
+          inArray(schema.serverMetric.serverId, serverIds),
+          gte(schema.serverMetric.ts, from), lte(schema.serverMetric.ts, to),
+        )).orderBy(distanceFrom(schema.serverMetric.ts, anchor), asc(schema.serverMetric.id)).limit(limit + 1);
+      const items: ServerMetricReading[] = rows.slice(0, limit).map((r) => ({
+        serverId: r.serverId, t: r.t, cpu: Number(r.cpu), memUsed: Number(r.memUsed), memCached: Number(r.memCached),
+        swapUsed: Number(r.swapUsed), diskUsed: Number(r.diskUsed), diskTotal: Number(r.diskTotal),
+        diskReadBps: Number(r.diskReadBps), diskWriteBps: Number(r.diskWriteBps),
+        netRxBps: Number(r.netRxBps), netTxBps: Number(r.netTxBps),
+        load1: Number(r.load1), load5: Number(r.load5), load15: Number(r.load15),
+      }));
+      return { items: oldestFirst(items, (r) => r.t), truncated: rows.length > limit };
     },
     async createIncident(inc, firstUpdate) {
       // the incident and its first update land together or not at all
@@ -1507,6 +2036,12 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
         .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.monitor.projectId))),
+    serversUsingChannel: (orgId, channelId, scope) =>
+      db
+        .selectDistinct({ id: schema.server.id, name: schema.server.name })
+        .from(schema.server)
+        .innerJoin(schema.serverAlertRule, eq(schema.serverAlertRule.serverId, schema.server.id))
+        .where(and(eq(schema.server.organizationId, orgId), sql`${schema.serverAlertRule.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.server.projectId))),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
@@ -1650,13 +2185,15 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async pendingHousekeeping() {
       // Supersets of what the claim queries below select, each answered from an index, so an idle tick costs one round trip.
-      const [row] = await db.execute<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean }>(sql`select
+      const [row] = await db.execute<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; inventories: boolean }>(sql`select
         exists (select 1 from mcp_alert_outbox where status in ('pending', 'leased')) as mcp_alerts,
         exists (select 1 from alert_delivery where status in ('pending', 'sending'))
           or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= now()) as deliveries,
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
-          and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups`);
-      return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups };
+          and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups,
+        exists (select 1 from monitor_inventory where refresh_enabled = true
+          and (next_refresh_at is null or next_refresh_at <= now())) as inventories`);
+      return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, inventories: row.inventories };
     },
     async endStuckWork(o) {
       // Only sessions of this role, database and application name; pg_terminate_backend runs on the filtered rows alone.

@@ -3,7 +3,7 @@ import { sendPush } from "./apns";
 import { sendWebPush } from "./webpush";
 import { configureEmail, sendEmail } from "./email";
 import { signWebhook } from "./webhook-signing";
-import { clearProjectNames, deliver, dispatchAlert, retryDeliveries, sendEscalations, sendReminders, withProject } from "./alerts";
+import { clearProjectNames, deliver, dispatchAlert, previewChatMessages, retryDeliveries, sendEscalations, sendReminders, withProject } from "./alerts";
 import { unmetered } from "./entitlements";
 
 // these tests stub the global fetch and use made-up host names; the pinned connection would bypass the stub and go to the real network
@@ -418,6 +418,24 @@ describe("project name in alerts", () => {
     return { bodies, repo };
   }
 
+  it("uses the workspace language for chat placeholders on first delivery and retry without an email channel", async () => {
+    const channel = {
+      id: "c1", organizationId: "o", type: "slack", name: "ops", enabled: true,
+      config: { url: "https://hooks.example/s", templates: { opened: "{{state}}" } },
+    };
+    const { bodies, repo } = await sent(opened, two, "slack", {
+      ownerLocale: async () => "zh-CN",
+      channelsToAlert: async () => [channel],
+      claimRetries: async () => [{
+        delivery: { id: "d1", kind: "incident.opened", attempts: 1, organizationId: "o" },
+        incident: { ...opened.incident, organizationId: "o", startedAt: new Date(), resolvedAt: null, auto: true, severity: "major" },
+        monitor: mon, channel,
+      }],
+    });
+    await retryDeliveries(repo as never);
+    expect(bodies.map((b) => String(b.text).split("\n")[0])).toEqual(["宕机", "宕机"]);
+  });
+
   it("names the project after the status emoji when the workspace has several projects", async () => {
     expect((await sent(opened, two)).bodies[0]).toEqual({ text: "🔴 [favicon.im] WWW homepage is down — WWW homepage is down" });
     expect((await sent({ ...opened, slow: true } as never, two)).bodies[0]).toEqual({ text: "🟡 [favicon.im] WWW homepage is responding slowly — WWW homepage is down" });
@@ -613,4 +631,91 @@ it("domain retry alerts retain unknown-versus-expired semantics", async () => {
     expect(JSON.stringify(bodies)).toContain(state === "unknown" ? "expiry unknown" : state === "expired" ? "registration date passed" : "renewal needed");
     expect(JSON.stringify(bodies)).not.toContain("is down");
   }
+});
+
+describe("custom Slack and Lark messages", () => {
+  afterEach(() => { configureEmail({ WEB_ORIGIN: "" } as never); vi.unstubAllGlobals(); });
+
+  it("delivers custom opening and recovery wording through the shared renderer", async () => {
+    configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const startedAt = new Date("2026-01-01T10:00:00.000Z");
+    const resolvedAt = new Date("2026-01-01T10:15:00.000Z");
+    const base = { incident: { id: "i1", title: "Down", startedAt }, monitor: { name: "API <@U123>", target: "https://x" }, project: { id: "p1", name: "Acme" } };
+    const templates = { opened: "{{project}} {{monitor}} is {{state}} at {{time}} {{duration}}", resolved: "{{project}} {{monitor}} back in {{duration}} {{incident.url}}" };
+    const slack = { type: "slack", config: { url: "https://hooks.example/s", templates } };
+    const lark = { type: "lark", config: { url: "https://open.larksuite.com/h", templates } };
+    await deliver(slack, { ...base, kind: "incident.opened" } as never, "ignored");
+    await deliver(lark, { ...base, kind: "incident.opened" } as never, "ignored");
+    await deliver(slack, { ...base, kind: "incident.resolved", incident: { ...base.incident, resolvedAt } } as never, "ignored");
+    await deliver(lark, { ...base, kind: "incident.resolved", incident: { ...base.incident, resolvedAt } } as never, "ignored");
+    const sent = fetchMock.mock.calls.map((c) => JSON.parse(String(((c as unknown[])[1] as RequestInit).body)));
+    const link = "https://app.example.test/app/incidents/i1";
+    expect(sent[0].text).toContain("Acme API &lt;@U123&gt; is Down at 2026-01-01 10:00 UTC");
+    expect(sent[0].text).not.toContain("<@U123>");
+    expect(sent[0].text.endsWith(`\n${link}`)).toBe(true);
+    expect(sent[1].content.text).toContain("Acme API \u2039@U123\u203A is Down at 2026-01-01 10:00 UTC");
+    expect(sent[1].content.text).not.toContain("<@U123>");
+    expect(sent[1].content.text.endsWith(`\n${link}`)).toBe(true);
+    expect(sent[2].text).toContain("Acme API &lt;@U123&gt; back in 15 min");
+    expect(sent[2].text.split(link)).toHaveLength(2);
+    expect(sent[3].content.text).toContain("Acme API \u2039@U123\u203A back in 15 min");
+    expect(sent[3].content.text.split(link)).toHaveLength(2);
+  });
+
+  it("uses the built-in renderer for reminders, escalations, tests and other events", async () => {
+    configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const templates = { opened: "CUSTOM {{monitor}}", resolved: "CUSTOM {{monitor}}" };
+    const channel = { type: "slack", config: { url: "https://hooks.example/s", templates } };
+    const base = { incident: { id: "i1", title: "Down", startedAt: new Date() }, monitor: { name: "API", target: "https://x" } };
+    await deliver(channel, { ...base, kind: "incident.reminder", count: 1 } as never, "reminder builtin");
+    await deliver(channel, { ...base, kind: "incident.escalated" } as never, "escalation builtin");
+    await deliver(channel, { ...base, kind: "incident.resolved", test: true } as never, "test built-in");
+    const texts = fetchMock.mock.calls.map((c) => JSON.parse(String(((c as unknown[])[1] as RequestInit).body)).text);
+    expect(texts[0]).toBe("reminder builtin\nhttps://app.example.test/app/incidents/i1");
+    expect(texts[1]).toBe("escalation builtin\nhttps://app.example.test/app/incidents/i1");
+    expect(texts[2]).toBe("test built-in");
+  });
+
+  it("previews the exact messages delivery would send without sending", async () => {
+    configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const templates = { opened: "{{project}} {{monitor}} {{state}} {{time}} {{duration}}", resolved: "{{project}} {{monitor}} {{state}} {{duration}} {{incident.url}}" };
+    const preview = previewChatMessages("lark", templates, "en", "https://app.example.test");
+    expect(fetchMock).not.toHaveBeenCalled();
+    const id = "00000000-0000-0000-0000-000000000000";
+    const startedAt = new Date("2026-01-01T10:00:00.000Z");
+    const resolvedAt = new Date("2026-01-01T10:15:00.000Z");
+    const base = { incident: { id, title: "API is down", startedAt }, monitor: { id: "monitor-1", projectId: "project-1", name: "API", target: "https://api.example.com" }, project: { id: "project-1", name: "Acme" }, workspace: { name: "Acme" }, multiProject: true };
+    const channel = { type: "lark", config: { url: "https://open.larksuite.com/h", templates } };
+    await deliver(channel, { ...base, kind: "incident.opened" } as never, "ignored");
+    await deliver(channel, { ...base, kind: "incident.resolved", incident: { ...base.incident, resolvedAt } } as never, "ignored");
+    const sent = fetchMock.mock.calls.map((c) => JSON.parse(String(((c as unknown[])[1] as RequestInit).body)).content.text);
+    expect(sent).toEqual([preview.opened, preview.resolved]);
+    const defaultPreview = previewChatMessages("slack", {}, "en", "https://app.example.test");
+    await deliver({ type: "slack", config: { url: "https://hooks.example/s" } }, { ...base, kind: "incident.opened" } as never, "🔴 [Acme] API is down — API is down");
+    const defaultSent = JSON.parse(String(((fetchMock.mock.calls[2] as unknown[])[1] as RequestInit).body)).text;
+    expect(defaultSent).toBe(defaultPreview.opened);
+  });
+
+  it("keeps the link whole when long names are cut on Slack and Lark", async () => {
+    configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ code: 0 }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const link = "https://app.example.test/app/incidents/i1";
+    const templates = { opened: "{{monitor}}", resolved: "{{monitor}}" };
+    const base = { kind: "incident.opened", incident: { id: "i1", title: "Down", startedAt: new Date() }, monitor: { name: "错".repeat(4000), target: "https://x" } };
+    await deliver({ type: "slack", config: { url: "https://hooks.example/s", templates } }, base as never, "ignored");
+    await deliver({ type: "lark", config: { url: "https://open.larksuite.com/h", templates } }, base as never, "ignored");
+    const slackText = JSON.parse(String(((fetchMock.mock.calls[0] as unknown[])[1] as RequestInit).body)).text as string;
+    const larkText = JSON.parse(String(((fetchMock.mock.calls[1] as unknown[])[1] as RequestInit).body)).content.text as string;
+    expect(slackText.length).toBeLessThanOrEqual(4000);
+    expect(new TextEncoder().encode(larkText).length).toBeLessThanOrEqual(8000);
+    expect(slackText.endsWith(`\n${link}`)).toBe(true);
+    expect(larkText.endsWith(`\n${link}`)).toBe(true);
+  });
 });

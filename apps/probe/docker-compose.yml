@@ -18,7 +18,11 @@ services:
       dockerfile: apps/probe/Dockerfile
     restart: unless-stopped
     environment:
-      PROBE_SECRET: ${PROBE_SECRET:?set PROBE_SECRET in .env (openssl rand -hex 32), the same value as on the API}
+      PROBE_SECRET: ${PROBE_SECRET:-}
+      PROBE_TOKEN: ${PROBE_TOKEN:-}
+      OPENUPTIME_URL: ${OPENUPTIME_URL:-}
+      PROBE_ALLOWED_TARGETS: ${PROBE_ALLOWED_TARGETS:-}
+      PROBE_CONCURRENCY: ${PROBE_CONCURRENCY:-}
       # label returned by the health check; the name users see comes from the API's PROBE_REGIONS
       PROBE_REGION: ${PROBE_REGION:-}
       CHECK_USER_AGENT: ${CHECK_USER_AGENT:-}

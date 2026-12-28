@@ -20,6 +20,13 @@ const SECRET_NAME = /(passw(or)?d|passphrase|^pass$|^pwd$|secret|token|api[-_]?k
 /** In a query string also the short names that carry one-time codes and signatures (OAuth, signed URLs). */
 const SECRET_PARAM = /^(code|state|sig|sid|key|ticket|nonce|hash|otp|x-amz-[a-z-]+)$/i;
 const secretParam = (k: string) => SECRET_NAME.test(k) || SECRET_PARAM.test(k);
+/**
+ * True when a JSON field name is treated as carrying a secret. The short query-string names (`state`, `code`, `key`, `hash`)
+ * are ordinary fields in a response, and usually the very ones worth watching, so only the unambiguous ones count here.
+ */
+export const isSecretName = (k: string) => SECRET_NAME.test(k) || /^(?:(?:proxy-)?authorization|sig|sid|otp)$/i.test(k);
+/** True when a watched JSON path names a credential or secret field. */
+export const isSecretFieldPath = (path: string) => path.split(/[.[\]'"$]+/).some((part) => part.length > 0 && isSecretName(part));
 const R = "[redacted]";
 
 /** The kind of failure behind a thrown error, from its name, its cause's code and its message. */
@@ -78,6 +85,26 @@ export function redactText(text: string, secrets: string[] = []): string {
     // long opaque strings: keys, hashes and tokens without a name
     .replace(/[A-Za-z0-9_+/=-]{40,}/g, R);
   return out;
+}
+
+/** Redact nested fields before truncation, including non-string credentials and entire secret subtrees. */
+export function redactFieldText(text: string, secrets: string[]): string {
+  const clean = (key: string, value: unknown) => {
+    if (isSecretName(key)) return R;
+    return typeof value === "string" ? redactText(value, secrets) : value;
+  };
+  try {
+    const parsed: unknown = JSON.parse(text);
+    // A whole text response can itself contain a serialized JSON object.
+    if (typeof parsed === "string" && /^\s*[{[]/.test(parsed)) {
+      const nested: unknown = JSON.parse(parsed);
+      return JSON.stringify(JSON.stringify(nested, clean));
+    }
+    if (parsed && typeof parsed === "object") return redactText(JSON.stringify(parsed, clean), secrets);
+  } catch {
+    // Previous history may have been stored as plain text or cut off at the display limit.
+  }
+  return redactText(text, secrets);
 }
 
 /** HTML reduced to its visible text: an error page says more as words than as markup. */

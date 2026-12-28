@@ -1,6 +1,6 @@
 import type { Monitor, McpObservation } from "@openuptime/repo";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { configureProbes, measure, runInRegion, usesOnlyPrivateProbes } from "./probes";
+import { configureProbes, measure, runInRegion, usesOnlyPrivateProbes, usesOnlyPrivateRegions } from "./probes";
 import { runCheck } from "./checker";
 import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, verifyProbe, verifyProbeEnvelope } from "./probe-protocol";
 vi.mock("./checker", () => ({ runCheck: vi.fn() }));
@@ -18,10 +18,37 @@ describe("MCP regional checks", () => {
     for (const ids of [[], ["auto"], ["private-a", "public"], ["missing"]]) expect(usesOnlyPrivateProbes("mcp", ids)).toBe(false);
     expect(usesOnlyPrivateProbes("http", m.regions)).toBe(false);
   });
+
+  it("lets only MCP checks reach private targets through a deployment's private region, and HTTP or TCP through the project's own probes", async () => {
+    configure();
+    const repo = { async enrolledProbeByRegion(_org: string, project: string, region: string) { return project === "p1" && region === "office" ? {} : null; } } as never;
+    const only = (type: string, ids: string[], project = "p1") => usesOnlyPrivateRegions(repo, type, ids, "org", project);
+    expect(await only("mcp", m.regions)).toBe(true);
+    for (const type of ["http", "tcp"]) {
+      expect(await only(type, m.regions)).toBe(false);
+      expect(await only(type, ["office"])).toBe(true);
+      expect(await only(type, ["office", m.regions[0]])).toBe(false);
+      expect(await only(type, ["office", "auto"])).toBe(false);
+      expect(await only(type, ["office"], "p2")).toBe(false);
+    }
+    expect(await only("postgres", ["office"])).toBe(false);
+  });
   it("requires a current capability advertisement before sending a possibly mutating tool call", async () => {
     configure(); const fetcher = vi.fn(async () => Response.json({ capabilities: [] })); vi.stubGlobal("fetch", fetcher);
     expect(await runInRegion("private-a", m)).toMatchObject({ unreachable: expect.stringContaining("upgrade") });
     expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+  it("honours a withdrawn MCP capability even within the positive cache lifetime", async () => {
+    configure();
+    let posts = 0;
+    vi.stubGlobal("fetch", async (_url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ capabilities: posts ? [] : ["mcp-monitor-v2"] });
+      posts++;
+      return Response.json({ ok: true, mcp: observation });
+    });
+    expect(await runInRegion("private-a", m)).toMatchObject({ outcome: { ok: true } });
+    expect(await runInRegion("private-a", m)).toMatchObject({ unreachable: expect.stringContaining("upgrade") });
+    expect(posts).toBe(1);
   });
   it("signs MCP config, retains phase diagnostics and establishes a consistent multi-region schema", async () => {
     configure(); let posts = 0;

@@ -32,6 +32,13 @@ describe.skipIf(!url)("credentialRateLimit end to end", () => {
       expect((await call("/monitors", { headers: { cookie } })).status).toBe(200);
       expect((await call("/monitors", { headers: { cookie } })).status).toBe(429);
 
+      // previews run while someone types, so they must not use up the allowance for saving
+      await seedCounter(`api:write:session:${sessions[0].id}`, 121);
+      await db.query("update rate_limit set count = 0 where key = $1", [`api:read:session:${sessions[0].id}`]);
+      expect((await call("/channels/preview", json(cookie, { type: "slack" }))).status).toBe(200);
+      expect((await call("/projects", json(cookie, { name: "Over the limit" }))).status).toBe(429);
+      await db.query("delete from rate_limit where key = $1", [`api:write:session:${sessions[0].id}`]);
+
       const createKey = async (name: string) => {
         const res = await call("/auth/api-key/create", json(cookie, { name, metadata: { organizationId: me.organization.id } }));
         expect(res.status).toBe(200);

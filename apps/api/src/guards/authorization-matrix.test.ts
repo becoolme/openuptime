@@ -1,4 +1,5 @@
-import ts from "typescript";
+// TypeScript 7 provides the tsc CLI. This guard still uses the classic compiler API.
+import ts from "typescript-compiler-api";
 import { describe, expect, it } from "vitest";
 import { read, walk } from "./helpers";
 
@@ -27,14 +28,26 @@ const MATRIX = [
   ["POST", "/monitors/bulk", "member"],
   ["POST", "/monitors/import/preview", "member"],
   ["POST", "/monitors/import", "member"],
+  ["GET", "/monitors/inventories", "member"],
+  ["POST", "/monitors/inventories", "manager"],
+  ["GET", "/monitors/inventories/:id", "member"],
+  ["PATCH", "/monitors/inventories/:id", "manager"],
+  ["DELETE", "/monitors/inventories/:id", "manager"],
+  ["POST", "/monitors/inventories/:id/preview", "manager"],
+  ["POST", "/monitors/inventories/:id/apply", "manager"],
   ["PATCH", "/monitors/:id", "member"],
   ["POST", "/monitors/:id/mcp-baseline/accept", "manager"],
   ["POST", "/monitors/:id/mcp-baseline/reset", "manager"],
   ["DELETE", "/monitors/:id", "manager"],
   ["POST", "/monitors/:id/check", "member"],
 
+  ["GET", "/monitor-templates", "member"],
+  ["GET", "/monitor-templates/:id", "member"],
+  ["POST", "/monitor-templates/:id/draft", "member"],
+
   ["GET", "/incidents", "member"],
   ["GET", "/incidents/:id", "member"],
+  ["GET", "/incidents/:id/investigation", "member"],
   ["POST", "/incidents", "member"],
   ["PATCH", "/incidents/:id", "member"],
   ["POST", "/incidents/:id/updates", "member"],
@@ -44,6 +57,8 @@ const MATRIX = [
 
   ["GET", "/channels", "member"],
   ["POST", "/channels", "manager"],
+  ["POST", "/channels/preview", "manager"],
+  ["POST", "/channels/:id/preview", "manager"],
   ["PATCH", "/channels/:id", "member"],
   ["POST", "/channels/:id/rotate-secret", "manager"],
   ["POST", "/channels/:id/test", "manager"],
@@ -79,10 +94,16 @@ const MATRIX = [
   ["GET", "/servers/:id", "member"],
   ["POST", "/servers/agent-key/rotate", "manager"],
   ["POST", "/servers/install", "manager"],
+  ["PUT", "/servers/:id/alert-rules", "member"],
   ["POST", "/servers/:id/mute", "manager"],
   ["DELETE", "/servers/:id/mute", "manager"],
   ["PATCH", "/servers/:id", "member"],
   ["DELETE", "/servers/:id", "manager"],
+
+  ["GET", "/probes", "member"],
+  ["POST", "/probes", "manager"],
+  ["POST", "/probes/:id/rotate", "manager"],
+  ["DELETE", "/probes/:id", "manager"],
 
   ["GET", "/workspaces", "member"],
   ["GET", "/me", "member"],
@@ -100,6 +121,8 @@ type Found = { key: string; managerGuarded: boolean; memberGuarded: boolean; whe
 const APPS = [
   { file: "apps/api/src/routes/projects.ts", owner: "projects" },
   { file: "apps/api/src/routes/monitors.ts", owner: "monitors" },
+  { file: "apps/api/src/routes/inventories.ts", owner: "inventories" },
+  { file: "apps/api/src/routes/monitor-templates.ts", owner: "monitorTemplates" },
   { file: "apps/api/src/routes/incidents.ts", owner: "incidents" },
   { file: "apps/api/src/routes/channels.ts", owner: "channels" },
   { file: "apps/api/src/routes/push.ts", owner: "push" },
@@ -108,10 +131,11 @@ const APPS = [
   { file: "apps/api/src/routes/maintenance.ts", owner: "maintenance" },
   { file: "apps/api/src/routes/status.ts", owner: "statusPages" },
   { file: "apps/api/src/routes/servers.ts", owner: "servers" },
+  { file: "apps/api/src/routes/probes.ts", owner: "probes" },
   { file: "apps/api/src/app.ts", owner: "authed" },
 ] as const;
 
-const ROUTER_NAMES: Set<string> = new Set([...APPS.map((app) => app.owner), "app", "agent", "publicStatus"]);
+const ROUTER_NAMES: Set<string> = new Set([...APPS.map((app) => app.owner), "app", "agent", "probeJobs", "publicStatus"]);
 const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
 const keyOf = (method: string, path: string) => `${method} ${path}`;
 const matrixKeys = new Set(MATRIX.map(([method, path]) => keyOf(method, path)));
@@ -211,7 +235,7 @@ function scanRoutes(): Found[] {
 }
 
 /** Public routers are outside the authenticated matrix; anything else with a route must be classified in APPS. */
-const PUBLIC_ROUTE_OWNERS = new Set(["agent", "publicStatus", "app"]);
+const PUBLIC_ROUTE_OWNERS = new Set(["agent", "probeJobs", "publicStatus", "app"]);
 
 function unclassifiedRouteOwners() {
   const classified: Set<string> = new Set(APPS.map((app) => app.owner));

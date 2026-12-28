@@ -344,7 +344,9 @@ export function createAuth(database: Database, env: Bindings) {
         rpName: "OpenUptime",
         origin: passkeyOrigin(env).origin,
         // the sign-in page never asks for an email, so a passkey must carry its account (a discoverable credential)
-        authenticatorSelection: { residentKey: "required", userVerification: "required" },
+        // The plugin's own check answers with a generic failure before afterVerification runs, so "required" is not set
+        // here: the options hook below asks the browser for it and afterVerification refuses anything less, by name.
+        authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
         registration: {
           afterVerification: ({ verification }) => {
             if (!verification.registrationInfo?.userVerified) throw passkeyUnverified("FORBIDDEN");
@@ -361,12 +363,14 @@ export function createAuth(database: Database, env: Bindings) {
         hooks: {
           after: [
             {
-              // the plugin hard-codes "preferred" in the sign-in options; ask the browser for a PIN or biometric instead
-              matcher: (c) => c.path === "/passkey/generate-authenticate-options",
+              // both kinds of options leave the plugin as "preferred"; ask the browser for a PIN or biometric instead
+              matcher: (c) => c.path === "/passkey/generate-authenticate-options" || c.path === "/passkey/generate-register-options",
               handler: createAuthMiddleware(async (ctx) => {
                 const options = ctx.context.returned;
                 if (options && typeof options === "object" && "challenge" in options) {
-                  (options as { userVerification?: string }).userVerification = "required";
+                  const selection = (options as { authenticatorSelection?: { userVerification?: string } }).authenticatorSelection;
+                  if (selection) selection.userVerification = "required";
+                  else (options as { userVerification?: string }).userVerification = "required";
                 }
               }),
             },
