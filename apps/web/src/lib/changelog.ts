@@ -29,6 +29,15 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "recovery-message-duration", date: "2026-12-28", edition: "community",
+    title: { en: "Outage duration in recovery messages", zh: "恢复消息附带故障时长" },
+    summary: { en: "Chat messages about a recovered monitor now say how long the outage lasted.", zh: "监控恢复时，聊天消息会写明故障持续了多久。" },
+    points: [
+      { en: "The built-in recovery message ends with the duration, such as “down for 5 min”, in Lark, Slack, Discord, Telegram, Teams and the other channels that use the same text.", zh: "内置的恢复消息末尾会附上时长，例如 “down for 5 min”，适用于飞书、Slack、Discord、Telegram、Teams 以及使用同一文案的其他渠道。" },
+      { en: "A monitor that was slow rather than down says “slow for” instead.", zh: "如果监控只是响应变慢而没有宕机，则显示为 “slow for”。" },
+    ],
+  },
+  {
     id: "clearer-setup-screens", date: "2026-12-28", edition: "community",
     title: { en: "Clearer setup screens", zh: "更清楚的设置界面" },
     summary: { en: "Monitor templates, inventories, private probes, alert sources, usage rules and incident investigations are easier to read and use, on phones too.", zh: "监控模板、JSON 清单、私有探针、告警来源、用量规则和事件调查更易读、更好操作，手机上也一样。" },
