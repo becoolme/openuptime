@@ -230,6 +230,14 @@ export default function Monitors() {
   useEffect(() => {
     if (!everything && new URLSearchParams(window.location.search).has("template")) setTemplatesOpen(true);
   }, [everything]);
+  // a share link opens its template once: a reload or the Templates button must not bring it back
+  const closeTemplates = () => {
+    setTemplatesOpen(false);
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("template")) return;
+    for (const key of [...url.searchParams.keys()]) if (key === "template" || key.startsWith("input.")) url.searchParams.delete(key);
+    window.history.replaceState(window.history.state, "", url);
+  };
   // ⌘K / Ctrl+K focuses the search box
   useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -291,7 +299,7 @@ export default function Monitors() {
           <button className="btn primary" onClick={() => setOpen(true)}>{t("+ New monitor")}</button>
         </>} />
       {importText !== null && <MonitorImport raw={importText} onClose={() => setImportText(null)} onImported={() => { load(); window.dispatchEvent(new Event("ou:changed")); }} />}
-      {templatesOpen && !everything && <MonitorTemplates initialSearch={window.location.search} onClose={() => setTemplatesOpen(false)} onDraft={(next) => { setDraft(next); setTemplatesOpen(false); setOpen(true); }} />}
+      {templatesOpen && !everything && <MonitorTemplates initialSearch={window.location.search} onClose={closeTemplates} onDraft={(next) => { setDraft(next); closeTemplates(); setOpen(true); }} />}
       {everything && <p className="muted" style={{ marginTop: -10, marginBottom: 16 }}>{t("Read-only overview. Choose a project to make changes.")}</p>}
       {everything && <ProjectStrip rows={overview} />}
 
@@ -535,7 +543,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
       const mcpConfig = f.type === "mcp" && !monitor?.mcpConfigRedacted ? mcpConfigForSave(mcp, monitor ? initialMcp : undefined) : undefined;
       // only http, tcp and websocket checks can run from a region; leaving the field out keeps the stored value
       const probed = PROBED.includes(f.type) && places.length > 1;
-      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
+      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" || (!monitor && draft?.timeoutMs !== undefined) ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
         // left out when untouched, so the stored steps (and their hidden values) stay as they are
         ...(flowText !== initialFlow || (f.type !== "http" && monitor?.apiFlow) ? { apiFlow } : {}) };
       if (monitor) {
