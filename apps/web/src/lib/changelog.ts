@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "probe-pools", date: "2026-12-27", edition: "community",
+    title: { en: "Several probes per region", zh: "同一区域支持多个探针" },
+    summary: { en: "A region can now run checks across several probes, with safe replacement and one regional result per run.", zh: "一个区域现在可以在多个探针之间分配检测，支持安全改派，每轮仍只产生一个区域结果。" },
+    points: [
+      { en: "List several probe URLs under one region in PROBE_REGIONS; successive checks spread across ready instances and concurrent work avoids busy ones, while each run still counts once for the region.", zh: "在 PROBE_REGIONS 的同一区域下列出多个探针 URL，连续检测会分摊到就绪实例，并发检测会避开忙碌实例，而每轮仍只按该区域计一次。" },
+      { en: "A probe that cannot be reached before dispatch or refuses the request, including one with the wrong secret, is replaced within the same region and network scope; checks needing newer features only use probes that advertise them.", zh: "在发出检测前无法连接，或拒绝请求（包括密钥不一致）的探针，会由同一区域、同一网络范围内的探针接替；需要新功能的检测只会发给声明支持它的探针。" },
+      { en: "A real target failure is final and is never retried on another probe to look for a passing result; a mutating HTTP or MCP call with an uncertain result after a timeout or gateway error is not replayed, and late answers are ignored.", zh: "真实的目标失败就是最终结果，不会为了找到成功结果而改到其他探针重试；超时或网关异常导致结果不确定时，不会重复发送可能产生副作用的 HTTP 请求或 MCP 调用，迟到的回应会被忽略。" },
+      { en: "Private regions only use their own private probes; when a monitor selects a private region and no selected region answers, the result is inconclusive and names the reason instead of running from the coordinator.", zh: "私有区域只会使用自己的私有探针；监控选择了私有区域而所选区域都没有应答时，结果为无法确定并说明原因，不会改由协调器执行。" },
+    ],
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
     id: "server-usage-alerts", date: "2026-12-27", edition: "community",
     title: { en: "CPU, memory and disk usage alerts", zh: "CPU、内存和磁盘用量告警" },
     summary: { en: "Servers can warn when CPU, memory or a disk mount stays above a limit for several reports in a row.", zh: "服务器可以在 CPU、内存或某个磁盘挂载点连续多次超过上限时发出告警。" },

@@ -1,7 +1,7 @@
 ---
 import Doc from "../../layouts/Doc.astro";
 ---
-<Doc titleZh="多区域检测" descriptionZh="从多个区域检测同一个监控：多区域检测如何工作、如何得出结论，以及如何用 Docker、Node 或 Vercel 运行自己的探针。" description="Check a monitor from several regions: how multi-region checks work, how a verdict is reached, and how to run your own probes in Docker, on Node or on Vercel." title="Multi-region checks" updated="2026-12-15" toc>
+<Doc titleZh="多区域检测" descriptionZh="从多个区域检测同一个监控：多区域检测如何工作、如何得出结论，以及如何用 Docker、Node 或 Vercel 运行自己的探针。" description="Check a monitor from several regions: how multi-region checks work, how a verdict is reached, and how to run your own probes in Docker, on Node or on Vercel." title="Multi-region checks" updated="2026-12-27" toc>
   <div lang="en">
     <h1>Multi-region checks</h1>
     <p class="lede">Check one monitor from several places in the world, so a bad route or a regional outage does not look like your site being down, and so you can see how fast it is for people far from you.</p>
@@ -30,7 +30,7 @@ import Doc from "../../layouts/Doc.astro";
       <li>When the run fails, the incident reads <em>Failed from 2 of 3 regions (eu-central: connection timed out)</em>, so you can see where it broke.</li>
     </ul>
     <h3 id="probe-down">When a probe itself is down</h3>
-    <p>A probe that cannot be reached, refuses the request or answers nonsense says nothing about your service, so it is <strong>left out</strong> of the vote instead of counted as a failure. If no probe answers at all, HTTP/TCP/WebSocket checks fall back to <code>auto</code>. MCP checks remain inconclusive instead of retrying locally, because another call may duplicate an external operation. You will see the probe problem in the API's logs, not as a downtime of your monitor.</p>
+    <p>A probe that cannot be reached, refuses the request or answers nonsense says nothing about your service, so it is <strong>left out</strong> of the vote instead of counted as a failure. If no probe answers, HTTP/TCP/WebSocket checks can fall back to <code>auto</code> unless a private region is selected or a potentially mutating operation may already have run. MCP checks remain inconclusive instead of retrying locally, because another call may duplicate an external operation. You will see the probe problem in the API's logs, not as a downtime of your monitor.</p>
     <h2 id="detail">What you see on the monitor</h2>
     <ul>
       <li><strong>Regions</strong> card: uptime and average latency for each region over the last 24 hours, in the order you configured them.</li>
@@ -53,6 +53,14 @@ import Doc from "../../layouts/Doc.astro";
           ◀──── { ok, statusCode, latencyMs, error } ────</code></pre>
     <p>The scheduler sends the check (type, target, method, expected statuses, keyword, timeout and headers) to each probe over HTTPS. The probe runs it and answers with the outcome. Probes are stateless: they store nothing and hold no database credentials.</p>
     <p>Requests are signed with <code>HMAC-SHA256</code> over <code>timestamp.body</code> using a shared secret (<code>PROBE_SECRET</code>), and a timestamp more than 60 seconds off is rejected, so a captured request cannot be replayed later. Without a valid signature a probe would be an open proxy, so it answers 401. A probe refuses private and internal targets by default. Only its operator can enable private-target access; MCP additionally requires an administrator-approved private region on the coordinator.</p>
+    <h2 id="pools">Several probes in one region</h2>
+    <p>A region can contain several probe instances, so adding capacity does not add a region, an extra vote or an extra charge. Each regional run goes to one ready instance in that region; the others stand by.</p>
+    <ul>
+      <li><strong>Selection:</strong> the scheduler prefers an instance that is healthy and ready, advertises the features the check needs, is not busy, and has the least work in flight. Successive checks are spread across the ready instances of the region, and concurrent checks go to different instances when possible. An instance that failed is rechecked in the background at most every 15 seconds and rejoins once it answers.</li>
+      <li><strong>Safe reassignment:</strong> if a probe cannot be reached before a check is sent, is reported not ready, or refuses the request (for example HTTP 429 when busy, or 401 when its secret differs), another eligible instance in the same region takes the run. Each run still produces at most one regional result, vote and check charge.</li>
+      <li><strong>Real failures and uncertain execution:</strong> a target failure answered by a probe is final and is never retried on another probe to look for a passing result. If a probe stops or times out after the request may have reached the target, a potentially mutating HTTP request or MCP tool call is not replayed; the region reports an inconclusive result instead. Safe reads may try one other instance, and a late answer from the first instance is ignored.</li>
+      <li><strong>Scope:</strong> replacement never leaves the region. A private region only uses its own private-probe instances, never a public probe or <code>auto</code>; when none of its instances is eligible the check is inconclusive and the error names the reason. Mixed private and public instances under one region are rejected.</li>
+    </ul>
     <h2 id="run">Running your own probes</h2>
     <p>On the hosted service the available regions are already set up. When you self-host, you run the probes yourself. A probe is the small app in <code>apps/probe</code>, and it runs anywhere you can run Node:</p>
     <table class="vars">
@@ -69,11 +77,13 @@ import Doc from "../../layouts/Doc.astro";
 PROBE_REGIONS={
   "us-east":    "https://probe.example.app/api/probe/us-east",
   "eu-central": { "url": "https://probe.example.app/api/probe/eu-central", "name": "Frankfurt" },
+  "us-west":    ["https://probe-west-1.example.com/", "https://probe-west-2.example.com/"],
   "sao-paulo":  { "url": "https://probe-sao.example.com/", "name": "São Paulo" }
 }</code></pre>
     <ul>
       <li>The key is a region id you choose: lowercase letters, digits and dashes, 2 to 24 characters, not <code>auto</code>. It is what monitors store, so keep it stable. Renaming an id later means re-saving the monitors that use it.</li>
       <li>A value is a URL, or <code is:raw>{ "url", "name" }</code> to set the label shown in the app. Bare ids like <code>us-east</code> and <code>eu-central</code> get a readable name.</li>
+      <li>For several probe instances in one region, use a list of URLs, or <code is:raw>{ "name", "private", "instances": [...] }</code> (or <code>urls</code>). Each instance is a URL or <code is:raw>{ "url" }</code>, and all instances of a region share its <code>private</code> scope.</li>
       <li>URLs must be <code>https</code>. Plain <code>http</code> is accepted for <code>localhost</code> only.</li>
       <li>With <code>PROBE_REGIONS</code> set but no <code>PROBE_SECRET</code>, regions stay disabled and a warning is logged.</li>
     </ul>
@@ -84,6 +94,7 @@ PROBE_REGIONS={
       <li>Probes receive the inputs needed for the check, including configured request headers and MCP tool arguments. OAuth acquisition happens centrally and forwards an access token, not the refresh token or client secret. Database checks remain on <code>auto</code>.</li>
       <li>Private and internal targets are refused by default. For private MCP, run a Node probe inside the network with <code>ALLOW_PRIVATE_TARGETS=true</code>, mark its API <code>PROBE_REGIONS</code> entry <code>private: true</code>, and select only approved private regions. The coordinator need not globally allow private targets. See <a href="/docs/mcp-monitors#private-probes">private MCP probes</a> for the separate OAuth metadata reachability requirement.</li>
       <li>Set the same <code>CHECK_USER_AGENT</code> on the API and the probes so your target sees one consistent client.</li>
+      <li><strong>Upgrading to a pool:</strong> keep your existing <code>PROBE_REGIONS</code> entries and add another URL to the region you want to expand; no monitor changes and no database migration are needed. Every instance must share the same <code>PROBE_SECRET</code>. Older probes keep running but do not advertise newer capabilities, so feature checks stay on instances that support them; update probes before relying on a new check feature across a region.</li>
     </ul>
   </div>
   <div lang="zh-CN">
@@ -114,7 +125,7 @@ PROBE_REGIONS={
       <li>失败时，事件原因类似<em>Failed from 2 of 3 regions (eu-central: connection timed out)</em>，能看出是哪里出了问题。</li>
     </ul>
     <h3 id="probe-down-zh">探针本身不可用时</h3>
-    <p>探针连不上、拒绝请求或返回无法理解的内容，说明不了你的服务有问题，所以它会被<strong>排除在投票之外</strong>，不会算作失败。如果没有任何探针应答，HTTP/TCP/WebSocket 检测会回退到 <code>auto</code>；MCP 检测保留为无法判定，不会改为本地重试，以免重复外部操作。探针的问题会出现在 API 的日志里，而不是记为你监控项的宕机。</p>
+    <p>探针连不上、拒绝请求或返回无法理解的内容，说明不了你的服务有问题，所以它会被<strong>排除在投票之外</strong>，不会算作失败。没有探针应答时，HTTP/TCP/WebSocket 检测可以回退到 <code>auto</code>，但选择了私有区域或可能已执行写操作时不会回退。MCP 检测保留为无法判定，不会改为本地重试，以免重复外部操作。探针的问题会出现在 API 的日志里，而不是记为你监控项的宕机。</p>
     <h2 id="detail-zh">在监控项上看到什么</h2>
     <ul>
       <li><strong>区域</strong>卡片：按你配置的顺序，显示每个区域最近 24 小时的可用率和平均延迟。</li>
@@ -137,6 +148,14 @@ PROBE_REGIONS={
        ◀──── { ok, statusCode, latencyMs, error } ────</code></pre>
     <p>调度器通过 HTTPS 把检测内容（类型、目标、方法、期望状态码、关键字、超时和请求头）发给每个探针，探针执行后返回结果。探针是无状态的：不保存任何数据，也不持有数据库凭据。</p>
     <p>请求使用共享密钥（<code>PROBE_SECRET</code>）对 <code>timestamp.body</code> 做 <code>HMAC-SHA256</code> 签名，时间戳与探针时钟相差超过 60 秒会被拒绝，因此截获的请求之后无法重放。没有有效签名，探针就成了开放代理，所以会返回 401。探针默认拒绝私有和内网地址，只有其运维人员可以开启私有目标访问；MCP 还要求协调器上的区域由部署管理员标记为私有。</p>
+    <h2 id="pools-zh">同一区域内的多个探针</h2>
+    <p>一个区域可以包含多个探针实例，这样增加容量不会增加区域、投票数或检查次数。每轮区域检测只会发给该区域内的一个就绪实例，其余实例待命。</p>
+    <ul>
+      <li><strong>选择：</strong>调度器优先选择健康就绪、声明支持本次检测所需功能、不忙碌且当前在途检测最少的实例。连续的检测会分摊到该区域的就绪实例上；并发检测在可能时也会分给不同实例。失败的实例会在后台重新检查，最多每 15 秒一次，恢复应答后重新参与。</li>
+      <li><strong>安全改派：</strong>如果探针在发出检测前无法连接、报告未就绪，或拒绝请求（例如忙碌时返回 HTTP 429，密钥不一致时返回 401），同一区域内的另一个合格实例会接手这次检测。每轮仍最多只产生一个区域结果、一票和一次检查计费。</li>
+      <li><strong>真实故障与结果不确定：</strong>探针返回的目标失败就是最终结果，绝不会为了找到成功结果而改到另一个探针重试。如果探针在请求可能已到达目标后中断或超时，可能产生副作用的 HTTP 请求或 MCP 工具调用不会被重放，该区域会返回无法确定的结果。安全的只读请求可以再换一个实例尝试一次，第一个实例迟到的回应会被忽略。</li>
+      <li><strong>范围：</strong>改派绝不会离开所在区域。私有区域只会使用自己的私有探针实例，不会改用公共探针或 <code>auto</code>；当没有任何合格实例时，检测结果为无法确定，错误信息会说明原因。同一区域里混用私有和公共实例会被拒绝。</li>
+    </ul>
     <h2 id="run-zh">运行你自己的探针</h2>
     <p>托管服务的可用区域已经配置好。自托管时，探针需要你自己运行。探针就是 <code>apps/probe</code> 里的小应用，能跑 Node 的地方都能运行：</p>
     <table class="vars">
@@ -153,11 +172,13 @@ PROBE_REGIONS={
 PROBE_REGIONS={
   "us-east":    "https://probe.example.app/api/probe/us-east",
   "eu-central": { "url": "https://probe.example.app/api/probe/eu-central", "name": "法兰克福" },
+  "us-west":    ["https://probe-west-1.example.com/", "https://probe-west-2.example.com/"],
   "sao-paulo":  { "url": "https://probe-sao.example.com/", "name": "圣保罗" }
 }</code></pre>
     <ul>
       <li>键是你自己定的区域 id：小写字母、数字和连字符，2 到 24 个字符，不能是 <code>auto</code>。监控项保存的就是它，请保持稳定。之后改 id，就需要重新保存用到它的监控项。</li>
       <li>值可以是 URL，或 <code is:raw>{ "url", "name" }</code> 以设置在应用中显示的名称。<code>us-east</code>、<code>eu-central</code> 这类 id 会自动得到易读的名称。</li>
+      <li>同一区域要运行多个探针实例时，可以写 URL 列表，或 <code is:raw>{ "name", "private", "instances": [...] }</code>（也可用 <code>urls</code>）。每个实例是 URL 或 <code is:raw>{ "url" }</code>，同一区域的所有实例共用区域的 <code>private</code> 范围。</li>
       <li>URL 必须是 <code>https</code>，只有 <code>localhost</code> 允许用 <code>http</code>。</li>
       <li>设置了 <code>PROBE_REGIONS</code> 却没有 <code>PROBE_SECRET</code> 时，区域保持禁用并输出警告日志。</li>
     </ul>
@@ -168,6 +189,7 @@ PROBE_REGIONS={
       <li>探针会收到执行检测所需的输入，包括配置的请求头及 MCP 工具参数。OAuth 在中央获取令牌，向探针转发访问令牌，不转发刷新令牌或客户端密钥。数据库检测仍在 <code>auto</code> 执行。</li>
       <li>探针默认拒绝私有和内网目标。私有 MCP 需要在内网 Node 探针上设置 <code>ALLOW_PRIVATE_TARGETS=true</code>，由部署管理员将 API 的 <code>PROBE_REGIONS</code> 对应条目标记为 <code>private: true</code>，并仅选择已批准的私有区域；协调器无需全局开启私有目标访问。OAuth 的中央元数据可达性另有要求，见 <a href="/docs/mcp-monitors#private-probes-zh">私有 MCP 探针</a>。</li>
       <li>在 API 和探针上设置相同的 <code>CHECK_USER_AGENT</code>，让目标看到一致的客户端。</li>
+      <li><strong>升级到探针池：</strong>保留现有的 <code>PROBE_REGIONS</code> 配置，在要扩容的区域下再加一个 URL 即可，无需修改监控项，也无需数据库迁移。同一区域的所有实例必须使用相同的 <code>PROBE_SECRET</code>。旧版探针仍可运行但不会声明新功能，因此需要新功能的检测只会发给支持的实例；在区域全面使用新检测功能前，请先升级探针。</li>
     </ul>
   </div>
 </Doc>
