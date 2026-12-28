@@ -1,17 +1,20 @@
 import { SkeletonRows } from "@openuptime/ui/skeleton";
+import ActionMenu from "./ActionMenu";
 import MonitorImport from "./MonitorImport";
 import MonitorInventory from "./MonitorInventory";
 import MonitorTemplates from "./MonitorTemplates";
 import { monitorState } from "../lib/domain-expiry";
 import Select from "@openuptime/ui/select";
 import { McpFields, initialMcpForm, mcpConfigForSave, mcpDiscoveryConfig, McpConnectionFields, McpToolCatalog, mcpConnectionKey } from "./McpFields";
+import { assertionForPick, finishHttpPreview, headerRecord, HttpResponsePicker, httpPreviewKey, httpRulesKey, visibleHttpPreview, type HttpPreviewState } from "./HttpPreview";
+import { blankMetric, metricDraft, metricNameFor, metricsForSave, type MetricDraft } from "../lib/metric-form";
 import { t } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorMetric, type MonitorMetricThreshold, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
+import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type HttpPreview, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
 import { pollWhileVisible } from "../lib/poll";
 import { toast } from "@openuptime/ui/toast";
 import { regionLocked, toggleRegion } from "../lib/regions";
-import { isAllProjects } from "../lib/scope";
+import { isAllProjects, projectCookie, projectName } from "../lib/scope";
 import { ProjectBadge, ProjectStrip, ScopeChip, useProjects } from "./AllProjects";
 import Modal from "@openuptime/ui/modal";
 import Toggle from "@openuptime/ui/toggle";
@@ -217,6 +220,8 @@ export default function Monitors() {
   // "All projects": every project of the workspace in one read-only list, with a summary per project on top
   const everything = isAllProjects();
   const projects = useProjects();
+  const cookieProject = projectCookie(typeof document === "undefined" ? "" : document.cookie);
+  const activeProjectName = projectName(projects, cookieProject) || (!cookieProject ? projects[0]?.name ?? "" : "");
   const [overview, setOverview] = useState<ProjectOverview[]>([]);
 
   const load = () => {
@@ -296,10 +301,12 @@ export default function Monitors() {
         description={items === null ? <i className="sk" style={{ width: 180, height: 14, marginTop: 4 }} aria-label={t("Loading…")} /> : down.length ? `${down.length} ${t(down.some((m) => m.type === "domain") ? "checks need attention" : "down right now")}` : all.length ? t("Everything is up.") : t("Nothing is being watched yet.")}
         actions={!everything && <>
           <input id="mon-import" type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
-          <button className="btn" onClick={() => setInventoryOpen(true)}>{t("Inventories")}</button>
-          <button className="btn" onClick={() => document.getElementById("mon-import")?.click()}>{t("Import")}</button>
+          <ActionMenu label={t("Import and export")} items={[
+            { label: t("Import a file"), run: () => document.getElementById("mon-import")?.click() },
+            { label: t("Sync from a JSON inventory"), run: () => setInventoryOpen(true) },
+            ...(all.length > 0 ? [{ label: t("Export monitors"), href: "/api/monitors/export", download: "openuptime-monitors.json" }] : []),
+          ]} />
           <button className="btn" onClick={() => setTemplatesOpen(true)}>{t("Templates")}</button>
-          {all.length > 0 && <a className="btn" href="/api/monitors/export" download="openuptime-monitors.json">{t("Export")}</a>}
           <button className="btn primary" onClick={() => setOpen(true)}>{t("+ New monitor")}</button>
         </>} />
       {importText !== null && <MonitorImport raw={importText} onClose={() => setImportText(null)} onImported={() => { load(); window.dispatchEvent(new Event("ou:changed")); }} />}
@@ -409,7 +416,7 @@ export default function Monitors() {
           </div>
         </>
       )}
-      {open && !everything && <MonitorForm draft={draft ?? undefined} fromTemplate={!!draft} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
+      {open && !everything && <MonitorForm draft={draft ?? undefined} fromTemplate={!!draft} projectName={activeProjectName} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
     </>
   );
 }
@@ -430,7 +437,7 @@ const VALUELESS: JsonAssertion["op"][] = ["exists", "not_exists"];
 /** Whether a status list can accept more than one status: a comma, a range, a class such as 2xx, or an exclusion. */
 export const acceptsSeveral = (list: string) => /[,\-!]|xx/i.test(list);
 const TYPED: JsonAssertion["op"][] = ["equals", "not_equals", "contains"];
-const JSON_TYPES: [NonNullable<JsonAssertion["type"]>, string][] = [["any", "Any type"], ["string", "Text"], ["number", "Number"], ["boolean", "Boolean"]];
+const JSON_TYPES: [NonNullable<JsonAssertion["type"]>, string][] = [["any", "Any type"], ["string", "Text"], ["number", "Number"], ["boolean", "Boolean"], ["null", "Null"]];
 const API_FLOW_EXAMPLE = JSON.stringify({
   extract: [{ name: "token", from: "json", path: "$.access_token" }],
   steps: [{ name: "List orders", method: "GET", url: "https://api.example.com/v1/orders?limit=1", headers: { Authorization: "Bearer {{token}}" }, expectedStatus: 200, jsonAssertions: [{ path: "$.data", op: "exists", value: "" }] }],
@@ -439,8 +446,10 @@ const API_FLOW_EXAMPLE = JSON.stringify({
 /** Types whose checks can run from a probe region (the API's PROBE_TYPES). */
 const PROBED: readonly Monitor["type"][] = ["http", "tcp", "websocket", "mcp", "ping"];
 
+type HttpPreviewAnswer = { kind: "result"; result: HttpPreview; rules: string } | { kind: "error"; error: string };
+
 /** Create a monitor, or edit one when `monitor` is given (its type is fixed). */
-export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; onClose: () => void; onSaved: () => void }) {
+export function MonitorForm({ monitor, draft, fromTemplate = false, projectName = "", onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; projectName?: string; onClose: () => void; onSaved: () => void }) {
   const source = monitor ?? draft;
   // a list or range of statuses instead of one; the server checks the syntax
   const [customStatus, setCustomStatus] = useState(!!source?.acceptedStatuses);
@@ -459,27 +468,19 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
   const [others, setOthers] = useState<Monitor[]>([]);
   useEffect(() => { api.monitors().then((l) => setOthers(l.filter((x) => x.id !== monitor?.id))).catch(() => {}); }, []);
   const savedMcpConfig = monitor?.mcpConfig;
-  const [initialMcp] = useState(() => initialMcpForm(monitor?.mcpConfig));
+  const [initialMcp] = useState(() => initialMcpForm(source?.mcpConfig));
   const [mcp, setMcp] = useState(initialMcp);
   const [mcpPreview, setMcpPreview] = useState<{ key: string; result: McpPreview } | null>(null);
+  const [httpPreview, setHttpPreview] = useState<HttpPreviewState<HttpPreviewAnswer> | null>(null);
+  const httpPreviewRequest = useRef(0);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState("");
   const [tagText, setTagText] = useState((source?.tags ?? []).join(", "));
   const [hdrs, setHdrs] = useState<{ k: string; v: string }[]>(Object.entries(source?.headers ?? {}).map(([k, v]) => ({ k, v })));
   const setHdr = (i: number, p: Partial<{ k: string; v: string }>) => setHdrs((h) => h.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const [changePaths, setChangePaths] = useState<string[]>(source?.changePaths ?? []);
-  const [metrics, setMetrics] = useState<MonitorMetric[]>(source?.metrics ?? []);
-  const setMetric = (i: number, patch: Partial<MonitorMetric>) => setMetrics(items => items.map((item, j) => j === i ? { ...item, ...patch } : item));
-  const setMetricRule = (i: number, direction: "above" | "below", enabled: boolean) => setMetrics(items => items.map((item, j) => {
-    if (j !== i) return item;
-    const rule = item[direction];
-    return { ...item, [direction]: enabled ? rule ?? { threshold: 0, consecutive: 2, recovery: 1 } : undefined };
-  }));
-  const setMetricThreshold = (i: number, direction: "above" | "below", patch: Partial<MonitorMetricThreshold>) => setMetrics(items => items.map((item, j) => {
-    if (j !== i) return item;
-    const rule = item[direction];
-    return rule ? { ...item, [direction]: { ...rule, ...patch } } : item;
-  }));
+  const [metrics, setMetrics] = useState<MetricDraft[]>(() => (source?.metrics ?? []).map(metricDraft));
+  const setMetric = (i: number, patch: Partial<MetricDraft>) => setMetrics(items => items.map((item, j) => j === i ? { ...item, ...patch } : item));
   const [asserts, setAsserts] = useState<JsonAssertion[]>(source?.jsonAssertions ?? []);
   const setAssert = (i: number, p: Partial<JsonAssertion>) => setAsserts((a) => a.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const [initialFlow] = useState(() => (source?.apiFlow ? JSON.stringify(source.apiFlow, null, 2) : ""));
@@ -524,6 +525,22 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
 
   const previewRegion = f.regions[0] ?? "auto";
   const previewRegionName = places.find((place) => place.id === previewRegion)?.name ?? (previewRegion === "auto" ? t("Auto") : previewRegion);
+  const headersNow = headerRecord(hdrs);
+  const httpPreviewInput = {
+    target: f.target,
+    headers: headersNow,
+    region: previewRegion,
+    timeoutMs: f.timeoutMs,
+    expectedStatus: f.expectedStatus,
+    acceptedStatuses: customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null,
+    expectedLocation: (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null,
+    keyword: f.keyword ? f.keyword : null,
+    keywordMode: f.keywordMode,
+    jsonAssertions: asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })),
+  };
+  const httpKey = httpPreviewKey(httpPreviewInput);
+  const currentHttpPreview = visibleHttpPreview(httpPreview, httpKey);
+  const httpTesting = !!httpPreview && httpPreview.key === httpKey && !httpPreview.result;
   const connectionKey = mcpConnectionKey(f.target, f.timeoutMs, hdrs, mcp, previewRegion);
   const currentPreview = mcpPreview?.key === connectionKey ? mcpPreview.result : null;
   const savedConnectionKey = monitor ? mcpConnectionKey(monitor.target, monitor.timeoutMs, Object.entries(monitor.headers ?? {}).map(([k, v]) => ({ k, v })), initialMcp, monitor.regions?.[0] ?? "auto") : null;
@@ -535,10 +552,40 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
       // Preview never submits an enabled call, even when the saved monitor runs tools.
       const config = mcpDiscoveryConfig(mcp, monitor ? { config: savedMcpConfig, initial: initialMcp } : undefined);
       // A rotated refresh token is stored by the server and never returned, so the form never holds a stale copy.
-      const result = await api.previewMcp({ region: previewRegion, ...(monitor ? { monitorId: monitor.id } : {}), target: f.target, timeoutMs: f.timeoutMs, headers: Object.fromEntries(hdrs.filter((h) => h.k.trim()).map((h) => [h.k.trim(), h.v])), mcpConfig: config });
+      const result = await api.previewMcp({ region: previewRegion, ...(monitor ? { monitorId: monitor.id } : {}), target: f.target, timeoutMs: f.timeoutMs, headers: headersNow, mcpConfig: config });
       setMcpPreview({ key, result });
     } catch (error) { setDiscoveryError((error as Error).message); }
     finally { setDiscovering(false); }
+  }
+
+  async function testHttp() {
+    const request = ++httpPreviewRequest.current;
+    const key = httpKey;
+    const input = httpPreviewInput;
+    setHttpPreview({ key, request });
+    try {
+      const result = await api.previewHttp({ ...input, ...(monitor ? { monitorId: monitor.id } : {}) });
+      setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "result", result, rules: httpRulesKey(input) }));
+    } catch (error) {
+      setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "error", error: (error as Error).message }));
+    }
+  }
+
+  function pickAssertion({ path, value }: { path: string; value: unknown }) {
+    const next = assertionForPick(path, value);
+    if (asserts.some((a) => a.path.trim() === path && a.op === next.op && a.value === next.value)) return t("There is already an assertion for {path}.").replace("{path}", path);
+    const blank = asserts.findIndex((a) => !a.path.trim());
+    if (blank < 0 && asserts.length >= 10) return t("A monitor can have up to 10 assertions. Remove one first.");
+    setAsserts(blank >= 0 ? asserts.map((a, i) => i === blank ? next : a) : [...asserts, next]);
+    return t("Assertion added for {path}. You can edit it below.").replace("{path}", path);
+  }
+
+  function pickChangePath({ path }: { path: string; value: unknown }) {
+    if (changePaths.some((p) => p.trim() === path)) return t("Changes to {path} are already watched.").replace("{path}", path);
+    const blank = changePaths.findIndex((p) => !p.trim());
+    if (blank < 0 && changePaths.length >= 10) return t("A monitor can watch up to 10 fields. Remove one first.");
+    setChangePaths(blank >= 0 ? changePaths.map((p, i) => i === blank ? path : p) : [...changePaths, path]);
+    return t("You will be notified when {path} changes.").replace("{path}", path);
   }
   const bodyBytes = new TextEncoder().encode(f.requestBody).byteLength;
   const bodyTooLarge = f.type === "http" && !["GET", "HEAD"].includes(f.method) && bodyBytes > 16384;
@@ -550,17 +597,19 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
     if (f.type === "http" && flowText.trim()) {
       try { apiFlow = JSON.parse(flowText); } catch { setErr(t("API steps are not valid JSON.")); return; }
     }
+    const readings = metricsForSave(f.type === "http" ? metrics : []);
+    if ("problem" in readings) { setErr(t(readings.problem)); return; }
     setBusy(true);
     setErr("");
     setUpgrade(undefined);
     try {
-      const headers = f.type === "http" || f.type === "websocket" || f.type === "mcp" || f.type === "evm" || f.type === "solana" ? Object.fromEntries(hdrs.filter((r) => r.k.trim()).map((r) => [r.k.trim(), r.v])) : {};
+      const headers = f.type === "http" || f.type === "websocket" || f.type === "mcp" || f.type === "evm" || f.type === "solana" ? headersNow : {};
       const tags = [...new Set(tagText.split(/[,，\n]/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];
       const { regions, dnsRecordType, dnsExpectedValue, dnsMatchMode, timeoutMs, ...rest } = f;
       const mcpConfig = f.type === "mcp" && !monitor?.mcpConfigRedacted ? mcpConfigForSave(mcp, monitor ? initialMcp : undefined) : undefined;
       // only http, tcp and websocket checks can run from a region; leaving the field out keeps the stored value
       const probed = PROBED.includes(f.type) && places.length > 1;
-      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" || (!monitor && draft?.timeoutMs !== undefined) ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], metrics: f.type === "http" ? metrics.filter(metric => metric.path.trim() && metric.name.trim()).map(metric => ({ ...metric, path: metric.path.trim(), name: metric.name.trim() })) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
+      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" || (!monitor && draft?.timeoutMs !== undefined) ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], metrics: readings.metrics, jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
         // left out when untouched, so the stored steps (and their hidden values) stay as they are
         ...(flowText !== initialFlow || (f.type !== "http" && monitor?.apiFlow) ? { apiFlow } : {}) };
       if (monitor) {
@@ -588,6 +637,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
             </div>
           </div>
         </>}>
+        {!monitor && fromTemplate && projectName && <p className="muted">{t("The monitor will be created in project {project}.").replace("{project}", () => projectName)}</p>}
         <label className="fld">{t("Name")}<input className="in" required autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={t("Production API")} /></label>
         <div className="fld">{t("Type")}
           <div className="type-grid">
@@ -681,9 +731,33 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
             </label>
           </div>
         )}
+        {f.type === "http" && f.method === "GET" && !flowText.trim() && (
+          <div className="fld ht-test">
+            <div className="ht-head"><button type="button" className="btn" disabled={httpTesting || !/^https?:\/\/./i.test(f.target.trim())} onClick={testHttp}>{httpTesting ? t("Testing…") : t("Test request")}</button>
+              {places.length > 1 && <span className="muted">{t("from {region}").replace("{region}", previewRegionName)}</span>}</div>
+            <small className="muted">{t("Sends one GET with the settings above and shows the response. Nothing is saved and no alert is sent.")}</small>
+            {currentHttpPreview?.kind === "error" && <p className="err" role="alert">{currentHttpPreview.error}</p>}
+            {currentHttpPreview?.kind === "result" && (() => {
+              const answer = currentHttpPreview.result.result;
+              const outdated = currentHttpPreview.rules !== httpRulesKey(httpPreviewInput);
+              const facts = [typeof answer.statusCode === "number" ? String(answer.statusCode) : "", typeof answer.latencyMs === "number" ? `${answer.latencyMs} ms` : ""].filter(Boolean).join(" · ");
+              return (
+                <div className="ht-result">
+                  {outdated
+                    ? <p className="muted" role="status">{facts && `${facts} · `}{t("The rules changed since this test. Test again to check them.")}</p>
+                    : <p className={answer.ok ? "ht-ok" : "err"} role={answer.ok ? "status" : "alert"}>{answer.ok ? t("Check passed") : t("Check failed")}{facts && ` · ${facts}`}</p>}
+                  {!outdated && answer.error && <p className="err" role="alert">{answer.error}</p>}
+                  {answer.responsePreview ? (
+                    <HttpResponsePicker key={`${answer.responsePreview.truncated}:${answer.responsePreview.body}`} body={answer.responsePreview.body} truncated={answer.responsePreview.truncated} onAssert={pickAssertion} onWatch={pickChangePath} />
+                  ) : answer.statusCode === undefined ? <p className="muted">{t("No HTTP response was received.")}</p> : null}
+                </div>
+              );
+            })()}
+          </div>
+        )}
         {f.type === "http" && (
           <div className="fld">
-<span>{t("JSON assertions (optional)")} <Hint text={t("Each one reads a value from the JSON body, e.g. $.data.items[0].status, and must hold for the check to pass. Without a value type, 200 also matches the text \"200\" and true matches \"true\"; pick Text, Number or Boolean to compare strictly. When the monitor accepts several statuses, fill Only when the status is (such as 2xx) to skip an assertion for the others. Up to 10.")} /></span>
+<span>{t("JSON assertions (optional)")} <Hint text={t("Each one reads a value from the JSON body, e.g. $.data.items[0].status, and must hold for the check to pass. Without a value type, 200 also matches the text \"200\" and true matches \"true\"; pick Text, Number, Boolean or Null to compare strictly. When the monitor accepts several statuses, fill Only when the status is (such as 2xx) to skip an assertion for the others. Up to 10.")} /></span>
             {asserts.map((a, i) => (
               <div key={i} style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
                 <input className="in mono" style={{ flex: "2 1 160px", minWidth: 0 }} value={a.path} placeholder="$.data.status" aria-label={t("JSON path")} maxLength={256} onChange={(e) => setAssert(i, { path: e.target.value })} />
@@ -716,26 +790,27 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
               <div key={i} className="card" style={{ padding: 12, marginTop: 8, background: "var(--surface-2)" }}>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                   <input className="in mono" style={{ flex: "2 1 160px", minWidth: 0 }} value={metric.path} placeholder="$.queue.depth" aria-label={t("JSON path")} maxLength={256} onChange={e => setMetric(i, { path: e.target.value })} />
-                  <input className="in" style={{ flex: "1 1 120px", minWidth: 0 }} value={metric.name} placeholder={t("Name")} aria-label={t("Name")} maxLength={80} onChange={e => setMetric(i, { name: e.target.value })} />
-                  <input className="in" style={{ flex: "0 1 90px", minWidth: 0 }} value={metric.unit ?? ""} placeholder={t("Unit")} aria-label={t("Unit")} maxLength={20} onChange={e => setMetric(i, { unit: e.target.value || undefined })} />
+                  <input className="in" style={{ flex: "1 1 120px", minWidth: 0 }} value={metric.name} placeholder={metricNameFor(metric.path) || t("Name")} aria-label={t("Name")} maxLength={80} onChange={e => setMetric(i, { name: e.target.value })} />
+                  <input className="in" style={{ flex: "0 1 90px", minWidth: 0 }} value={metric.unit} placeholder={t("Unit")} aria-label={t("Unit")} maxLength={20} onChange={e => setMetric(i, { unit: e.target.value })} />
                   <button type="button" className="btn" onClick={() => setMetrics(items => items.filter((_, j) => j !== i))}>{t("Remove")}</button>
                 </div>
                 {(["above", "below"] as const).map(direction => {
                   const rule = metric[direction];
+                  const setRule = (patch: Partial<typeof rule>) => setMetric(i, { [direction]: { ...rule, ...patch } });
                   return (
                     <div key={direction} style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
                       <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                        <input type="checkbox" checked={!!rule} onChange={e => setMetricRule(i, direction, e.target.checked)} />
+                        <input type="checkbox" checked={rule.on} onChange={e => setRule({ on: e.target.checked })} />
                         {t(direction === "above" ? "Warn at or above" : "Warn at or below")}
                       </label>
-                      {rule && <>
-                        <input className="in mono" type="number" step="any" style={{ width: 110 }} value={rule.threshold} aria-label={t("Threshold")} onChange={e => setMetricThreshold(i, direction, { threshold: Number(e.target.value) })} />
+                      {rule.on && <>
+                        <input className="in mono" type="number" step="any" style={{ width: 110 }} value={rule.threshold} placeholder="100" aria-label={t("Threshold")} onChange={e => setRule({ threshold: e.target.value })} />
                         <label style={{ display: "flex", gap: 5, alignItems: "center" }}>{t("for")}
-                          <Select className="in" value={rule.consecutive} onChange={v => setMetricThreshold(i, direction, { consecutive: v })} options={Array.from({ length: 20 }, (_, n) => ({ value: n + 1, label: String(n + 1) }))} />
+                          <Select className="in" value={rule.consecutive} onChange={v => setRule({ consecutive: v })} options={Array.from({ length: 20 }, (_, n) => ({ value: n + 1, label: String(n + 1) }))} />
                           {t("readings")}
                         </label>
                         <label style={{ display: "flex", gap: 5, alignItems: "center" }}>{t("recover after")}
-                          <Select className="in" value={rule.recovery} onChange={v => setMetricThreshold(i, direction, { recovery: v })} options={Array.from({ length: 20 }, (_, n) => ({ value: n + 1, label: String(n + 1) }))} />
+                          <Select className="in" value={rule.recovery} onChange={v => setRule({ recovery: v })} options={Array.from({ length: 20 }, (_, n) => ({ value: n + 1, label: String(n + 1) }))} />
                           {t("readings")}
                         </label>
                       </>}
@@ -744,7 +819,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
                 })}
               </div>
             ))}
-            {metrics.length < 5 && <div><button type="button" className="btn" style={{ marginTop: 8 }} onClick={() => setMetrics(items => [...items, { path: "", name: "" }])}>{t("Add metric")}</button></div>}
+            {metrics.length < 5 && <div><button type="button" className="btn" style={{ marginTop: 8 }} onClick={() => setMetrics(items => [...items, blankMetric()])}>{t("Add metric")}</button></div>}
           </div>
         )}
         {f.type === "http" && (

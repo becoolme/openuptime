@@ -25,6 +25,7 @@
     "@openuptime/db-pg": "workspace:*",
     "@openuptime/kit": "workspace:*",
     "@openuptime/mcp-rest": "workspace:*",
+    "@openuptime/monitor-templates": "workspace:^",
     "@openuptime/repo": "workspace:*",
     "better-auth": "^1.7.30",
     "hono": "^4.13.13",

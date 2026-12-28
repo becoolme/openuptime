@@ -1,0 +1,106 @@
+{
+  "version": 1,
+  "id": "docker-registry-v2",
+  "privateReachability": true,
+  "name": {
+    "en": "Docker Registry API",
+    "zh": "Docker Registry API"
+  },
+  "description": {
+    "en": "Check registry API availability with the authentication behavior you expect.",
+    "zh": "按你期望的认证行为检查 Registry API 可用性。"
+  },
+  "inputs": [
+    {
+      "key": "registryUrl",
+      "type": "url",
+      "label": {
+        "en": "Registry base URL",
+        "zh": "Registry 基础地址"
+      },
+      "required": true,
+      "description": {
+        "en": "For example https://registry.example.com.",
+        "zh": "例如 https://registry.example.com。"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Registry name",
+        "zh": "Registry 名称"
+      },
+      "required": false,
+      "default": "Docker Registry"
+    },
+    {
+      "key": "expectedStatus",
+      "type": "number",
+      "label": {
+        "en": "Expected status",
+        "zh": "期望状态码"
+      },
+      "required": false,
+      "description": {
+        "en": "Use 401 when authentication must be required, or 200 for intentional anonymous or authenticated availability.",
+        "zh": "必须要求认证时使用 401；有意允许匿名访问或验证认证后可用性时使用 200。"
+      },
+      "default": 401
+    },
+    {
+      "key": "accessToken",
+      "type": "secret",
+      "label": {
+        "en": "Bearer token",
+        "zh": "Bearer 令牌"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional token when verifying authenticated availability.",
+        "zh": "验证认证后可用性时使用的可选令牌。"
+      }
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "jsonAssertions",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} API",
+    "target": "{{registryUrl}}/v2/",
+    "method": "GET",
+    "expectedStatus": "{{expectedStatus}}",
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "jsonAssertions": [
+      {
+        "path": "$.errors[0].code",
+        "op": "equals",
+        "value": "UNAUTHORIZED",
+        "type": "string",
+        "status": "401"
+      }
+    ],
+    "tags": [
+      "docker",
+      "registry"
+    ]
+  }
+}

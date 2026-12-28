@@ -1,6 +1,7 @@
 {
   "version": 1,
   "id": "openuptime-readiness",
+  "privateReachability": false,
   "name": {
     "en": "OpenUptime readiness",
     "zh": "OpenUptime 就绪检查"
@@ -17,11 +18,11 @@
         "en": "Readiness endpoint",
         "zh": "就绪端点"
       },
+      "required": false,
       "description": {
         "en": "The installation's /api/ready address. It usually needs no credentials.",
         "zh": "实例的 /api/ready 地址，通常不需要凭据。"
       },
-      "required": false,
       "default": "https://openuptime.app/api/ready"
     },
     {

@@ -1,6 +1,8 @@
 import { resolveRoute } from "./routes";
 import { errorMessage } from "./errors";
 import { go } from "./locale-path";
+import { loginRedirectPath } from "./next-path";
+import { t } from "./i18n";
 
 /** contains/absent: plain text; matches/not_matches: an RE2 regular expression */
 export type KeywordMode = "contains" | "absent" | "matches" | "not_matches";
@@ -13,7 +15,9 @@ export type McpObservation = { toolsComplete?: boolean; id?: string; schemaHash?
 export type McpCheckDiagnostics = Pick<McpObservation, "id" | "schemaHash" | "checkedAt" | "stage" | "timings" | "changes" | "drift" | "protocolVersion" | "transport">;
 export type McpHistory = { results: (CheckResult & { mcp: McpCheckDiagnostics })[]; metrics: { samples: number; p50: number | null; p95: number | null; stages: Record<string, { samples: number; p50: number | null; p95: number | null }> }; changes: { id: string; checkedAt: string; severity: "breaking" | "warning" | "info"; changes: string[]; drift: McpDrift[] }[] };
 export type McpPreview = { ok: boolean; latencyMs?: number; error?: string; mcp: McpObservation };
-export type JsonAssertion = { path: string; op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than"; value: string; type?: "any" | "string" | "number" | "boolean"; status?: string };
+export type JsonAssertion = { path: string; op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than"; value: string; type?: "any" | "string" | "number" | "boolean" | "null"; status?: string };
+export type HttpResponsePreview = { body: string; truncated: boolean };
+export type HttpPreview = { ok: true; region: string; result: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string; responsePreview?: HttpResponsePreview } };
 export type ApiExtract = { name: string; from: "json" | "header"; path: string };
 export type ApiStep = { name: string; method: string; url: string; headers: Record<string, string>; body: string | null; expectedStatus: number; jsonAssertions: JsonAssertion[]; extract: ApiExtract[] };
 export type ApiFlow = { extract: ApiExtract[]; steps: ApiStep[] };
@@ -71,11 +75,12 @@ export type InventoryApplyResult = InventoryReport & {
 };
 export type MonitorTemplateText = { en: string; zh: string };
 export type MonitorTemplateInput = {
-  key: string; type: "string" | "number" | "boolean" | "url" | "secret";
+  key: string; type: "string" | "number" | "boolean" | "url" | "secret" | "string-list";
   label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: MonitorTemplateText;
 };
 export type MonitorTemplate = {
   version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;
+  privateReachability?: boolean; listOnly?: boolean;
   inputs: MonitorTemplateInput[]; supportedSettings: string[]; monitor?: Record<string, unknown>;
 };
 export type MonitorTemplateDraft = Partial<Monitor> & { name: string; type: Monitor["type"]; target: string };
@@ -290,7 +295,7 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "content-type": "application/json", ...init?.headers },
   });
   if (res.status === 401) {
-    go("/login");
+    go(loginRedirectPath(location.pathname, location.search));
     throw new Error("Unauthorized");
   }
   if (!res.ok) {
@@ -396,12 +401,13 @@ export type Server = {
   /** reported within the last three intervals */
   online: boolean;
 };
-/** `maxServers` is the plan's cap across the workspace (null: none) and `serverCount` the servers counted against it. */
+/** A numeric field read from an HTTP response, with its optional warning rules. */
 export type MonitorMetricThreshold = { threshold: number; consecutive: number; recovery: number };
 export type MonitorMetric = { path: string; name: string; unit?: string; above?: MonitorMetricThreshold; below?: MonitorMetricThreshold };
 export type MonitorMetricPoint = { region: string; checkedAt: string; ok: boolean; values: Record<string, number | null> | null };
 export type MonitorMetricHistory = { points: MonitorMetricPoint[]; truncated: boolean };
 
+/** `maxServers` is the plan's cap across the workspace (null: none) and `serverCount` the servers counted against it. */
 export type ServerList = { servers: (Server & { cpuSeries: number[] })[]; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null; maxServers: number | null; serverCount: number | null };
 export type ServerMetricPoint = { t: string; cpu: number; memUsed: number; swapUsed: number; diskUsed: number; diskTotal: number; diskReadBps: number; diskWriteBps: number; netRxBps: number; netTxBps: number; load1: number };
 export type ServerRange = "1h" | "6h" | "24h" | "7d";
@@ -441,8 +447,9 @@ export const api = {
   bulkMonitors: (b: { ids: string[]; action: "pause" | "resume" | "delete" | "add_channels" | "remove_channels"; channelIds?: string[] }) =>
     req<{ action: string; done: string[]; failed: { id: string; error: string }[] }>("/monitors/bulk", { method: "POST", body: JSON.stringify(b) }),
   previewMcp: (body: { region?: string; monitorId?: string; target: string; headers: Record<string, string>; timeoutMs: number; mcpConfig: McpConfig }) => req<McpPreview>("/monitors/mcp/preview", { method: "POST", body: JSON.stringify(body) }),
+  previewHttp: (body: { region: string; monitorId?: string; target: string; headers: Record<string, string>; timeoutMs: number; expectedStatus: number; acceptedStatuses: string | null; expectedLocation: string | null; keyword: string | null; keywordMode: KeywordMode; jsonAssertions: JsonAssertion[] }) => req<HttpPreview>("/monitors/http/preview", { method: "POST", body: JSON.stringify(body) }),
   mcpHistory: (id: string, days: 7 | 30) => req<McpHistory>(`/monitors/${id}/mcp-history?days=${days}&limit=120`),
-  metricHistory: (id: string, days: 1 | 7 | 30) => req<MonitorMetricHistory>(`/monitors/${id}/metric-history?days=${days}&limit=2000`),
+  metricHistory: (id: string, days: 1 | 7 | 30) => req<MonitorMetricHistory>(`/monitors/${id}/metric-history?days=${days}&limit=5000`),
   acceptMcpBaseline: (id: string, observationId: string, schemaHash: string) => req<{ ok: true }>(`/monitors/${id}/mcp-baseline/accept`, { method: "POST", body: JSON.stringify({ observationId, schemaHash }) }),
   /** Without `region` the monitor's own check runs and is recorded; with it one request is sent from there and only returned. */
   checkNow: (id: string, region?: string) => req<SpotCheck>(`/monitors/${id}/check`, { method: "POST", ...(region ? { body: JSON.stringify({ region }) } : {}) }),
@@ -537,8 +544,6 @@ export const everyShort = (sec: number) => {
 export const ago = (iso: string | null) => {
   if (!iso) return "—";
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return `${Math.floor(s)}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+  const [unit, size] = s < 60 ? ["{n}s", 1] as const : s < 3600 ? ["{n}m", 60] as const : s < 86400 ? ["{n}h", 3600] as const : ["{n}d", 86400] as const;
+  return t("{d} ago").replace("{d}", t(unit).replace("{n}", String(Math.floor(s / size))));
 };

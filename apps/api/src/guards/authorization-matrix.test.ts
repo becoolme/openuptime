@@ -26,6 +26,7 @@ const MATRIX = [
   ["GET", "/monitors/:id/mcp-history", "manager"],
   ["POST", "/monitors", "member"],
   ["POST", "/monitors/mcp/preview", "manager"],
+  ["POST", "/monitors/http/preview", "member"],
   ["POST", "/monitors/bulk", "member"],
   ["POST", "/monitors/import/preview", "member"],
   ["POST", "/monitors/import", "member"],

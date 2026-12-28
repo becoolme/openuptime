@@ -6,6 +6,7 @@ import { toast } from "@openuptime/ui/toast";
 import Toggle from "@openuptime/ui/toggle";
 import { useHideIps } from "../lib/hide-ips";
 import { SkeletonLines } from "./Skeleton";
+import { channelTypeLabel } from "../lib/channel-types";
 
 /** The eye switch that hides every address and tag on the servers pages, for screen shares and screenshots. */
 export function HideIpsButton() {
@@ -84,7 +85,7 @@ export function OfflineAlerts({ serverId, monitorId, alerts, onChange, footerMut
           {enabled.map((c) => {
             const on = alerts.channelIds.includes(c.id);
             return (
-              <Toggle key={c.id} checked={on} disabled={busy} label={c.name} description={c.type}
+              <Toggle key={c.id} checked={on} disabled={busy} label={c.name} description={t(channelTypeLabel(c.type))}
                 onChange={() => setChannelIds(on ? alerts.channelIds.filter((x) => x !== c.id) : [...alerts.channelIds, c.id])} />
             );
           })}
@@ -127,7 +128,7 @@ export function ResourceAlerts({ serverId, rules, disks, onChange }: {
   const update = (index: number, patch: Partial<DraftRule>) => change(draft.map((r, i) => (i === index ? { ...r, ...patch } : r)));
   const already = (m: string, target: string) => draft.some((r) => r.metric === m && r.mount === target);
   const canAdd = metric === "cpu" || metric === "memory" ? !already(metric, "") : !!mount && !already("disk", mount);
-  const number = (value: string) => { const n = Number(value); return Number.isFinite(n) ? n : 0; };
+  const number = (value: string) => { return value.trim() === "" ? NaN : Number(value); };
   const add = () => {
     if (!canAdd) return;
     change([...draft, { key: `new-${crypto.randomUUID()}`, metric, mount: metric === "disk" ? mount : "", threshold: 90, consecutiveReports: 3, recoveryReports: 2, channelIds: [] }]);
@@ -159,20 +160,22 @@ export function ResourceAlerts({ serverId, rules, disks, onChange }: {
             <div className="srv-rule-h">
               <b>{label(r)}</b>
               {saved?.active && <span className="pill warn">{t("Warning active")}</span>}
-              <span className="faint mono">{t("Current reading")}: <b>{saved?.current == null ? "—" : `${saved.current.toFixed(1)}%`}</b></span>
-              <button type="button" className="btn sm" disabled={busy} onClick={() => change(draft.filter((_, j) => j !== i))}>{t("Remove rule")}</button>
+              {saved?.current != null && <span className="faint mono">{t("Current reading")}: <b>{`${saved.current.toFixed(1)}%`}</b></span>}
+              {!saved && <span className="faint">{t("Not saved yet")}</span>}
+              <button type="button" className="btn sm srv-rule-rm" disabled={busy} onClick={() => change(draft.filter((_, j) => j !== i))}>{t("Remove rule")}</button>
             </div>
             <div className="srv-rule-grid">
-              <label className="fld"><span>{t("Threshold (%)")}</span>
-                <input className="in" type="number" min={1} max={100} step={1} value={r.threshold} onChange={(e) => update(i, { threshold: number(e.target.value) })} />
+              <label className="fld"><span>{t("Limit (%)")}</span>
+                <input className="in" type="number" min={1} max={100} step={1} value={Number.isNaN(r.threshold) ? "" : r.threshold} onChange={(e) => update(i, { threshold: number(e.target.value) })} />
               </label>
-              <label className="fld"><span>{t("Consecutive reports")}</span>
-                <input className="in" type="number" min={1} max={20} step={1} value={r.consecutiveReports} onChange={(e) => update(i, { consecutiveReports: number(e.target.value) })} />
+              <label className="fld"><span>{t("Warn after (reports)")}</span>
+                <input className="in" type="number" min={1} max={20} step={1} value={Number.isNaN(r.consecutiveReports) ? "" : r.consecutiveReports} onChange={(e) => update(i, { consecutiveReports: number(e.target.value) })} />
               </label>
-              <label className="fld"><span>{t("Recovery reports")}</span>
-                <input className="in" type="number" min={1} max={20} step={1} value={r.recoveryReports} onChange={(e) => update(i, { recoveryReports: number(e.target.value) })} />
+              <label className="fld"><span>{t("Recover after (reports)")}</span>
+                <input className="in" type="number" min={1} max={20} step={1} value={Number.isNaN(r.recoveryReports) ? "" : r.recoveryReports} onChange={(e) => update(i, { recoveryReports: number(e.target.value) })} />
               </label>
             </div>
+            <small className="faint">{t("Warns when usage reaches the limit in that many reports in a row, and recovers after that many reports in a row below it.")}</small>
             <div className="fld srv-rule-ch">
               <span>{t("Send to")} <span className="faint">({t("none selected = all channels")})</span></span>
               {channels === null && <SkeletonLines widths={[180]} height={12} />}
@@ -187,7 +190,7 @@ export function ResourceAlerts({ serverId, rules, disks, onChange }: {
                       <label key={c.id} className="srv-chk">
                         <input type="checkbox" checked={on} disabled={busy}
                           onChange={() => update(i, { channelIds: on ? r.channelIds.filter((x) => x !== c.id) : [...r.channelIds, c.id] })} />
-                        <span>{c.name}</span><small>{c.type}</small>
+                        <span>{c.name}</span><small>{t(channelTypeLabel(c.type))}</small>
                       </label>
                     );
                   })}
@@ -213,11 +216,13 @@ export function ResourceAlerts({ serverId, rules, disks, onChange }: {
           </label>
         )}
         <button type="button" className="btn" disabled={busy || !canAdd} onClick={add}>{t("Add rule")}</button>
+        {!canAdd && <small className="faint">{metric === "disk" && !mount ? t("This server has not reported a disk yet.") : t("There is already a rule for this. Change it above.")}</small>}
       </div>
       {dirty && (
         <div className="srv-rule-actions">
+          <small className={valid ? "faint" : "err"} role={valid ? undefined : "alert"}>{valid ? t("Your changes apply after you save.") : t("Use whole numbers: a limit from 1 to 100 and report counts from 1 to 20.")}</small>
+          <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(toDraft(rules)); setDirty(false); }}>{t("Discard changes")}</button>
           <button type="button" className="btn primary" disabled={busy || !valid} onClick={save}>{busy ? t("Saving…") : t("Save rules")}</button>
-          <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(toDraft(rules)); setDirty(false); }}>{t("Cancel")}</button>
         </div>
       )}
     </div>

@@ -234,6 +234,10 @@ const zhMeta = titleZh || descriptionZh ? scriptJson({ title: (titleZh ?? title)
   .doc ul, .doc ol { padding-left: 22px; }
   .doc li { margin: 4px 0; }
   .doc a { color: var(--accent); text-underline-offset: 3px; }
+  .doc a.btn-s { display: inline-flex; align-items: center; height: 40px; padding: 0 16px; border-radius: 10px; border: 1px solid var(--line-2); color: var(--ink); text-decoration: none; font-weight: 500; }
+  .doc a.btn-s.primary { background: var(--accent); border-color: var(--accent); color: var(--bg); }
+  .doc a.btn-s { transition: background-color .12s, border-color .12s, opacity .12s; }
+  @media (hover: hover) { .doc a.btn-s:hover { background: var(--surface-2); border-color: var(--faint); } .doc a.btn-s.primary:hover { background: var(--accent); border-color: var(--accent); opacity: .88; } }
   .doc strong { font-weight: 600; }
   .doc code { font: 13px var(--mono); background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 1px 6px; overflow-wrap: anywhere; }
   .doc pre { background: var(--surface-2); border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; overflow-x: auto; line-height: 1.55; }

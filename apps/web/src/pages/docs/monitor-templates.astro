@@ -1,26 +1,50 @@
 ---
 import Doc from "../../layouts/Doc.astro";
+import { templateDocuments, type TemplateDocument } from "@openuptime/monitor-templates";
+
+const searchText = (template: TemplateDocument) => [template.id, template.name.en, template.name.zh, template.description.en, template.description.zh, String(template.monitor.type ?? "")].join(" ").toLowerCase();
+const guideHref = (id: string) => `/docs/monitor-templates/${id}`;
+const useHref = (id: string) => `/app?template=${encodeURIComponent(id)}`;
+const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?? "").toUpperCase();
 ---
-<Doc titleZh="监控模板" descriptionZh="浏览版本化的监控模板，填写类型化输入，先展开成可编辑草稿，再通过正常的创建流程保存。" description="Browse versioned monitor templates, fill typed inputs, expand them into an editable draft, then save through the normal creation flow." title="Monitor templates" updated="2026-12-27" toc>
+<Doc title="Monitor templates" titleZh="监控模板" description="Ten ready-to-edit monitor templates for common services, with setup guidance in English and Chinese." descriptionZh="十个可直接编辑的常见服务监控模板，附中英文接入指南。" updated="2026-12-28" toc>
   <div lang="en">
     <h1>Monitor templates</h1>
-    <p class="lede">Templates are small, versioned JSON documents for common health-check shapes. They turn a few typed inputs into a monitor draft you can inspect and change before anything is created.</p>
+    <p class="lede">Start with a ready-to-edit check for a common service, then change the target, credentials and thresholds before saving anything.</p>
+    <label class="tpl-search"><span class="tpl-sr">Search templates</span><input class="tpl-input" type="search" placeholder="Search templates" autocomplete="off" /></label>
+    <div class="tpl-grid">
+      {templateDocuments.map((template) => (
+        <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
+          <div class="tpl-badges">
+            <span>{typeLabel(template)}</span>
+            {template.listOnly && <span>List-only</span>}
+            {template.privateReachability && <span>Private network</span>}
+          </div>
+          <h3>{template.name.en}</h3>
+          <p>{template.description.en}</p>
+          <div class="tpl-actions">
+            <a class="btn-s" href={useHref(template.id)}>Use template</a>
+            <a class="btn-s" href={guideHref(template.id)}>Setup guide</a>
+          </div>
+        </article>
+      ))}
+    </div>
+    <p class="tpl-empty" role="status" hidden>No templates match this search.</p>
     <h2 id="using">Using a template</h2>
-    <p>Open <strong>Monitors</strong> and press <strong>Templates</strong>. Choose a template, fill its inputs and press <strong>Review draft</strong>. The standard monitor form opens with the generated values; every field can still be edited, and the monitor exists only after you press <strong>Create monitor</strong>. Plan limits, project permissions and target validation apply at that point exactly as they do for a monitor written by hand.</p>
-    <p>Two local examples ship with the application:</p>
-    <ul>
-      <li><strong>OpenUptime readiness</strong> checks an installation's <code>/api/ready</code> endpoint and requires <code>$.ok</code> to be the boolean <code>true</code>.</li>
-      <li><strong>Spring Boot Actuator health</strong> checks an Actuator health endpoint and requires <code>$.status</code> to be the string <code>UP</code>, with an optional bearer token.</li>
-    </ul>
+    <p><strong>Use template</strong> opens the template in the app, where you fill in the address and credentials and press <strong>Continue to monitor form</strong>. You can also start from <strong>Templates</strong> on the Monitors page. The normal monitor form opens with the generated values. You can still change every field, and the monitor exists only after you press <strong>Create monitor</strong>.</p>
+    <p><strong>Private network</strong> marks services that usually have a private address. Regions on the public internet cannot reach those; use a <a href="/docs/regions#private-probes">private probe</a> or an installation that is allowed to check private addresses.</p>
+    <p><strong>List-only</strong> marks checks that only ask for a list, of models or MCP tools. They never run a model or call a tool.</p>
     <h2 id="sharing">Sharing a filled template</h2>
-    <p><strong>Copy share link</strong> creates a dashboard address such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Opening it asks for the same inputs again. Only non-secret input values are encoded, and sharing requires HTTP(S) URLs without credentials, queries or fragments. You can still use queries and fragments in unshared drafts. Secret inputs are never put in the link, never have defaults in a template, and are sent only when you prepare and then save the draft yourself.</p>
+    <p>Open <strong>Share this filled template</strong> to copy a link such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Whoever opens it sees the same template with the same values filled in. Secret values are never put in the link. A link can only be made when every URL is HTTP(S) and has no credentials, query or fragment; you can still use such URLs in a template you do not share.</p>
     <h2 id="api-mcp">API and MCP</h2>
     <p>The REST catalog is <code>GET /api/monitor-templates</code>, <code>GET /api/monitor-templates/:id</code> and <code>POST /api/monitor-templates/:id/draft</code>. MCP exposes the same catalog as the read-only tools <code>list_monitor_templates</code>, <code>get_monitor_template</code> and <code>prepare_monitor_template</code>. Neither browsing nor preparation creates a monitor, resolves the target's DNS or sends a request to the target. Creation is a separate explicit <code>POST /api/monitors</code> or <code>create_monitor</code> call with the reviewed draft.</p>
     <h2 id="format">Template format, version 1</h2>
-    <p>A template is data, not executable code. It has a numeric <code>version</code>, a stable kebab-case <code>id</code>, English and Chinese <code>name</code> and <code>description</code>, typed <code>inputs</code> with translated labels, descriptions and placeholders, a <code>supportedSettings</code> list naming the monitor fields the template may set, and a declarative <code>monitor</code> object. Strings in the monitor object can contain <code is:raw>{{inputKey}}</code> placeholders. When the placeholder is the whole string, a number or boolean input keeps its JSON type; otherwise substitution produces a string.</p>
+    <p>A template is data, not executable code. It has a numeric <code>version</code>, a stable kebab-case <code>id</code>, English and Chinese <code>name</code> and <code>description</code>, reachability metadata, typed <code>inputs</code> with translated labels, descriptions and placeholders, a <code>supportedSettings</code> list naming the monitor fields the template may set, and a declarative <code>monitor</code> object. Strings in the monitor object can contain <code is:raw>{{inputKey}}</code> placeholders. When the placeholder is the whole string, a number, boolean or list input keeps its JSON type; otherwise substitution produces a string.</p>
     <pre><code is:raw>{
   "version": 1,
   "id": "example-health",
+  "privateReachability": false,
+  "listOnly": false,
   "name": { "en": "Example health", "zh": "示例健康检查" },
   "description": { "en": "Require an UP status.", "zh": "要求状态为 UP。" },
   "inputs": [{
@@ -39,30 +63,47 @@ import Doc from "../../layouts/Doc.astro";
     "jsonAssertions": [{ "path": "$.status", "op": "equals", "value": "UP", "type": "string" }]
   }
 }</code></pre>
-    <p>Version 1 supports HTTP monitor drafts and a deliberately small set of monitor fields: identity, target, method, request body, statuses, timing, failure and recovery thresholds, regions, keyword and redirect checks, JSON assertions, field-change paths, headers, tags, slow-response settings and multi-region failure voting. Fields outside the version-1 allowlist, or monitor fields missing from supportedSettings, are rejected rather than silently dropped. Input types are <code>string</code>, <code>number</code>, <code>boolean</code>, <code>url</code> and <code>secret</code>; the browser shows the type, required flag, default and placeholder when present. A URL input must be an absolute HTTP(S) URL without embedded credentials. Placeholders cannot appear in object keys, and a secret placeholder may only be used in request headers or the request body. If an optional header value is missing, that header is omitted even when the template text around it has a prefix such as <code>Bearer</code>.</p>
+    <p>Version 1 supports HTTP and MCP monitor drafts and a deliberately bounded set of monitor fields. Fields outside the version-1 allowlist, or monitor fields missing from supportedSettings, are rejected rather than silently dropped. Input types are <code>string</code>, <code>number</code>, <code>boolean</code>, <code>url</code>, <code>secret</code> and <code>string-list</code>. A string-list input is entered as comma or newline separated text and must fill a whole non-array field. An array entry shaped as <code is:raw>{ "$when": "booleanInput", "$value": value }</code> is included only when that boolean input is true. A URL input must be an absolute HTTP(S) URL without embedded credentials. Placeholders cannot appear in object keys, and a secret placeholder may only be used in request headers or the request body. If an optional header value is missing, that header is omitted even when the template text around it has a prefix such as <code>Bearer</code>.</p>
     <h2 id="adding">Adding a template</h2>
-    <p>For contributors, adding a template does not change the checker or add executable code. Add a JSON file under <code>apps/api/src/monitor-templates/</code> and register it in the catalog in <code>apps/api/src/monitor-templates.ts</code>. The catalog is validated when the API starts: duplicate ids, missing translations, malformed or unknown placeholders, unsupported monitor fields, secret defaults, credential-carrying URL defaults and substitutions that cannot produce a valid monitor all make the catalog invalid. The same validation path serves the dashboard, REST and MCP.</p>
-    <p>Template files and examples must never contain real credentials. Use no default for secrets, keep shareable examples free of tokens, and prefer placeholders plus clear input descriptions over environment-specific values. Add fixture coverage in <code>apps/api/src/monitor-templates.test.ts</code> for the new shape, including any required secret input, then run the API and web tests described in <a href="https://github.com/becoolme/openuptime/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a>. A saved monitor stores only ordinary monitor fields, not a template reference, so later editing or removing the template cannot change existing monitors.</p>
+    <p>Templates, guides and sanitized fixtures live in the shared <code>@openuptime/monitor-templates</code> package so the public catalog, dashboard, REST API, MCP tools and offline tests use the same data. Follow the <a href="https://github.com/becoolme/openuptime/blob/main/docs/monitor-templates.md">template contribution example</a>. Catalog validation rejects duplicate ids, missing translations, malformed placeholders, unsupported fields, secret defaults and substitutions that cannot produce a valid monitor. Fixture tests run the real checker offline against local servers.</p>
   </div>
   <div lang="zh-CN">
     <h1>监控模板</h1>
-    <p class="lede">模板是小型的版本化 JSON 文档，用来描述常见健康检查的形状。它把少量类型化输入展开为监控草稿，创建前你可以检查并修改。</p>
+    <p class="lede">从可直接编辑的常见服务检查开始，在保存前修改目标、凭据和阈值。</p>
+    <label class="tpl-search"><span class="tpl-sr">搜索模板</span><input class="tpl-input" type="search" placeholder="搜索模板" autocomplete="off" /></label>
+    <div class="tpl-grid">
+      {templateDocuments.map((template) => (
+        <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
+          <div class="tpl-badges">
+            <span>{typeLabel(template)}</span>
+            {template.listOnly && <span>仅列表</span>}
+            {template.privateReachability && <span>私有网络</span>}
+          </div>
+          <h3>{template.name.zh}</h3>
+          <p>{template.description.zh}</p>
+          <div class="tpl-actions">
+            <a class="btn-s" href={useHref(template.id)}>使用模板</a>
+            <a class="btn-s" href={guideHref(template.id)}>接入指南</a>
+          </div>
+        </article>
+      ))}
+    </div>
+    <p class="tpl-empty" role="status" hidden>没有符合搜索条件的模板。</p>
     <h2 id="using-zh">使用模板</h2>
-    <p>打开<strong>监控</strong>页，点击<strong>模板</strong>。选择模板并填写输入后，点击<strong>审阅草稿</strong>。标准监控表单会填入生成的值；所有字段仍可修改，只有点击<strong>创建监控</strong>后监控才会存在。套餐限制、项目权限和目标校验此时会按手工创建完全相同的方式执行。</p>
-    <p>应用自带两个本地示例：</p>
-    <ul>
-      <li><strong>OpenUptime 就绪检查</strong>检测实例的 <code>/api/ready</code> 端点，并要求 <code>$.ok</code> 是布尔值 <code>true</code>。</li>
-      <li><strong>Spring Boot Actuator 健康检查</strong>检测 Actuator 健康端点，要求 <code>$.status</code> 是字符串 <code>UP</code>，并可选用 Bearer 令牌。</li>
-    </ul>
+    <p>点击<strong>使用模板</strong>会在应用中打开该模板，填好地址和凭据后点击<strong>继续填写监控项</strong>。也可以从监控页的<strong>模板</strong>按钮开始。随后打开的是普通的监控表单，已填入生成的值；所有字段仍可修改，点击<strong>创建监控</strong>后才会真正创建。</p>
+    <p>标有<strong>私有网络</strong>的服务通常使用内网地址，公网检测区域无法访问。请使用<a href="/docs/regions#private-probes-zh">私有探针</a>，或允许检测内网地址的自托管实例。</p>
+    <p>标有<strong>仅列表</strong>的检查只读取模型或 MCP 工具的列表，不会运行模型，也不会调用工具。</p>
     <h2 id="sharing-zh">分享已填写的模板</h2>
-    <p><strong>复制分享链接</strong>会生成类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code> 的控制台地址。打开链接的人会看到同样的输入值。链接只编码非密钥输入，分享时 HTTP(S) 地址不能包含凭据、查询参数或片段。未分享的草稿仍可使用查询参数和片段。密钥输入绝不会进入链接，模板也不能为密钥设置默认值，只有你自己准备并保存草稿时才会发送。</p>
+    <p>展开<strong>分享填好的模板</strong>即可复制链接，形式类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>。打开链接的人会看到同一个模板和已填好的值。密钥绝不会写入链接。只有当所有 URL 都是 HTTP(S)，且不含凭据、查询参数或片段时才能生成链接；不分享时仍可使用这类 URL。</p>
     <h2 id="api-mcp-zh">API 与 MCP</h2>
     <p>REST 目录包含 <code>GET /api/monitor-templates</code>、<code>GET /api/monitor-templates/:id</code> 和 <code>POST /api/monitor-templates/:id/draft</code>。MCP 通过只读工具 <code>list_monitor_templates</code>、<code>get_monitor_template</code> 和 <code>prepare_monitor_template</code> 暴露同一个目录。浏览和准备都不会创建监控、解析目标 DNS 或向目标发送请求。审阅草稿后，必须通过独立的 <code>POST /api/monitors</code> 或 <code>create_monitor</code> 显式创建。</p>
     <h2 id="format-zh">模板格式版本 1</h2>
-    <p>模板是数据，不是可执行代码。它包含数字 <code>version</code>、稳定的 kebab-case <code>id</code>、英文和中文的 <code>name</code> 与 <code>description</code>、带双语标签、说明和占位提示的类型化 <code>inputs</code>、声明模板可设置监控字段的 <code>supportedSettings</code> 列表，以及声明式的 <code>monitor</code> 对象。monitor 中的字符串可以使用 <code is:raw>{{inputKey}}</code> 占位符。当占位符就是整个字符串时，数字或布尔输入会保留 JSON 类型；其他情况下替换结果为字符串。</p>
+    <p>模板是数据，不是可执行代码。它包含数字 <code>version</code>、稳定的 kebab-case <code>id</code>、英文和中文的 <code>name</code> 与 <code>description</code>、可达性元数据、带双语标签、说明和占位提示的类型化 <code>inputs</code>、声明模板可设置监控字段的 <code>supportedSettings</code> 列表，以及声明式的 <code>monitor</code> 对象。monitor 中的字符串可以使用 <code is:raw>{{inputKey}}</code> 占位符。当占位符就是整个字符串时，数字、布尔或列表输入会保留 JSON 类型；其他情况下替换结果为字符串。</p>
     <pre><code is:raw>{
   "version": 1,
   "id": "example-health",
+  "privateReachability": false,
+  "listOnly": false,
   "name": { "en": "Example health", "zh": "示例健康检查" },
   "description": { "en": "Require an UP status.", "zh": "要求状态为 UP。" },
   "inputs": [{
@@ -81,9 +122,54 @@ import Doc from "../../layouts/Doc.astro";
     "jsonAssertions": [{ "path": "$.status", "op": "equals", "value": "UP", "type": "string" }]
   }
 }</code></pre>
-    <p>版本 1 支持 HTTP 监控草稿，并有意识地只支持一组较小的监控字段：名称、目标、方法、请求体、状态码、检测时间与超时、失败和恢复阈值、区域、关键词和重定向检查、JSON 断言、字段变化路径、请求头、标签、慢响应设置以及多区域失败投票。不在版本 1 允许列表中的字段，或未列入 supportedSettings 的监控字段，都会被拒绝，而不是静默丢弃。输入类型为 <code>string</code>、<code>number</code>、<code>boolean</code>、<code>url</code> 和 <code>secret</code>；控制台会显示已有的类型、必填标记、默认值和占位提示。URL 输入必须是不带内嵌凭据的绝对 HTTP(S) 地址。占位符不能出现在对象键中，密钥占位符只能用于请求头或请求体。可选输入缺失时，对应请求头会被省略，即使模板中它带有 <code>Bearer</code> 这样的前缀。</p>
+    <p>版本 1 支持 HTTP 与 MCP 监控草稿，并有意识地只支持一组受限制的监控字段。不在版本 1 允许列表中的字段，或未列入 supportedSettings 的监控字段，都会被拒绝，而不是静默丢弃。输入类型为 <code>string</code>、<code>number</code>、<code>boolean</code>、<code>url</code>、<code>secret</code> 和 <code>string-list</code>。string-list 输入以逗号或换行分隔，且必须填充一个完整的非数组字段。形如 <code is:raw>{ "$when": "booleanInput", "$value": value }</code> 的数组项只会在该布尔输入为 true 时包含。URL 输入必须是不带内嵌凭据的绝对 HTTP(S) 地址。占位符不能出现在对象键中，密钥占位符只能用于请求头或请求体。可选输入缺失时，对应请求头会被省略，即使模板中它带有 <code>Bearer</code> 这样的前缀。</p>
     <h2 id="adding-zh">添加模板</h2>
-    <p>对贡献者来说，添加模板不需要修改检测器，也不会增加可执行代码。在 <code>apps/api/src/monitor-templates/</code> 下添加 JSON 文件，并在 <code>apps/api/src/monitor-templates.ts</code> 的目录中注册。API 启动时会校验整个目录：重复 id、缺少翻译、格式错误或未知占位符、不支持的监控字段、密钥默认值、带凭据的 URL 默认值，以及无法生成有效监控的替换都会让目录无效。控制台、REST 和 MCP 使用同一条校验路径。</p>
-    <p>模板文件和示例绝不能包含真实凭据。密钥不要设置默认值，可分享的示例不要放入令牌，并优先使用占位符和清晰的输入说明，而不是环境特定的值。在 <code>apps/api/src/monitor-templates.test.ts</code> 中为新形状添加夹具测试，包括所有必填密钥输入，然后按 <a href="https://github.com/becoolme/openuptime/blob/main/CONTRIBUTING.md">CONTRIBUTING.md</a> 运行 API 和 Web 测试。保存后的监控只包含普通监控字段，不保存模板引用，因此之后修改或删除模板不会影响已有监控。</p>
+    <p>模板、指南和脱敏夹具都存放在共享的 <code>@openuptime/monitor-templates</code> 包中，因此公开目录、控制台、REST API、MCP 工具和离线测试使用同一份数据。请遵循<a href="https://github.com/becoolme/openuptime/blob/main/docs/monitor-templates.md">模板贡献示例</a>。目录校验会拒绝重复 id、缺失翻译、格式错误的占位符、不支持字段、密钥默认值以及无法生成有效监控的替换。夹具测试会通过本地服务器离线运行真实检测器。</p>
   </div>
 </Doc>
+
+<script is:inline>
+  (() => {
+    const cards = Array.from(document.querySelectorAll(".tpl-card"));
+    const inputs = Array.from(document.querySelectorAll(".tpl-input"));
+    const empties = Array.from(document.querySelectorAll(".tpl-empty"));
+    const filter = (value) => {
+      const query = value.trim().toLowerCase();
+      for (const card of cards) card.hidden = Boolean(query) && !(card.getAttribute("data-search") || "").includes(query);
+      for (const empty of empties) {
+        const languageCards = Array.from((empty.closest("[lang]") || document).querySelectorAll(".tpl-card"));
+        empty.hidden = languageCards.some((card) => !card.hidden);
+      }
+    };
+    for (const input of inputs) input.addEventListener("input", () => {
+      for (const other of inputs) if (other !== input) other.value = input.value;
+      filter(input.value);
+    });
+    const selected = new URLSearchParams(window.location.search).get("template");
+    if (selected) {
+      const matches = cards.filter((card) => card.getAttribute("data-template-id") === selected);
+      for (const card of matches) card.classList.add("selected");
+      const visible = matches.find((card) => card.offsetParent !== null) || matches[0];
+      if (visible) visible.scrollIntoView({ block: "center" });
+    }
+  })();
+</script>
+
+<style is:global>
+  .doc .tpl-search { display: block; position: relative; margin: 0 0 14px; }
+  .doc .tpl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .doc .tpl-search input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: 16px var(--sans); padding: 10px 12px; outline: none; }
+  .doc .tpl-search input:focus { border-color: var(--accent); }
+  .doc .tpl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
+  .doc .tpl-card { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 16px 18px; display: flex; flex-direction: column; }
+  .doc .tpl-card[hidden] { display: none; }
+  .doc .tpl-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
+  .doc .tpl-card h3 { margin: 8px 0 6px; font-size: 17px; }
+  .doc .tpl-card p { color: var(--muted); font-size: 14px; line-height: 1.55; margin: 0 0 14px; }
+  .doc .tpl-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+  .doc .tpl-badges span { border: 1px solid var(--line-2); border-radius: 999px; color: var(--muted); font: 11px var(--mono); padding: 1px 7px; }
+  .doc .tpl-actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+  .doc .tpl-actions a.btn-s { height: 34px; padding: 0 12px; font-size: 14px; }
+  .doc .tpl-empty { color: var(--muted); }
+  @media (max-width: 680px) { .doc .tpl-grid { grid-template-columns: 1fr; } }
+</style>

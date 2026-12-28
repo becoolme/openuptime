@@ -23,4 +23,18 @@ describe("a monitor form opened from a template", () => {
     expect(html).toContain('value="spring-boot"');
     expect(html).toContain("Create monitor");
   });
+
+  it("carries MCP discovery settings and names the project before creation", () => {
+    const draft: MonitorTemplateDraft = {
+      name: "Agent tools discovery", type: "mcp", target: "https://mcp.example.com/mcp", intervalSec: 300, timeoutMs: 10000,
+      failureThreshold: 2, headers: { Authorization: "Bearer fixture-token" }, tags: ["mcp"],
+      mcpConfig: { requiredTools: ["lookup", "status"], schemaCheck: false, transport: "auto", listPrompts: false, listResources: false, driftPolicy: "down", oauth: null, toolCall: null },
+    };
+    const html = renderToStaticMarkup(createElement(MonitorForm, { draft, fromTemplate: true, projectName: "Billing", onClose() {}, onSaved() {} }));
+    expect(html).toContain("New monitor from template");
+    expect(html).toContain("Billing");
+    expect(html).toContain("lookup\nstatus");
+    expect(html).toContain('value="https://mcp.example.com/mcp"');
+    expect(html).toContain("Create monitor");
+  });
 });

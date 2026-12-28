@@ -1,11 +1,11 @@
 import { z } from "zod";
-import openUptimeReadiness from "./monitor-templates/openuptime-readiness.json";
-import springBootActuatorHealth from "./monitor-templates/spring-boot-actuator-health.json";
+import { templateDocuments } from "@openuptime/monitor-templates";
 import { creationProblem, monitorCreateSchema, type MonitorCreateInput } from "./monitor-validation";
 
 /**
- * Version 1 monitor templates are data, never code: the only operation is replacing {{input}} placeholders in strings.
- * The checker is not involved in expansion, so a contributor can add a JSON template without changing how checks run.
+ * Version 1 monitor templates are data, never code: the only operations are replacing {{input}} placeholders and
+ * including conditional array entries. The checker is not involved in expansion, so a contributor can add a JSON
+ * template without changing how checks run.
  */
 
 export type TemplateProblem = { path: string; message: string };
@@ -28,11 +28,11 @@ const translated = z.object({
 export const SUPPORTED_MONITOR_SETTINGS = [
   "name", "type", "target", "method", "requestBody", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs",
   "failureThreshold", "recoveryThreshold", "regions", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths",
-  "headers", "tags", "slowThresholdMs", "slowAlertAfter", "minRegionsFailing",
+  "headers", "mcpConfig", "tags", "slowThresholdMs", "slowAlertAfter", "minRegionsFailing",
 ] as const;
 const supported = new Set<string>(SUPPORTED_MONITOR_SETTINGS);
 
-const inputTypes = ["string", "number", "boolean", "url", "secret"] as const;
+const inputTypes = ["string", "number", "boolean", "url", "secret", "string-list"] as const;
 const inputSchema = z.object({
   key: z.string().regex(/^[a-z][A-Za-z0-9]{0,39}$/),
   type: z.enum(inputTypes),
@@ -48,6 +48,8 @@ const templateSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/),
   name: translated,
   description: translated,
+  privateReachability: z.boolean().default(false),
+  listOnly: z.boolean().default(false),
   inputs: z.array(inputSchema).max(20),
   supportedSettings: z.array(z.enum(SUPPORTED_MONITOR_SETTINGS)).min(1),
   monitor: z.record(z.string(), z.unknown()),
@@ -68,6 +70,8 @@ function valueProblem(input: Pick<MonitorTemplateInput, "type">, value: unknown)
       return typeof value === "string" && value.trim() && value.length <= 500 ? null : "Use a non-empty string of at most 500 characters";
     case "secret":
       return typeof value === "string" && value.trim() && value.length <= 2000 ? null : "Use a non-empty secret of at most 2000 characters";
+    case "string-list":
+      return typeof value === "string" && value.trim() && value.length <= 13000 ? null : "Use a newline or comma separated list of at most 13000 characters";
     case "number":
       return typeof value === "number" && Number.isFinite(value) && Math.abs(value) <= 1_000_000_000 ? null : "Use a finite number";
     case "boolean":
@@ -118,6 +122,7 @@ function numericSample(template: MonitorTemplate, input: MonitorTemplateInput): 
 }
 
 function sampleValue(template: MonitorTemplate, input: MonitorTemplateInput): string | number | boolean {
+  if (input.type === "string-list") return "example";
   switch (input.type) {
     case "number": return numericSample(template, input);
     case "boolean": return true;
@@ -134,11 +139,16 @@ function placeholders(text: string): { keys: string[]; malformed: boolean } {
   return { keys, malformed: rest.includes("{{") || rest.includes("}}") };
 }
 
+/** Whether a JSON object is the conditional array-entry form `{ "$when": booleanInput, "$value": value }`. */
+function hasConditionalKeys(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === "object" && !Array.isArray(value) && ("$when" in value || "$value" in value);
+}
+
 /** Recursively validates substitution syntax. Secrets may only land in request headers or the request body. */
 function substitutionProblems(template: MonitorTemplate): TemplateProblem[] {
   const inputs = new Map(template.inputs.map((input) => [input.key, input]));
   const problems: TemplateProblem[] = [];
-  const walk = (value: unknown, path: string[]) => {
+  const walk = (value: unknown, path: string[], arrayItem = false) => {
     if (typeof value === "string") {
       const found = placeholders(value);
       const at = path.join(".");
@@ -148,15 +158,29 @@ function substitutionProblems(template: MonitorTemplate): TemplateProblem[] {
         if (!input) problems.push(problem(at, `Unknown input "${key}"`));
         else if (input.type === "secret" && path[1] !== "headers" && path[1] !== "requestBody") {
           problems.push(problem(at, `Secret input "${key}" may only be used in headers or requestBody`));
+        } else if (input.type === "string-list" && (arrayItem || !WHOLE_TOKEN.test(value))) {
+          problems.push(problem(at, `List input "${key}" must fill a whole non-array field`));
         }
       }
       return;
     }
     if (Array.isArray(value)) {
-      value.forEach((item, index) => walk(item, [...path, String(index)]));
+      value.forEach((item, index) => walk(item, [...path, String(index)], true));
       return;
     }
     if (value && typeof value === "object") {
+      if (hasConditionalKeys(value)) {
+        const at = path.join(".");
+        const entries = Object.keys(value);
+        if (!arrayItem || entries.length !== 2 || typeof value.$when !== "string" || !("$value" in value)) {
+          problems.push(problem(at, 'Conditional entries may only be array items shaped as { "$when": inputKey, "$value": value }'));
+        } else {
+          const input = inputs.get(value.$when);
+          if (!input || input.type !== "boolean") problems.push(problem(`${at}.$when`, `Conditional input "${value.$when}" must be a boolean input`));
+          walk(value.$value, [...path, "$value"]);
+        }
+        return;
+      }
       for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
         if (key.includes("{{") || key.includes("}}")) problems.push(problem([...path, key].join("."), "Substitutions are not allowed in object keys"));
         walk(item, [...path, key]);
@@ -189,7 +213,14 @@ function validateTemplate(raw: unknown, index: number): MonitorTemplate {
     if (!supported.has(key)) problems.push(problem(`monitor.${key}`, "Unsupported monitor setting"));
     else if (!declared.has(key)) problems.push(problem(`monitor.${key}`, "Setting is not declared in supportedSettings"));
   }
-  if (template.monitor.type !== "http") problems.push(problem("monitor.type", "Version 1 templates support HTTP monitors only"));
+  if (template.monitor.type !== "http" && template.monitor.type !== "mcp") problems.push(problem("monitor.type", "Version 1 templates support HTTP and MCP monitors"));
+  if (template.monitor.type === "mcp" && !Object.hasOwn(template.monitor, "mcpConfig")) problems.push(problem("monitor.mcpConfig", "MCP templates must define mcpConfig"));
+  if (template.listOnly && template.monitor.type === "mcp") {
+    const config = template.monitor.mcpConfig;
+    if (config && typeof config === "object" && !Array.isArray(config) && (config as Record<string, unknown>).toolCall != null) {
+      problems.push(problem("monitor.mcpConfig.toolCall", "List-only MCP templates cannot enable tool calls"));
+    }
+  }
   if (typeof template.monitor.target !== "string") problems.push(problem("monitor.target", "A template must define target"));
   if (typeof template.monitor.name !== "string") problems.push(problem("monitor.name", "A template must define name"));
   problems.push(...substitutionProblems(template).map((p) => ({ ...p, path: p.path })));
@@ -206,6 +237,11 @@ function validateTemplate(raw: unknown, index: number): MonitorTemplate {
     }
   };
   check(sample, "");
+  // Conditional array entries can be hidden by a boolean default. Check a second shape with every boolean turned on so
+  // their substituted values are validated even when the default is false.
+  if (template.inputs.some((input) => input.type === "boolean")) {
+    check(Object.fromEntries(template.inputs.map((input) => [input.key, input.type === "boolean" ? true : sample[input.key]])), ".boolean-inputs");
+  }
   // An optional input without a default must also leave a valid draft when omitted (headers can disappear; other positions cannot).
   for (const input of template.inputs.filter((entry) => !entry.required && entry.default === undefined)) {
     const omitted = { ...sample };
@@ -228,7 +264,9 @@ export function validateTemplateCatalog(rawTemplates: unknown[]): MonitorTemplat
   return templates;
 }
 
-type InputValues = Record<string, string | number | boolean>;
+type InputValues = Record<string, string | number | boolean | string[]>;
+
+const listItems = (value: string) => [...new Set(value.split(/[\n,，]/).map((item) => item.trim()).filter(Boolean))];
 
 function readInputs(template: MonitorTemplate, raw: unknown): InputValues {
   const problems: TemplateProblem[] = [];
@@ -240,14 +278,25 @@ function readInputs(template: MonitorTemplate, raw: unknown): InputValues {
   for (const input of template.inputs) {
     const rawValue = supplied[input.key];
     const missing = rawValue === undefined || (typeof rawValue === "string" && rawValue.trim() === "");
-    if (missing) {
-      if (input.default !== undefined) values[input.key] = input.default as string | number | boolean;
-      else if (input.required) problems.push(problem(`inputs.${input.key}`, "Required input is missing"));
+    const candidate = missing && input.default !== undefined ? input.default : rawValue;
+    if (missing && input.default === undefined) {
+      if (input.required) problems.push(problem(`inputs.${input.key}`, "Required input is missing"));
+      else if (input.type === "string-list") values[input.key] = [];
       continue;
     }
-    const invalid = valueProblem(input, rawValue);
-    if (invalid) problems.push(problem(`inputs.${input.key}`, invalid));
-    else values[input.key] = rawValue as string | number | boolean;
+    const invalid = valueProblem(input, candidate);
+    if (invalid) {
+      problems.push(problem(`inputs.${input.key}`, invalid));
+      continue;
+    }
+    if (input.type === "string-list") {
+      const items = listItems(String(candidate));
+      if (!items.length) problems.push(problem(`inputs.${input.key}`, "Enter at least one item"));
+      else if (items.length > 100 || items.some((item) => item.length > 128)) problems.push(problem(`inputs.${input.key}`, "Use at most 100 items, each up to 128 characters"));
+      else values[input.key] = items;
+    } else {
+      values[input.key] = candidate as string | number | boolean;
+    }
   }
   if (problems.length) throw new TemplateValidationError(problems);
   return values;
@@ -256,13 +305,27 @@ function readInputs(template: MonitorTemplate, raw: unknown): InputValues {
 function substituteString(text: string, values: InputValues): unknown {
   const whole = text.match(WHOLE_TOKEN);
   if (whole) return values[whole[1]] ?? "";
-  return text.replace(TOKEN, (_token, key: string) => String(values[key] ?? ""));
+  return text.replace(TOKEN, (token, key: string, at: number) => {
+    const value = String(values[key] ?? "");
+    // "https://host/" followed by "/path" would request "//path", which many servers answer with a 404
+    return text[at + token.length] === "/" ? value.replace(/\/+$/, "") : value;
+  });
 }
 
 /** Substitutes values in JSON data. Empty header values are omitted, which is how optional credentials leave no header behind. */
 function substituteJson(value: unknown, values: InputValues, path: string[] = []): unknown {
   if (typeof value === "string") return substituteString(value, values);
-  if (Array.isArray(value)) return value.map((item, index) => substituteJson(item, values, [...path, String(index)]));
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    value.forEach((item, index) => {
+      if (hasConditionalKeys(item)) {
+        if (values[String(item.$when)] === true) out.push(substituteJson(item.$value, values, [...path, String(index), "$value"]));
+        return;
+      }
+      out.push(substituteJson(item, values, [...path, String(index)]));
+    });
+    return out;
+  }
   if (value && typeof value === "object") {
     const out: Record<string, unknown> = {};
     for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
@@ -291,11 +354,11 @@ function draftProblem(draft: MonitorCreateInput): string | null {
   if (invalid) return invalid;
   try {
     const url = new URL(draft.target);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return "HTTP template targets require an http(s) URL";
+    if (url.protocol !== "http:" && url.protocol !== "https:") return "Template targets require an http(s) URL";
     if (url.username || url.password) return "Template targets must not contain credentials; use a secret input and a request header";
     return null;
   } catch {
-    return "HTTP template targets require an absolute http(s) URL";
+    return "Template targets require an absolute http(s) URL";
   }
 }
 
@@ -319,11 +382,13 @@ export function publicTemplate(template: MonitorTemplate, inspect = false) {
     id: template.id,
     name: template.name,
     description: template.description,
+    privateReachability: template.privateReachability,
+    listOnly: template.listOnly,
     inputs: template.inputs,
     supportedSettings: template.supportedSettings,
     ...(inspect ? { monitor: template.monitor } : {}),
   };
 }
 
-export const monitorTemplates = validateTemplateCatalog([openUptimeReadiness, springBootActuatorHealth]);
+export const monitorTemplates = validateTemplateCatalog(templateDocuments);
 export const monitorTemplateById = (id: string) => monitorTemplates.find((template) => template.id === id);

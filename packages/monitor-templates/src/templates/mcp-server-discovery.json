@@ -1,0 +1,107 @@
+{
+  "version": 1,
+  "id": "mcp-server-discovery",
+  "privateReachability": true,
+  "listOnly": true,
+  "name": {
+    "en": "MCP server discovery",
+    "zh": "MCP 服务发现"
+  },
+  "description": {
+    "en": "Initialize an MCP server, discover its tools and require the tools you name.",
+    "zh": "初始化 MCP 服务、发现工具，并要求指定的工具存在。"
+  },
+  "inputs": [
+    {
+      "key": "serverUrl",
+      "type": "url",
+      "label": {
+        "en": "MCP endpoint",
+        "zh": "MCP 端点"
+      },
+      "required": true,
+      "description": {
+        "en": "The server's HTTP MCP endpoint, for example https://mcp.example.com/mcp.",
+        "zh": "服务器的 HTTP MCP 端点，例如 https://mcp.example.com/mcp。"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Server name",
+        "zh": "服务名称"
+      },
+      "required": false,
+      "default": "MCP server"
+    },
+    {
+      "key": "requiredTools",
+      "type": "string-list",
+      "label": {
+        "en": "Required tool names",
+        "zh": "必需工具名称"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional tool names separated by commas or new lines. Discovery must find every one.",
+        "zh": "可选工具名，用逗号或换行分隔。发现结果必须包含每一项。"
+      },
+      "placeholder": {
+        "en": "lookup\nget_status",
+        "zh": "lookup\nget_status"
+      }
+    },
+    {
+      "key": "accessToken",
+      "type": "secret",
+      "label": {
+        "en": "Bearer token",
+        "zh": "Bearer 令牌"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional token for a server that uses bearer authentication. OAuth can be configured in the draft.",
+        "zh": "服务器使用 Bearer 认证时的可选令牌。OAuth 可在草稿中配置。"
+      }
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "mcpConfig",
+    "tags"
+  ],
+  "monitor": {
+    "type": "mcp",
+    "name": "{{serviceName}} discovery",
+    "target": "{{serverUrl}}",
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "mcpConfig": {
+      "requiredTools": "{{requiredTools}}",
+      "schemaCheck": false,
+      "transport": "auto",
+      "listPrompts": false,
+      "listResources": false,
+      "driftPolicy": "down",
+      "oauth": null,
+      "toolCall": null
+    },
+    "tags": [
+      "mcp",
+      "discovery"
+    ]
+  }
+}

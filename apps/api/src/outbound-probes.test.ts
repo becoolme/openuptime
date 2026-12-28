@@ -46,14 +46,16 @@ describe("outbound probe helpers", () => {
   it("sanitizes submitted job results to the bounded outcome shape", () => {
     const result = probeJobResultOf({ ok: true, statusCode: 200, latencyMs: 42, extra: "dropped", fieldValues: null });
     expect(result).toEqual({ ok: true, statusCode: 200, latencyMs: 42 });
+    const preview = probeJobResultOf({ ok: true, statusCode: 200, latencyMs: 42, responsePreview: { body: "ok", truncated: false, extra: "dropped" } });
+    expect(preview).toEqual({ ok: true, statusCode: 200, latencyMs: 42, responsePreview: { body: "ok", truncated: false } });
     expect(probeJobResultOf({ ok: false, inconclusive: true, error: "Target is not allowed by this probe" })).toMatchObject({ ok: false, inconclusive: true });
     expect(probeJobResultOf({ nope: true })).toBeNull();
     expect(probeJobResultOf("string")).toBeNull();
   });
 
   it("builds the same check payload fields the synchronous probe sends", () => {
-    const p = probeJobPayload({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", keywordMode: "contains", headers: { authorization: "Bearer x" } });
-    expect(p).toMatchObject({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", headers: { authorization: "Bearer x" } });
+    const p = probeJobPayload({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", keywordMode: "contains", headers: { authorization: "Bearer x" }, captureResponse: true, metrics: [{ path: "$.depth", name: "Queue depth" }] });
+    expect(p).toMatchObject({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", headers: { authorization: "Bearer x" }, captureResponse: true, metrics: [{ path: "$.depth", name: "Queue depth" }] });
     expect(p).not.toHaveProperty("mcpConfig");
   });
 });

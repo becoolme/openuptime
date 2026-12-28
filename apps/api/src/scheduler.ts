@@ -343,8 +343,8 @@ async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitle
       statusCode: out.statusCode, latencyMs: out.latencyMs, error: out.error, mcp: history });
   } else if (results.length === 1) await repo.recordCheck({ monitorId: m.id, region: results[0].region, ok: out.ok, statusCode: out.statusCode, latencyMs: out.latencyMs, error: out.error, metrics: metricResults[0].metricValues ?? null });
   else await repo.recordRegionResults(m.id, metricResults, { ok: out.ok, latencyMs: out.latencyMs });
-  // Metric warnings are independent of uptime and incidents. Maintenance and a down dependency hold their state still,
-  // so no warning is lost inside the window and no recovery is sent before it ends.
+  // Metric warnings are independent of uptime and incidents. During maintenance or while a dependency is
+  // down nothing is sent: open warnings stay open, and the consecutive counts start over afterwards.
   if (m.metrics?.length) {
     const metricRun = advanceMonitorMetrics(m, metricResults, new Date(), inMaintenance || await dependencyDown(repo, m));
     await repo.setMonitorState(m.id, { metricStates: metricRun.states });

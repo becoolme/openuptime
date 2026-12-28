@@ -11,6 +11,9 @@ const COLORS = ["c1", "c2", "c3", "c4", "c5"];
 const number = (value: number) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 const shown = (value: number, unit?: string) => `${number(value)}${unit ? (/^[%‰°]/.test(unit) ? unit : ` ${unit}`) : ""}`;
 
+/** Hours for a day or less; longer ranges need the date to mean anything. */
+const axisTime = (time: number, span: number) => span > 86_400_000 ? new Date(time).toLocaleDateString([], { month: "short", day: "numeric" }) : fmtTime(time);
+
 type RegionPoints = { region: string; points: MonitorMetricPoint[]; color: string };
 
 function MetricChart({ metric, history, from, to, intervalSec, regionName }: { metric: MonitorMetric; history: MonitorMetricHistory; from: number; to: number; intervalSec: number; regionName: (id: string) => string }) {
@@ -18,7 +21,10 @@ function MetricChart({ metric, history, from, to, intervalSec, regionName }: { m
   const ref = useRef<SVGSVGElement>(null);
   const [hover, setHover] = useState<number | null>(null);
   const byRegion = new Map<string, MonitorMetricPoint[]>();
-  for (const point of history.points) byRegion.set(point.region, [...(byRegion.get(point.region) ?? []), point]);
+  for (const point of history.points) {
+    const points = byRegion.get(point.region);
+    if (points) points.push(point); else byRegion.set(point.region, [point]);
+  }
   const series: RegionPoints[] = [...byRegion.entries()].sort(([a], [b]) => a.localeCompare(b))
     .map(([region, points], i) => ({ region, points, color: COLORS[i % COLORS.length] }));
   const numbers = history.points.flatMap(point => {
@@ -33,18 +39,22 @@ function MetricChart({ metric, history, from, to, intervalSec, regionName }: { m
   else { const pad = (top - bottom) * 0.08; top += pad; bottom -= pad; }
   const x = (time: number) => ((time - from) / Math.max(1, to - from)) * W;
   const y = (value: number) => H - ((Math.min(top, Math.max(bottom, value)) - bottom) / (top - bottom)) * (H - 4) - 2;
+  // A reading with a gap on both sides has no line to be part of, so it is drawn as a dot.
   const path = (region: RegionPoints) => {
-    let d = "";
+    let line = "", dots = "", alone = "";
     let previous = 0;
     for (const point of region.points) {
       const value = point.values?.[metric.path];
       const time = new Date(point.checkedAt).getTime();
-      if (typeof value !== "number" || !Number.isFinite(value)) { previous = 0; continue; }
+      if (typeof value !== "number" || !Number.isFinite(value)) { previous = 0; dots += alone; alone = ""; continue; }
       const gap = !previous || time - previous > Math.max(1, intervalSec) * 2500;
-      d += `${gap ? "M" : "L"}${x(time).toFixed(1)},${y(value).toFixed(1)}`;
+      const spot = `${x(time).toFixed(1)},${y(value).toFixed(1)}`;
+      line += `${gap ? "M" : "L"}${spot}`;
+      if (gap) dots += alone;
+      alone = gap ? `M${spot}L${spot}` : "";
       previous = time;
     }
-    return d;
+    return { line, dots: dots + alone };
   };
   const times = [...new Set(history.points.map(point => new Date(point.checkedAt).getTime()))].sort((a, b) => a - b);
   const onMove = (event: React.MouseEvent) => {
@@ -83,14 +93,23 @@ function MetricChart({ metric, history, from, to, intervalSec, regionName }: { m
             {[0.25, 0.5, 0.75].map(f => <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} className="grid" vectorEffect="non-scaling-stroke" />)}
             {metric.above && <line x1={0} x2={W} y1={y(metric.above.threshold)} y2={y(metric.above.threshold)} className="cursor" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />}
             {metric.below && <line x1={0} x2={W} y1={y(metric.below.threshold)} y2={y(metric.below.threshold)} className="cursor" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />}
-            {series.map(region => <path key={region.region} d={path(region)} className={`ln ${region.color}`} vectorEffect="non-scaling-stroke" />)}
+            {series.map(region => {
+              const { line, dots } = path(region);
+              return (
+                <g key={region.region}>
+                  <path d={line} className={`ln ${region.color}`} vectorEffect="non-scaling-stroke" />
+                  {dots && <path d={dots} className={`ln ${region.color}`} style={{ strokeWidth: 5, strokeLinecap: "round" }} vectorEffect="non-scaling-stroke" />}
+                </g>
+              );
+            })}
             {at != null && <line x1={x(at)} x2={x(at)} y1={0} y2={H} className="cursor" vectorEffect="non-scaling-stroke" />}
           </svg>
           <span className="srv-top faint mono">{shown(top, metric.unit)}</span>
+          <span className="srv-bot faint mono">{shown(bottom, metric.unit)}</span>
           {at != null && <span className="srv-at faint mono">{fmtDateTime(new Date(at).toISOString())}</span>}
         </div>
       )}
-      <div className="ax"><span>{fmtTime(from)}</span><span>{fmtTime(to)}</span></div>
+      <div className="ax"><span>{axisTime(from, to - from)}</span><span>{axisTime(to, to - from)}</span></div>
     </div>
   );
 }
@@ -102,6 +121,7 @@ export default function MonitorMetrics({ id, metrics, intervalSec, regionName }:
   const [err, setErr] = useState("");
   useEffect(() => {
     let live = true;
+    setHistory(null);
     const load = () => api.metricHistory(id, range).then(value => { if (live) { setHistory(value); setErr(""); } })
       .catch(error => { if (live) setErr((error as Error).message); });
     load();
@@ -110,7 +130,10 @@ export default function MonitorMetrics({ id, metrics, intervalSec, regionName }:
   }, [id, range]);
   if (!metrics.length) return null;
   const to = Date.now();
-  const from = to - range * 86_400_000;
+  const start = to - range * 86_400_000;
+  // The API returns the newest readings when a range holds too many; the axis then starts at the first one it sent.
+  const first = history?.truncated ? history.points[0]?.checkedAt : undefined;
+  const from = first ? Math.max(start, new Date(first).getTime()) : start;
   return (
     <>
       <div className="tool" style={{ marginTop: 18 }}>
@@ -118,10 +141,11 @@ export default function MonitorMetrics({ id, metrics, intervalSec, regionName }:
         <Segmented label={t("Time range")} value={range} onChange={setRange} options={RANGES.map(item => ({ value: item.value, label: item.label }))} />
       </div>
       {err && <p className="err" role="alert">{err}</p>}
-      {history?.truncated && <p className="muted">{t("Showing the most recent readings in this range.")}</p>}
-      <div className="srv-charts">
-        {metrics.map(metric => <MetricChart key={metric.path} metric={metric} history={history ?? { points: [], truncated: false }} from={from} to={to} intervalSec={intervalSec} regionName={regionName} />)}
-      </div>
+      {first && <p className="muted">{t("There are too many readings to show them all. Showing the ones since {time}.").replace("{time}", fmtDateTime(first))}</p>}
+      {!history && !err && <p className="muted">{t("Loading…")}</p>}
+      {history && <div className="srv-charts">
+        {metrics.map(metric => <MetricChart key={metric.path} metric={metric} history={history} from={from} to={to} intervalSec={intervalSec} regionName={regionName} />)}
+      </div>}
     </>
   );
 }

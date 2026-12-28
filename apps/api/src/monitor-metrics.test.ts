@@ -136,5 +136,9 @@ describe("metric alert notice", () => {
     const notice = metricAlertNotice(metricAlertEvent(m, transition), "delivery-1");
     expect(notice).toMatchObject({ kind: "monitor.metric", emoji: "⚠️", badge: { label: "Metric threshold", tone: "warn" }, deliveryId: "delivery-1" });
     expect(notice.vars).toMatchObject({ metric: "Queue depth", value: "120 jobs", threshold: "100 jobs", region: "east" });
+    expect(notice.body).toContain("in {region}");
+    const local = metricAlertNotice(metricAlertEvent(m, { ...transition, region: "auto" }), "delivery-2");
+    expect(local.body).toBe("The reading is {value}, at or above the {threshold} threshold.");
+    expect(local.rows).not.toContainEqual(["Region", "auto"]);
   });
 });

@@ -388,6 +388,7 @@ function checkPayload(input: CheckInput): string {
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,
     keyword: input.keyword ?? null, keywordMode: input.keywordMode ?? "contains", expectedLocation: input.expectedLocation ?? null, headers: input.headers ?? {},
     wsMessage: input.wsMessage ?? null, requestBody: input.requestBody ?? null,
+    ...(input.type === "http" && input.captureResponse ? { captureResponse: true } : {}),
     ...(input.type === "http" && input.changePaths?.length ? { changePaths: input.changePaths } : {}),
     ...(input.type === "http" && input.metrics?.length ? { metrics: input.metrics } : {}),
     ...(input.type === "http" && input.jsonAssertions?.length ? { jsonAssertions: input.jsonAssertions } : {}),
@@ -421,14 +422,14 @@ async function dispatchTo(instance: ProbeInstance, input: CheckInput): Promise<A
       });
       receivedHeaders = true;
       if (!res.ok) return classifyHttpFailure(res);
-      const raw = await readCapped(res, input.type === "mcp" ? 5 * 1024 * 1024 : 64 * 1024);
+      const raw = await readCapped(res, input.type === "mcp" ? 5 * 1024 * 1024 : input.captureResponse ? 128 * 1024 : 64 * 1024);
       if (raw === null) return { kind: "uncertain", reason: "Probe answered with something that is not a result" };
       let answer: unknown;
       try { answer = JSON.parse(raw); } catch { answer = null; }
       // the probe could not even reach the internet: that says nothing about the target, same as a probe we cannot reach
       if ((answer as { inconclusive?: unknown } | null)?.inconclusive === true) return { kind: "uncertain", reason: "Probe is offline" };
       const outcome = outcomeOf(answer);
-      if (!outcome || (input.type === "mcp" && !outcome.mcp)) return { kind: "uncertain", reason: "Probe answered with something that is not a result" };
+      if (!outcome || (input.type === "mcp" && !outcome.mcp) || (input.captureResponse && !outcome.responsePreview && outcome.statusCode !== undefined)) return { kind: "uncertain", reason: "Probe answered with something that is not a result" };
       return { kind: "outcome", outcome };
     })(), input.timeoutMs + DISPATCH_GRACE_MS, () => { timedOut = true; controller.abort(); });
   } catch (e) {
@@ -506,7 +507,7 @@ async function runOutboundProbe(
     if (!result) return lost("Private probe returned no result");
     if (result.inconclusive === true) return lost((typeof result.error === "string" && probeReason(result.error)) || "Private probe refused the check");
     const outcome = outcomeOf(result);
-    return outcome ? answered(outcome) : lost("Private probe answered with something that is not a result");
+    return outcome && (!input.captureResponse || outcome.responsePreview || outcome.statusCode === undefined) ? answered(outcome) : lost("Private probe answered with something that is not a result");
   };
   const overdue = (state: ProbeJobSnapshot["state"]) => state === "pending" ? "Private probe was too busy to start the check" : "Private probe did not answer in time";
   let deadline = job.expiresAt.getTime();
@@ -535,12 +536,22 @@ async function runOutboundProbe(
   }
 }
 
-export async function runInRegion(region: string, input: CheckInput, repo?: Repo): Promise<RegionRun> {
+export type CheckRunOwner = { organizationId: string; projectId: string; monitorId: string | null };
+
+function ownerOfInput(input: CheckInput): CheckRunOwner | undefined {
+  if (!("organizationId" in input) || !("projectId" in input) || !("id" in input)) return undefined;
+  const monitor = input as Monitor;
+  return typeof monitor.id === "string" && typeof monitor.organizationId === "string" && typeof monitor.projectId === "string"
+    ? { organizationId: monitor.organizationId, projectId: monitor.projectId, monitorId: monitor.id }
+    : undefined;
+}
+
+export async function runInRegion(region: string, input: CheckInput, repo?: Repo, runOwner?: CheckRunOwner): Promise<RegionRun> {
   if (input.type === "mcp" && input.mcpConfig?.oauth) {
     const snapshot = "id" in input && "organizationId" in input ? input as Monitor : undefined;
     const prepared = await prepareMcpOAuth(input, repo, snapshot);
     if ("outcome" in prepared) return prepared.outcome.inconclusive ? { region, unreachable: "OAuth refresh unavailable" } : { region, outcome: prepared.outcome };
-    const result = await runInRegion(region, prepared.input, repo);
+    const result = await runInRegion(region, prepared.input, repo, runOwner);
     return "outcome" in result ? { ...result, outcome: addOAuthTiming(result.outcome, prepared.elapsedMs) } : result;
   }
 
@@ -556,7 +567,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region: probeLabel }); return { region, outcome }; };
   // Deployment configuration can change after enrollment. A URL probe with the same region
   // must never receive an enrolled monitor's payload, even after the enrollment is revoked.
-  const owner = "organizationId" in input && "projectId" in input && "id" in input ? input as Monitor : undefined;
+  const owner = runOwner ?? ownerOfInput(input);
   if (repo && owner && typeof repo.enrolledProbeByRegion === "function") {
     const enrolled = await repo.enrolledProbeByRegion(owner.organizationId, owner.projectId, region, { includeRevoked: true });
     if (enrolled) {
@@ -564,7 +575,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       probeLabel = "outbound";
       if (enrolled.revokedAt) return lost("Private probe is revoked");
       if (probe) return lost("Private probe region conflicts with a configured URL probe");
-      return runOutboundProbe(region, input, enrolled, repo, owner.id, lost, answered);
+      return runOutboundProbe(region, input, enrolled, repo, owner.monitorId, lost, answered);
     }
   }
   if (!probe) return lost("Region is not configured on this deployment");

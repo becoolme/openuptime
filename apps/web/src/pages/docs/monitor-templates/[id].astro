@@ -1,0 +1,56 @@
+---
+import Doc from "../../../layouts/Doc.astro";
+import { monitorTemplateGuideById, templateDocuments, type MonitorTemplateGuide, type TemplateDocument } from "@openuptime/monitor-templates";
+
+export function getStaticPaths() {
+  return templateDocuments.map((template) => ({ params: { id: template.id }, props: { template, guide: monitorTemplateGuideById(template.id) } }));
+}
+
+const { template, guide } = Astro.props as { template: TemplateDocument; guide: MonitorTemplateGuide };
+const useHref = `/app?template=${encodeURIComponent(template.id)}`;
+const catalogHref = `/docs/monitor-templates?template=${encodeURIComponent(template.id)}`;
+const target = String(template.monitor.target ?? "").replace(/\{\{(\w+)\}\}/g, "<$1>");
+const requestLine = template.monitor.type === "mcp" ? `MCP initialize, tools/list ${target}` : `${String(template.monitor.method ?? "GET")} ${target}`;
+---
+<Doc title={`${template.name.en} monitor template`} titleZh={`${template.name.zh}监控模板`} description={template.description.en} descriptionZh={template.description.zh} updated="2026-12-28" toc>
+  <div lang="en">
+    <h1>{template.name.en}</h1>
+    <p class="lede">{template.description.en}</p>
+    <p class="tpl-guide-actions"><a class="btn-s primary" href={useHref}>Use template</a> <a class="btn-s" href={catalogHref}>All templates</a></p>
+    <h2 id="proves">What this check proves</h2>
+    <p>{guide.proves.en}</p>
+    <h2 id="setup">Set it up</h2>
+    <ol>
+      {guide.setup.en.map((step) => <li>{step}</li>)}
+    </ol>
+    <pre><code>{requestLine}</code></pre>
+    <h2 id="permissions">Required permissions</h2>
+    <p>{guide.permissions.en}</p>
+    <h2 id="network">Network access</h2>
+    <p>{guide.network.en}</p>
+    <h2 id="sends">What it sends</h2>
+    <p>{guide.behavior.en}</p>
+  </div>
+  <div lang="zh-CN">
+    <h1>{template.name.zh}</h1>
+    <p class="lede">{template.description.zh}</p>
+    <p class="tpl-guide-actions"><a class="btn-s primary" href={useHref}>使用模板</a> <a class="btn-s" href={catalogHref}>全部模板</a></p>
+    <h2 id="proves-zh">检查通过说明什么</h2>
+    <p>{guide.proves.zh}</p>
+    <h2 id="setup-zh">配置步骤</h2>
+    <ol>
+      {guide.setup.zh.map((step) => <li>{step}</li>)}
+    </ol>
+    <pre><code>{requestLine}</code></pre>
+    <h2 id="permissions-zh">所需权限</h2>
+    <p>{guide.permissions.zh}</p>
+    <h2 id="network-zh">网络要求</h2>
+    <p>{guide.network.zh}</p>
+    <h2 id="sends-zh">会发送什么</h2>
+    <p>{guide.behavior.zh}</p>
+  </div>
+</Doc>
+
+<style is:global>
+  .doc .tpl-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+</style>

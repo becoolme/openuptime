@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "id": "elasticsearch-cluster-health",
+  "privateReachability": true,
+  "name": {
+    "en": "Elasticsearch cluster health",
+    "zh": "Elasticsearch 集群健康"
+  },
+  "description": {
+    "en": "Read cluster health and fail when its status is red.",
+    "zh": "读取集群健康状态，并在 status 为 red 时判定失败。"
+  },
+  "inputs": [
+    {
+      "key": "baseUrl",
+      "type": "url",
+      "label": {
+        "en": "Elasticsearch base URL",
+        "zh": "Elasticsearch 基础地址"
+      },
+      "required": true,
+      "description": {
+        "en": "For example https://es.example.com:9200.",
+        "zh": "例如 https://es.example.com:9200。"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Cluster name",
+        "zh": "集群名称"
+      },
+      "required": false,
+      "default": "Elasticsearch cluster"
+    },
+    {
+      "key": "apiKey",
+      "type": "secret",
+      "label": {
+        "en": "API key",
+        "zh": "API 密钥"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional Base64-encoded Elasticsearch API-key credential.",
+        "zh": "可选的 Base64 编码 Elasticsearch API Key 凭据。"
+      }
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "jsonAssertions",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} health",
+    "target": "{{baseUrl}}/_cluster/health",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Authorization": "ApiKey {{apiKey}}"
+    },
+    "jsonAssertions": [
+      {
+        "path": "$.status",
+        "op": "not_equals",
+        "value": "red",
+        "type": "string"
+      }
+    ],
+    "tags": [
+      "elasticsearch",
+      "cluster-health"
+    ]
+  }
+}

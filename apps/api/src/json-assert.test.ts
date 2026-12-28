@@ -96,13 +96,31 @@ describe("JSON assertions on probes", () => {
 });
 
 describe("typed JSON assertions", () => {
-  const typed = (path: string, op: "equals" | "not_equals" | "contains", value: string, type: "any" | "string" | "number" | "boolean", body = doc) =>
+  const typed = (path: string, op: "equals" | "not_equals" | "contains", value: string, type: "any" | "string" | "number" | "boolean" | "null", body = doc) =>
     jsonAssertionProblem(body, [{ path, op, value, type }]);
   const strs = JSON.stringify({ code: "200", flag: "true", n: 200, b: true, list: [1, "1"] });
   it("keeps the loose match without a type, so 200 also matches the text \"200\"", () => {
     expect(typed("$.code", "equals", "200", "any", strs)).toBeNull();
     expect(typed("$.n", "equals", "200", "any", strs)).toBeNull();
     expect(typed("$.flag", "equals", "true", "any", strs)).toBeNull();
+  });
+  it("compares null strictly as its own type", () => {
+    const body = JSON.stringify({ missing: null, text: "null", zero: 0, no: false, list: [null, "null"] });
+    expect(typed("$.missing", "equals", "null", "null", body)).toBeNull();
+    expect(typed("$.missing", "equals", "0", "null", body)).toMatch(/to equal null/);
+    expect(typed("$.text", "equals", "null", "null", body)).toMatch(/to equal null/);
+    expect(typed("$.zero", "equals", "null", "null", body)).toMatch(/to equal null/);
+    expect(typed("$.no", "equals", "null", "null", body)).toMatch(/to equal null/);
+    expect(typed("$.list", "contains", "null", "null", body)).toBeNull();
+  });
+  it("redacts expected and actual values on secret-shaped paths", () => {
+    const body = JSON.stringify({ nested: { secret: "response-secret" } });
+    expect(jsonAssertionProblem(body, [{ path: "$.nested.secret", op: "equals", value: "expected-secret" }]))
+      .toBe('Expected JSON $.nested.secret to equal "[redacted]", got "[redacted]"');
+    expect(jsonAssertionProblem(body, [{ path: "$.nested.secret", op: "not_exists", value: "" }]))
+      .toBe('JSON $.nested.secret is present ("[redacted]")');
+    expect(jsonAssertionProblem("{}", [{ path: "$.nested.secret", op: "equals", value: "expected-secret" }]))
+      .toBe('Expected JSON $.nested.secret to equal "[redacted]", got nothing');
   });
   it("tells text, numbers and booleans apart when a type is chosen", () => {
     expect(typed("$.code", "equals", "200", "number", strs)).toBe('Expected JSON $.code to equal number "200", got "200"');
@@ -122,6 +140,7 @@ describe("typed JSON assertions", () => {
   });
   it("accepts the new fields in the schema and rejects a bad status list", () => {
     expect(jsonAssertionsSchema.safeParse([{ path: "$.a", op: "equals", value: "1", type: "number", status: "2xx" }]).success).toBe(true);
+    expect(jsonAssertionsSchema.safeParse([{ path: "$.a", op: "equals", value: "null", type: "null" }]).success).toBe(true);
     expect(jsonAssertionsSchema.safeParse([{ path: "$.a", op: "equals", value: "1", type: "date" }]).success).toBe(false);
     expect(jsonAssertionsSchema.safeParse([{ path: "$.a", op: "exists", status: "ok" }]).success).toBe(false);
     expect(jsonAssertionsSchema.parse([{ path: "$.a", op: "exists", status: "  " }])[0]!.status).toBeUndefined();

@@ -16,7 +16,8 @@ import { readFieldValues } from "./field-changes";
 import { readMetricValues } from "./monitor-metric-schema";
 import { keywordOutcome } from "./keyword";
 import type { ApiFlow, ApiStepResult, CheckDiagnosis, JsonAssertion } from "@openuptime/repo";
-import { bodyExcerpt, classifyError, DIAG_READ_BYTES, keptHeaders, safeHops, secretsOf } from "./diagnosis";
+import { bodyExcerpt, classifyError, DIAG_READ_BYTES, keptHeaders, redactText, safeHops, secretsOf } from "./diagnosis";
+import { RESPONSE_PREVIEW_READ_BYTES, responsePreviewOf, type ResponsePreview } from "./response-preview";
 import type { FetchHop } from "@openuptime/kit/netguard";
 
 export type CheckInput = {
@@ -42,6 +43,8 @@ export type CheckInput = {
   metrics?: import("@openuptime/repo").MonitorMetric[];
   /** http: further requests made after this one, which can use values read from earlier answers */
   apiFlow?: ApiFlow | null;
+  /** http one-shot preview: keep a bounded redacted copy of the response in the outcome without recording it. */
+  captureResponse?: boolean;
   headers?: Record<string, string>;
   /** websocket: text sent once the connection is open; the reply must arrive (and match the keyword, when one is set). */
   wsMessage?: string | null;
@@ -65,6 +68,8 @@ export type CheckOutcome = {
   diagnosis?: CheckDiagnosis;
   /** A multi-step API check: how each request went, in order. */
   steps?: ApiStepResult[];
+  /** A bounded redacted response copy, present only for one-shot previews that reached an HTTP response. */
+  responsePreview?: ResponsePreview;
 };
 
 /** How much of a response is read when looking for a keyword. A larger body is not downloaded further. */
@@ -86,7 +91,14 @@ export async function runCheck(m: CheckInput, repo?: Repo): Promise<CheckOutcome
       case "evm":
       case "solana": return await blockchainCheck(m, started);
       case "domain": return await domainCheck(repo, m);
-      case "http": return m.apiFlow?.steps?.length ? await apiFlowCheck({ ...m, apiFlow: m.apiFlow }, started) : await httpCheck(m, started);
+      case "http": {
+        if (m.apiFlow?.steps?.length) return await apiFlowCheck({ ...m, apiFlow: m.apiFlow }, started);
+        const seen: Seen | undefined = m.captureResponse ? {} : undefined;
+        const outcome = await httpCheck(m, started, seen);
+        return m.captureResponse && seen?.body !== undefined
+          ? { ...outcome, responsePreview: responsePreviewOf(seen.body, secretsOf(m.target, m.headers)) }
+          : outcome;
+      }
       case "dns": return await dnsCheck(m, started);
       case "tcp": return await tcpCheck(m, started);
       case "postgres": return await postgresCheck(m, started);
@@ -168,6 +180,7 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
   // what a failing check keeps: built only on failure, from values with the monitor's own credentials taken out
   const fail = (kind: CheckDiagnosis["kind"], error: string, latencyMs: number, body?: string): CheckOutcome => {
     const secrets = secretsOf(m.target, m.headers);
+    if (seen && body !== undefined) seen.body = body;
     const diagnosis: CheckDiagnosis = { kind, timings: { firstByteMs, totalMs: latencyMs } };
     const redirects = safeHops(hops, secrets);
     if (redirects) diagnosis.redirects = redirects;
@@ -175,7 +188,9 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
     if (kept) diagnosis.headers = kept;
     const excerpt = body != null ? bodyExcerpt(body, secrets) : undefined;
     if (excerpt) diagnosis.body = excerpt;
-    return { ok: false, statusCode: res.status, latencyMs, error, diagnosis };
+    return { ok: false, statusCode: res.status, latencyMs, 
+      // only a preview shows its error to whoever typed the form; the broad patterns would also hide ordinary long URL paths
+      error: m.captureResponse ? redactText(error, secrets) : error, diagnosis };
   };
   // when redirects were followed, say where we ended up: a 404 usually comes from the final hop, not the URL typed
   const where = url !== m.target ? ` at ${url}` : "";
@@ -184,8 +199,9 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
     const got = resolveUrl(res.headers.get("location") ?? "", url);
     const want = resolveUrl(m.expectedLocation, m.target);
     if (got !== want) {
-      await res.body?.cancel();
-      return fail("http", got ? `Redirects to ${got}, expected ${want ?? m.expectedLocation}` : `Expected a redirect to ${want ?? m.expectedLocation}, but there is no Location header`, Date.now() - started);
+      const body = m.captureResponse && m.method !== "HEAD" ? await readCapped(res, RESPONSE_PREVIEW_READ_BYTES).catch(() => undefined) : undefined;
+      if (body === undefined) await res.body?.cancel();
+      return fail("http", got ? `Redirects to ${got}, expected ${want ?? m.expectedLocation}` : `Expected a redirect to ${want ?? m.expectedLocation}, but there is no Location header`, Date.now() - started, body);
     }
   }
   // an assertion with a status list (say 2xx) is skipped for other accepted statuses, whose body has other fields
@@ -204,6 +220,7 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
     if (seen) seen.headers = res.headers;
     return { ok: true, statusCode: res.status, latencyMs };
   }
+  // Capturing a preview must not change what the monitor would have checked: assertions and keywords still see the ordinary cap.
   const body = await readCapped(res, MAX_BODY_BYTES);
   const latencyMs = Date.now() - started;
   if (!statusOk) return fail("http", `Expected ${statusRuleText(m)}, got ${res.status}${where}`, latencyMs, body);

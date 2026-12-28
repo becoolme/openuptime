@@ -2,11 +2,12 @@ import type { CheckInput } from "./checker";
 import { API_FLOW_CAPABILITY } from "./api-flow";
 import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY } from "./field-changes";
 import { HTTP_REQUEST_CAPABILITY } from "./http-request";
-import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, needsAssertV2 } from "./json-assert";
+import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, JSON_ASSERT_V3_CAPABILITY, needsAssertV2, needsAssertV3 } from "./json-assert";
 import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
 import { ICMP_PING_CAPABILITY } from "./ping";
 import { MCP_MONITOR_CAPABILITY } from "./probe-protocol";
 import { MONITOR_METRICS_CAPABILITY } from "./monitor-metric-schema";
+import { HTTP_RESPONSE_PREVIEW_CAPABILITY } from "./response-preview";
 import { STATUS_SPEC_CAPABILITY } from "./status-spec";
 
 /** What a probe says about itself, and what a check needs of it. Shared by the scheduler and the health view. */
@@ -28,7 +29,7 @@ export function parseProbeAdvertisement(value: unknown): ProbeAdvertisement | nu
 
 export type CapabilityNeed = { capability: string; reason: string };
 
-export type CapabilityInput = Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "metrics" | "apiFlow">;
+export type CapabilityInput = Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "metrics" | "apiFlow" | "captureResponse">;
 
 /** What a probe must advertise before it can run this check, with the concise reason an operator sees when it cannot. */
 export function capabilityNeeds(input: CapabilityInput): CapabilityNeed[] {
@@ -40,9 +41,11 @@ export function capabilityNeeds(input: CapabilityInput): CapabilityNeed[] {
   if (input.type === "http" && input.metrics?.length) needs.push({ capability: MONITOR_METRICS_CAPABILITY, reason: "Probe upgrade required for numeric metric readings" });
   if (input.type === "http" && input.jsonAssertions?.length) needs.push({ capability: JSON_ASSERT_CAPABILITY, reason: "Probe upgrade required for JSON assertions" });
   if (input.type === "http" && input.jsonAssertions?.some(needsAssertV2)) needs.push({ capability: JSON_ASSERT_V2_CAPABILITY, reason: "Probe upgrade required for typed JSON assertions and assertions limited to a status" });
+  if (input.type === "http" && input.jsonAssertions?.some(needsAssertV3)) needs.push({ capability: JSON_ASSERT_V3_CAPABILITY, reason: "Probe upgrade required for null JSON assertions" });
   if (input.type === "http" && input.acceptedStatuses) needs.push({ capability: STATUS_SPEC_CAPABILITY, reason: "Probe upgrade required for status lists and ranges" });
   if (input.keyword && isPatternMode(input.keywordMode)) needs.push({ capability: KEYWORD_REGEX_CAPABILITY, reason: "Probe upgrade required for keyword patterns" });
   if (input.type === "http" && input.apiFlow?.steps.length) needs.push({ capability: API_FLOW_CAPABILITY, reason: "Probe upgrade required for multi-step API checks" });
+  if (input.type === "http" && input.captureResponse) needs.push({ capability: HTTP_RESPONSE_PREVIEW_CAPABILITY, reason: "Probe upgrade required for response previews" });
   // A probe offers ping only where it can send ICMP; an old probe and one without permission look the same.
   if (input.type === "ping") needs.push({ capability: ICMP_PING_CAPABILITY, reason: "This probe cannot run ping checks" });
   return needs;

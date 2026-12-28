@@ -203,6 +203,31 @@ describe.skipIf(!url)("outbound private probes", () => {
     expect(projectId).toBeTruthy();
   });
 
+  it("runs an unsaved HTTP preview through an enrolled private probe", async () => {
+    const { call } = await signUp();
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const region = `preview-${suffix}`;
+    const enrolled = await call("POST", "/probes", { name: "Preview network", region });
+    expect(enrolled.status).toBe(201);
+    const token = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+    const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 1, pollMs: 30, log: silent });
+    const started = runner.start();
+    try {
+      await waitFor(async () => (await call("GET", "/probes")).body.enrolled.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+      const before = hits.get("/ok") ?? 0;
+      const preview = await call("POST", "/monitors/http/preview", { target: `${httpBase}/ok`, region });
+      expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+      expect(preview.body).toMatchObject({ ok: true, region, result: { ok: true, statusCode: 200, responsePreview: { body: "ok", truncated: false } } });
+      expect(hits.get("/ok")).toBe(before + 1);
+      const monitors = await call("GET", "/monitors");
+      expect(monitors.body).toEqual([]);
+    } finally {
+      runner.stop();
+      await started;
+    }
+  });
+
   it("keeps spot checks and mixed legacy configurations inside the chosen private regions", async () => {
     const { call, orgId } = await signUp();
     const region = "spot-office";

@@ -24,11 +24,17 @@ const messages = (run: () => unknown) => problems(run).map((entry) => `${entry.p
 
 describe("monitor template catalog", () => {
   it("loads the local examples as valid versioned JSON templates", () => {
-    expect(monitorTemplates.map((template) => template.id).sort()).toEqual(["openuptime-readiness", "spring-boot-actuator-health"]);
+    expect(monitorTemplates.map((template) => template.id).sort()).toEqual([
+      "docker-registry-v2", "elasticsearch-cluster-health", "github-release-tag", "kubernetes-api-readiness",
+      "mcp-server-discovery", "ollama-version", "openai-compatible-models", "openuptime-readiness",
+      "spring-boot-actuator-health", "wordpress-rest-index",
+    ]);
     for (const template of monitorTemplates) {
       expect(template.version).toBe(1);
       expect(template.name.en).toBeTruthy();
       expect(template.name.zh).toBeTruthy();
+      expect(typeof template.privateReachability).toBe("boolean");
+      expect(typeof template.listOnly).toBe("boolean");
       expect(template.inputs.filter((input) => input.type === "secret").every((input) => input.default === undefined)).toBe(true);
       for (const input of template.inputs.filter((input) => input.type === "url" && input.default !== undefined)) {
         const url = new URL(String(input.default));
@@ -36,6 +42,53 @@ describe("monitor template catalog", () => {
         expect(url.password).toBe("");
       }
     }
+  });
+
+
+  it("expands the MCP discovery template as a list-only draft with a typed tool list", () => {
+    const template = byId("mcp-server-discovery");
+    const draft = prepareTemplateDraft(template, {
+      serverUrl: "https://mcp.example.com/mcp",
+      requiredTools: "lookup\nstatus, lookup",
+      accessToken: "fixture-token",
+    });
+    expect(draft.type).toBe("mcp");
+    expect(draft.mcpConfig).toMatchObject({
+      requiredTools: ["lookup", "status"], schemaCheck: false, transport: "auto", listPrompts: false, listResources: false,
+      driftPolicy: "down", oauth: null, toolCall: null,
+    });
+    expect(draft.headers).toEqual({ Authorization: "Bearer fixture-token" });
+    expect(template.listOnly).toBe(true);
+    const discoveryOnly = prepareTemplateDraft(template, { serverUrl: "https://mcp.example.com/mcp" });
+    expect(discoveryOnly.mcpConfig?.requiredTools).toEqual([]);
+    expect(discoveryOnly.headers).toEqual({});
+  });
+
+  it("rejects a list-only MCP template that enables tool calls", () => {
+    const unsafe = copy(byId("mcp-server-discovery"));
+    unsafe.monitor.mcpConfig = { ...(unsafe.monitor.mcpConfig as Record<string, unknown>), toolCall: { enabled: true, name: "write", arguments: {}, assertions: [] } };
+    expect(messages(() => validateTemplateCatalog([unsafe]))).toMatch(/List-only MCP templates cannot enable tool calls/);
+  });
+
+  it("includes conditional array entries only when their boolean input is true", () => {
+    const template = byId("ollama-version");
+    expect(prepareTemplateDraft(template, { baseUrl: "http://ollama.example.com:11434", watchVersion: true }).changePaths).toEqual(["$.version"]);
+    expect(prepareTemplateDraft(template, { baseUrl: "http://ollama.example.com:11434", watchVersion: false }).changePaths).toEqual([]);
+  });
+
+  it("shape-checks conditional entries even when their boolean input defaults to false", () => {
+    const invalid = copy(byId("ollama-version"));
+    invalid.inputs.find((input) => input.key === "watchVersion")!.default = false;
+    invalid.monitor.expectedStatus = [{ $when: "watchVersion", $value: "{{baseUrl}}" }];
+    expect(messages(() => validateTemplateCatalog([invalid]))).toMatch(/expectedStatus/);
+  });
+
+  it("requires a string-list input to fill a whole field and keeps its values bounded", () => {
+    const template = byId("mcp-server-discovery");
+    const embedded = copy(template);
+    embedded.monitor.tags = ["mcp", "{{requiredTools}}"];
+    expect(messages(() => validateTemplateCatalog([embedded]))).toMatch(/must fill a whole non-array field/);
+    expect(messages(() => prepareTemplateDraft(template, { serverUrl: "https://mcp.example.com/mcp", requiredTools: Array.from({ length: 101 }, (_, i) => `tool${i}`).join("\n") }))).toMatch(/at most 100 items/);
   });
 
   it("expands OpenUptime readiness with defaults into an ordinary independent create draft", () => {
@@ -65,6 +118,14 @@ describe("monitor template catalog", () => {
     const invalid = copy(template);
     invalid.monitor.headers = { "Bad name": "{{accessToken}}" };
     expect(messages(() => validateTemplateCatalog([invalid]))).toMatch(/header/i);
+  });
+
+  it("accepts a base URL with or without a trailing slash", () => {
+    for (const baseUrl of ["https://blog.example.com", "https://blog.example.com/", "https://blog.example.com//"]) {
+      expect(prepareTemplateDraft(byId("wordpress-rest-index"), { baseUrl }).target).toBe("https://blog.example.com/wp-json/");
+    }
+    // an address that fills the whole field is left as typed
+    expect(prepareTemplateDraft(byId("mcp-server-discovery"), { serverUrl: "https://mcp.example.com/" }).target).toBe("https://mcp.example.com/");
   });
 
   it("requires missing inputs, including a required secret", () => {

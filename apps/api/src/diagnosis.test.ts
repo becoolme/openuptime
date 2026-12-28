@@ -38,6 +38,11 @@ describe("redaction", () => {
     expect(out).toContain('"user":"ann"');
     expect(out).toContain('"statusCode":500');
   });
+  it("handles a long response without an address-shaped quadratic scan", () => {
+    const started = Date.now();
+    expect(redactText("x".repeat(32 * 1024))).toBe("[redacted]");
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
   it("turns an HTML error page into its text and caps the length", () => {
     const page = `<!doctype html><html><head><style>body{}</style><script>var key="x"</script><title>502</title></head><body><h1>Bad gateway</h1><p>Upstream &amp; origin unreachable</p></body></html>`;
     expect(bodyExcerpt(page)).toBe("502 Bad gateway Upstream & origin unreachable");

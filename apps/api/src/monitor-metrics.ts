@@ -110,16 +110,18 @@ const threshold = (event: MetricAlertEvent) => withUnit(event.threshold, event.m
 export function metricAlertNotice(event: MetricAlertEvent, deliveryId: string): Notice {
   const triggered = event.kind === "monitor.metric";
   const above = event.direction === "above";
+  // "auto" means the scheduler's own location, which has no name a reader would know
+  const place = event.region === "auto" ? "" : " in {region}";
   return {
     kind: event.kind,
     monitor: event.monitor,
     emoji: triggered ? "⚠️" : "🟢",
     title: triggered ? (above ? "{name}: {metric} is at or above the threshold" : "{name}: {metric} is at or below the threshold") : "{name}: {metric} recovered",
-    body: triggered ? (above ? "The reading is {value}, at or above the {threshold} threshold in {region}." : "The reading is {value}, at or below the {threshold} threshold in {region}.")
-      : (above ? "The reading is back to {value}, below the {threshold} threshold in {region}." : "The reading is back to {value}, above the {threshold} threshold in {region}."),
+    body: triggered ? (above ? `The reading is {value}, at or above the {threshold} threshold${place}.` : `The reading is {value}, at or below the {threshold} threshold${place}.`)
+      : (above ? `The reading is back to {value}, below the {threshold} threshold${place}.` : `The reading is back to {value}, above the {threshold} threshold${place}.`),
     vars: { name: event.monitor.name, metric: event.metric.name, value: reading(event), threshold: threshold(event), region: event.region },
     badge: triggered ? { label: "Metric threshold", tone: "warn" } : { label: "Recovered", tone: "up" },
-    rows: [["Current", reading(event)], ["Threshold", threshold(event)], ["Region", event.region]],
+    rows: [["Current", reading(event)], ["Threshold", threshold(event)], ...(place ? [["Region", event.region] as [string, string]] : [])],
     cta: "View monitor",
     url: `${appUrl().replace(/\/+$/, "")}/app/monitors/${event.monitor.id}`,
     data: { metric: event.metric, region: event.region, direction: event.direction, value: event.value, threshold: event.threshold, consecutive: event.consecutive, recovery: event.recovery, active: triggered },

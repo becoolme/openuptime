@@ -1,6 +1,7 @@
 {
   "version": 1,
   "id": "spring-boot-actuator-health",
+  "privateReachability": true,
   "name": {
     "en": "Spring Boot Actuator health",
     "zh": "Spring Boot Actuator 健康检查"
@@ -17,11 +18,11 @@
         "en": "Health endpoint",
         "zh": "健康端点"
       },
+      "required": true,
       "description": {
         "en": "For example https://api.example.com/actuator/health.",
         "zh": "例如 https://api.example.com/actuator/health。"
-      },
-      "required": true
+      }
     },
     {
       "key": "serviceName",
@@ -40,11 +41,11 @@
         "en": "Bearer token",
         "zh": "Bearer 令牌"
       },
+      "required": false,
       "description": {
         "en": "Optional token for a protected endpoint. It is never put in a shareable link.",
         "zh": "受保护端点的可选令牌，绝不会放入可分享链接。"
-      },
-      "required": false
+      }
     }
   ],
   "supportedSettings": [

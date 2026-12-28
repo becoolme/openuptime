@@ -161,7 +161,9 @@ describe.skipIf(!url)("monitor metric readings and threshold alerts", () => {
     expect(messages.map(message => message.kind)).toEqual(["monitor.metric"]);
     const history = await db.repo.metricHistory(org, m.id, null, { days: 1 });
     expect(history?.points.map(point => point.values?.["$.depth"])).toEqual([120, null, null, null, 80]);
-  });  it("removes metric readings with the workspace raw-check retention", async () => {
+  });
+
+  it("removes metric readings with the workspace raw-check retention", async () => {
     const m = await monitor([{ path: "$.depth", name: "Queue depth" }]);
     await db.query("insert into workspace_setting (organization_id,check_retention_days) values ($1,1) on conflict (organization_id) do update set check_retention_days=1", [org]);
     await db.query(`insert into check_result (monitor_id,region,ok,metrics,checked_at) values ($1,'auto',true,'{"$.depth":1}'::jsonb,now()-interval '2 days')`, [m.id]);
