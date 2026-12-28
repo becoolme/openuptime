@@ -46,7 +46,7 @@ const httpPreviewSchema = z.object({
   keywordMode: fields.keywordMode.default("contains"),
   jsonAssertions: fields.jsonAssertions.default([]),
   region: z.string().regex(REGION_ID).default(AUTO).describe("Region to run the single GET from; auto uses this deployment."),
-});
+}).strict();
 
 const IMPORT_MAX = 500;
 export const sourceSchema = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._:-]+$/);

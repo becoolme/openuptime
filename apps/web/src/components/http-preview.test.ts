@@ -1,8 +1,12 @@
-import { createElement } from "react";
+// @vitest-environment jsdom
+import { act, createElement } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
-import { describe, expect, it } from "vitest";
-import { parsePath } from "../../../api/src/json-assert";
+import { describe, expect, it, vi } from "vitest";
+import { jsonAssertionProblem, parsePath } from "../../../api/src/json-assert";
 import { assertionForPick, finishHttpPreview, HttpResponsePicker, httpPreviewKey, jsonPathFor, visibleHttpPreview, type HttpPreviewInput } from "./HttpPreview";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 const input: HttpPreviewInput = {
   target: "https://example.com/api", headers: { "x-one": "1" }, region: "auto", timeoutMs: 10000,
@@ -31,18 +35,32 @@ describe("HTTP response preview helpers", () => {
     expect(assertionForPick("$.deleted", null)).toEqual({ path: "$.deleted", op: "equals", value: "null", type: "null" });
   });
 
-  it("does not write oversized object values into an equality assertion", () => {
-    const rule = assertionForPick("$.text", "x".repeat(501));
-    expect(rule).toEqual({ path: "$.text", op: "exists", value: "" });
+  it("makes object and array equality rules the checker can evaluate", () => {
+    const body = JSON.stringify({ data: { nested: { a: 1 }, list: ["x", 2] } });
+    const objectRule = assertionForPick("$.data.nested", { a: 1 });
+    const arrayRule = assertionForPick("$.data.list", ["x", 2]);
+    expect(objectRule).toEqual({ path: "$.data.nested", op: "equals", value: '{"a":1}' });
+    expect(arrayRule).toEqual({ path: "$.data.list", op: "equals", value: '["x",2]' });
+    expect(jsonAssertionProblem(body, [objectRule, arrayRule])).toBeNull();
   });
 
-  it("hides a result when the request inputs change", () => {
+  it("does not write oversized object values into an equality assertion", () => {
+    const rule = assertionForPick("$.data", { text: "x".repeat(501) });
+    expect(rule).toEqual({ path: "$.data", op: "exists", value: "" });
+  });
+
+  it("hides a result when the target, headers or region change", () => {
     const first = httpPreviewKey(input);
-    const changed = httpPreviewKey({ ...input, target: "https://example.com/other" });
-    expect(first).not.toBe(changed);
-    const done = finishHttpPreview({ key: first, request: 1 }, 1, first, "answer")!;
-    expect(visibleHttpPreview(done, first)).toBe("answer");
-    expect(visibleHttpPreview(done, changed)).toBeNull();
+    for (const changed of [
+      httpPreviewKey({ ...input, target: "https://example.com/other" }),
+      httpPreviewKey({ ...input, headers: { "x-one": "2" } }),
+      httpPreviewKey({ ...input, region: "eu-central" }),
+    ]) {
+      expect(first).not.toBe(changed);
+      const done = finishHttpPreview({ key: first, request: 1 }, 1, first, "answer")!;
+      expect(visibleHttpPreview(done, first)).toBe("answer");
+      expect(visibleHttpPreview(done, changed)).toBeNull();
+    }
   });
 
   it("ignores an older response after a newer request starts", () => {
@@ -71,5 +89,35 @@ describe("HTTP response preview helpers", () => {
     }));
     expect(html).toContain("$.data.items[0].status");
     expect(html).toContain("Redacted values cannot be picked");
+  });
+
+  it("selects a nested array item and sends it to the assertion and change actions", async () => {
+    const onAssert = vi.fn();
+    const onWatch = vi.fn();
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const click = async (el: Element) => act(async () => {
+      el.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    const buttonText = (text: string) => Array.from(host.querySelectorAll("button")).find((button) => button.textContent === text);
+    const pick = () => Array.from(host.querySelectorAll("button")).find((button) => button.getAttribute("aria-label") === "Pick JSON value $.data.items[0].status");
+    try {
+      await act(async () => root.render(createElement(HttpResponsePicker, {
+        body: JSON.stringify({ data: { items: [{ status: "ok", token: "[redacted]" }] } }), truncated: false, onAssert, onWatch,
+      })));
+      expect(pick()).toBeTruthy();
+      await click(pick()!);
+      expect(host.textContent).toContain("$.data.items[0].status");
+      await click(buttonText("Assert")!);
+      expect(onAssert).toHaveBeenCalledWith({ path: "$.data.items[0].status", value: "ok" });
+
+      await click(pick()!);
+      await click(buttonText("Notify on change")!);
+      expect(onWatch).toHaveBeenCalledWith({ path: "$.data.items[0].status", value: "ok" });
+    } finally {
+      await act(async () => root.unmount());
+      host.remove();
+    }
   });
 });

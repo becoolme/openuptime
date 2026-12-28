@@ -50,7 +50,7 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
     <h2 id="json">For JSON APIs: assertions</h2>
     <p>Under <strong>JSON assertions (optional)</strong>, add up to 10 rules. Each reads a value with a path such as <code>$.data.items[0].status</code> and compares it with <code>equals</code>, <code>not_equals</code>, <code>contains</code>, <code>exists</code>, <code>not_exists</code>, <code>greater_than</code> or <code>less_than</code>. Numbers, true, false and null compare as typed. Every rule must hold for the check to pass. The same monitor over the API:</p>
     <pre><code set:text={monitor} /></pre>
-    <p>When a rule fails, the check reports the first one that did not hold, for example <code>Expected JSON $.data.status to equal "ok", got "degraded"</code>, so the incident tells you what broke before you open a log. Values are written as text, as in <code>"1000"</code>, and compared by type.</p>
+    <p>When a rule fails, the check reports the first one that did not hold, for example <code>Expected JSON $.data.status to equal "ok", got "degraded"</code>, so the incident tells you what broke before you open a log. Values are written as text, as in <code>"1000"</code>, and compared by type. Expected and actual values on secret-looking paths are redacted.</p>
     <p>For a GET monitor, use <strong>Test</strong> in the monitor form to run one unsaved request from the first selected region. The answer shows the status, latency and a bounded redacted body. In a complete JSON answer, select a nested field or array item and choose <strong>Assert</strong> or <strong>Notify on change</strong> to add an editable rule with the value's JSON type. Changing the URL, headers or region invalidates the displayed answer.</p>
 
     <h2 id="field-changes">Notify when a field changes</h2>
@@ -93,7 +93,7 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
     <h2 id="json-zh">JSON API：断言</h2>
     <p>在 <strong>JSON 断言（可选）</strong>中最多添加 10 条规则。每条用 <code>$.data.items[0].status</code> 这样的路径读取一个值，再用 <code>equals</code>、<code>not_equals</code>、<code>contains</code>、<code>exists</code>、<code>not_exists</code>、<code>greater_than</code> 或 <code>less_than</code> 比较。数字、true、false 和 null 按类型比较。所有规则都成立，检测才算通过。通过 API 创建同样的监控：</p>
     <pre><code set:text={monitor} /></pre>
-    <p>规则失败时，检测会报告第一条不成立的规则，例如 <code>Expected JSON $.data.status to equal "ok", got "degraded"</code>，你在打开日志之前就能从事件里看出哪里坏了。期望值以文本形式填写，如 <code>"1000"</code>，比较时按类型进行。</p>
+    <p>规则失败时，检测会报告第一条不成立的规则，例如 <code>Expected JSON $.data.status to equal "ok", got "degraded"</code>，你在打开日志之前就能从事件里看出哪里坏了。期望值以文本形式填写，如 <code>"1000"</code>，比较时按类型进行。疑似密钥路径上的期望值和实际值会被脱敏。</p>
     <p>GET 监控可以在表单中使用<strong>测试</strong>，从第一个所选区域执行一次未保存的请求。结果会显示状态码、延迟和有长度限制且已脱敏的响应体。完整的 JSON 响应中可以选择嵌套字段或数组项，再点击<strong>断言</strong>或<strong>变化时通知</strong>，生成保留该值 JSON 类型的可编辑规则。修改 URL、请求头或区域后，已显示的结果会失效。</p>
 
     <h2 id="field-changes-zh">字段变化时提醒</h2>

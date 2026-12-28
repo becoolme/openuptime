@@ -90,9 +90,13 @@ describe.skipIf(!url)("HTTP monitor preview", () => {
         notifications: await count(db, `select count(*)::int as n from mcp_alert_outbox where organization_id = $1`, [orgId]),
         credits: spentByOrg.get(orgId) ?? 0,
       };
+      const rejected = await preview(owner.call, { target: `${base}/json`, method: "POST", requestBody: "must-not-be-sent", region: "auto" });
+      expect(rejected.status).toBe(400);
+      expect(hits.length).toBe(beforeHits);
+
       const secret = "fixture-secret-value";
       const r = await preview(owner.call, {
-        target: `${base}/json`, method: "POST", requestBody: "must-not-be-sent", region: "auto",
+        target: `${base}/json`, region: "auto",
         headers: { Authorization: `Bearer ${secret}` },
         jsonAssertions: [
           { path: "$.nested.ok", op: "equals", value: "false", type: "boolean" },
@@ -127,6 +131,16 @@ describe.skipIf(!url)("HTTP monitor preview", () => {
       expect(wrongNull.status).toBe(200);
       expect(wrongNull.body.result).toMatchObject({ ok: false, statusCode: 200 });
       expect(wrongNull.body.result.error).toContain("null");
+
+      const secretFailure = await preview(owner.call, {
+        target: `${base}/json`, region: "auto",
+        jsonAssertions: [{ path: "$.nested.secret", op: "equals", value: "expected-secret" }],
+      });
+      expect(secretFailure.status).toBe(200);
+      expect(secretFailure.body.result.ok).toBe(false);
+      expect(secretFailure.body.result.error).toContain("[redacted]");
+      expect(JSON.stringify(secretFailure.body)).not.toContain("nested-secret");
+      expect(JSON.stringify(secretFailure.body)).not.toContain("expected-secret");
     } finally {
       await db.close(1);
     }
@@ -231,6 +245,17 @@ describe.skipIf(!url)("HTTP monitor preview", () => {
       vi.unstubAllGlobals();
     }
     expect(spentByOrg.get(orgId)).toBe(credits + 1);
+  });
+
+  it("refuses an exhausted credit allowance before the target is requested", async () => {
+    const owner = await signedIn();
+    const orgId = (await owner.call("GET", "/me")).body.organization.id as string;
+    spentByOrg.set(orgId, 1000);
+    const beforeHits = hits.length;
+    const refused = await preview(owner.call, { target: `${base}/json`, region: "auto" });
+    expect(refused).toMatchObject({ status: 402, body: { code: "credits_exhausted" } });
+    expect(hits.length).toBe(beforeHits);
+    expect(spentByOrg.get(orgId)).toBe(1000);
   });
 
   it("rate limits previews in the manual-check allowance before spending more credits", async () => {

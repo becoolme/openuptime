@@ -316,6 +316,16 @@ describe("HTTP response previews", () => {
     expect(r.responsePreview!.body).not.toContain("server-token");
   });
 
+  it("redacts request credentials echoed by an assertion failure", async () => {
+    const r = await check("/json", {
+      headers: { authorization: "Bearer server-token" },
+      jsonAssertions: [{ path: "$.message", op: "equals", value: "something else" }],
+    });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("[redacted]");
+    expect(r.error).not.toContain("server-token");
+  });
+
   it("marks a long response truncated and keeps the stored copy bounded", async () => {
     const r = await check("/big");
     expect(r.responsePreview!.truncated).toBe(true);

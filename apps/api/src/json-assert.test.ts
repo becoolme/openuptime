@@ -113,6 +113,13 @@ describe("typed JSON assertions", () => {
     expect(typed("$.no", "equals", "null", "null", body)).toMatch(/to equal null/);
     expect(typed("$.list", "contains", "null", "null", body)).toBeNull();
   });
+  it("redacts expected and actual values on secret-shaped paths", () => {
+    const body = JSON.stringify({ nested: { secret: "response-secret" } });
+    expect(jsonAssertionProblem(body, [{ path: "$.nested.secret", op: "equals", value: "expected-secret" }]))
+      .toBe('Expected JSON $.nested.secret to equal "[redacted]", got "[redacted]"');
+    expect(jsonAssertionProblem(body, [{ path: "$.nested.secret", op: "not_exists", value: "" }]))
+      .toBe('JSON $.nested.secret is present ("[redacted]")');
+  });
   it("tells text, numbers and booleans apart when a type is chosen", () => {
     expect(typed("$.code", "equals", "200", "number", strs)).toBe('Expected JSON $.code to equal number "200", got "200"');
     expect(typed("$.n", "equals", "200", "string", strs)).toMatch(/to equal string/);

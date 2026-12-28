@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { JsonAssertion } from "@openuptime/repo";
+import { isSecretFieldPath } from "./diagnosis";
 import { parseStatusSpec, statusAccepted } from "./status-spec";
 /**
  * Assertions on a JSON response body: a path into the document, a comparison and a value. Paths are read by a small
@@ -100,7 +101,11 @@ function same(actual: unknown, want: string, type: string = "any"): boolean {
   try { return JSON.stringify(actual) === JSON.stringify(JSON.parse(want)); } catch { return false; }
 }
 
-const show = (v: unknown) => { const s = v === MISSING ? "nothing" : JSON.stringify(v); return s.length > 80 ? s.slice(0, 77) + "..." : s; };
+const show = (v: unknown, hide = false) => {
+  if (hide) return '"[redacted]"';
+  const s = v === MISSING ? "nothing" : JSON.stringify(v);
+  return s.length > 80 ? s.slice(0, 77) + "..." : s;
+};
 
 /** The assertions that apply to a response with this status: those without a `status` list, and those whose list matches. */
 export function assertionsForStatus(assertions: JsonAssertion[], status: number): JsonAssertion[] {
@@ -135,11 +140,12 @@ export function jsonAssertionProblem(body: string, assertions: JsonAssertion[]):
       }
     }
     if (!ok) {
+      const hidden = isSecretFieldPath(a.path);
       if (a.op === "exists") return `JSON ${a.path} is missing`;
-      if (a.op === "not_exists") return `JSON ${a.path} is present (${show(got)})`;
+      if (a.op === "not_exists") return `JSON ${a.path} is present (${show(got, hidden)})`;
       const words = { equals: "to equal", not_equals: "not to equal", contains: "to contain", greater_than: "to be greater than", less_than: "to be less than" }[a.op];
       const typed = a.type && a.type !== "any" ? `${a.type} ` : "";
-      return `Expected JSON ${a.path} ${words} ${typed}${JSON.stringify(a.value)}, got ${show(got)}`;
+      return `Expected JSON ${a.path} ${words} ${typed}${hidden ? '"[redacted]"' : JSON.stringify(a.value)}, got ${show(got, hidden)}`;
     }
   }
   return null;

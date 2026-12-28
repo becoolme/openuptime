@@ -15,7 +15,7 @@ import { statusAccepted, statusRule, statusRuleText } from "./status-spec";
 import { readFieldValues } from "./field-changes";
 import { keywordOutcome } from "./keyword";
 import type { ApiFlow, ApiStepResult, CheckDiagnosis, JsonAssertion } from "@openuptime/repo";
-import { bodyExcerpt, classifyError, DIAG_READ_BYTES, keptHeaders, safeHops, secretsOf } from "./diagnosis";
+import { bodyExcerpt, classifyError, DIAG_READ_BYTES, keptHeaders, redactText, safeHops, secretsOf } from "./diagnosis";
 import { RESPONSE_PREVIEW_READ_BYTES, responsePreviewOf, type ResponsePreview } from "./response-preview";
 import type { FetchHop } from "@openuptime/kit/netguard";
 
@@ -184,7 +184,7 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
     if (kept) diagnosis.headers = kept;
     const excerpt = body != null ? bodyExcerpt(body, secrets) : undefined;
     if (excerpt) diagnosis.body = excerpt;
-    return { ok: false, statusCode: res.status, latencyMs, error, diagnosis };
+    return { ok: false, statusCode: res.status, latencyMs, error: redactText(error, secrets), diagnosis };
   };
   // when redirects were followed, say where we ended up: a 404 usually comes from the final hop, not the URL typed
   const where = url !== m.target ? ` at ${url}` : "";
