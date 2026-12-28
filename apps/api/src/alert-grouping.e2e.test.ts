@@ -2,6 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { and, createDb, createRepo, eq, migrate, schema, inArray } from "@openuptime/db-pg";
 import type { Monitor } from "@openuptime/repo";
 import { GROUP_RECOVERY_KIND, GROUP_UPDATE_KIND, dispatchAlert, flushAlertGroups, planAlertGroupFlush, retryDeliveries } from "./alerts";
+import { inboundAlertEvent } from "./inbound";
 import { configureEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
 import { checkOne, resolveIncident } from "./scheduler";
@@ -620,5 +621,106 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     } finally {
       await db2.$client.end();
     }
+  });
+
+  /** An external alert that has been sent through its source's channels. */
+  async function inboundFailure(orgId: string, projectId: string, channelIds: string[], identity: string) {
+    const integration = await repo.createInboundIntegration(orgId, projectId, {
+      source: "generic", name: `${identity} source`, channelIds, tokenHash: crypto.randomUUID(), tokenHint: "oui_test",
+    });
+    const at = (state: "firing" | "resolved") => ({
+      identity, state, startsAt: new Date("2026-12-01T10:00:00Z"), endsAt: state === "resolved" ? new Date() : null,
+      eventAt: new Date(), summary: `${identity} is failing`, labels: {},
+    });
+    const post = async (state: "firing" | "resolved") => {
+      const alert = at(state);
+      const t = (await repo.recordInboundAlert(integration, alert, { suppressed: false }))!;
+      if (t.notify && t.incident) await dispatchAlert(repo, orgId, inboundAlertEvent(integration, alert, t.incident, t.notify), channelIds);
+      return t;
+    };
+    return { integration, post, incidentId: (await post("firing")).incident!.id };
+  }
+  const maintenance = (orgId: string, projectId: string) => db.insert(schema.maintenanceWindow).values({
+    organizationId: orgId, projectId, name: "Deploy", startsAt: new Date(Date.now() - 60_000), endsAt: new Date(Date.now() + 3600_000),
+  });
+
+  it.each([
+    ["revoked", (orgId: string, id: string) => repo.revokeInboundIntegration(orgId, id, null)],
+    ["deleted", (orgId: string, id: string) => repo.deleteInboundIntegration(orgId, id, null)],
+    ["paused", (orgId: string, id: string) => repo.updateInboundIntegration(orgId, id, null, { enabled: false })],
+    ["moved to another channel", (orgId: string, id: string) => repo.updateInboundIntegration(orgId, id, null, { channelIds: [crypto.randomUUID()] })],
+  ])("leaves out an inbound alert whose source was %s, in a new summary and in a retry", async (_, change) => {
+    for (const queuedBefore of [false, true]) {
+      const { orgId, projectId, channelIds } = await setup();
+      const site = await openFailure(orgId, projectId, "Site");
+      await dispatchAlert(repo, orgId, site.ev);
+      const external = await inboundFailure(orgId, projectId, channelIds, "Queue");
+      if (queuedBefore) expect((await queuedSummary(orgId))[0].groupMessage).toContain("2 still failing");
+      await change(orgId, external.integration.id);
+      const before = sent.length;
+      if (queuedBefore) await retryDeliveries(repo, 10);
+      else {
+        // something new to say, so a summary is due without the external alert
+        await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, "Shop")).ev);
+        await makeDue(orgId);
+        await flushAlertGroups(repo, unmetered, 10);
+      }
+      expect(sent).toHaveLength(before + 1);
+      expect(sent.at(-1)!.text).toContain(`${queuedBefore ? 1 : 2} still failing`);
+      expect(sent.at(-1)!.text).not.toContain("Queue");
+      expect(sent.at(-1)!.text).not.toContain(external.incidentId);
+    }
+  });
+
+  it("ends a group quietly when its only alert came from a source that was revoked", async () => {
+    const { orgId, projectId, channelIds } = await setup({ repeat: null });
+    const external = await inboundFailure(orgId, projectId, channelIds, "Queue");
+    expect(sent).toHaveLength(1);
+    await repo.revokeInboundIntegration(orgId, external.integration.id, null);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(1);
+    expect((await groupsOf(orgId))[0].status).toBe("resolved");
+  });
+
+  it("still reports the recovery of an inbound alert in the summary", async () => {
+    const { orgId, projectId, channelIds } = await setup();
+    const external = await inboundFailure(orgId, projectId, channelIds, "Queue");
+    await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, "Site")).ev);
+    await external.post("resolved");
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("1 still failing");
+    expect(sent.at(-1)!.text).toContain("Recovered: ");
+    // the source's own delivery history lists the summary, once
+    const rows = await repo.inboundIntegrationDeliveries(orgId, external.integration.id, [projectId], 20);
+    expect(rows.map((r) => r.kind).sort()).toEqual([GROUP_UPDATE_KIND, "incident.opened"].sort());
+    expect(await repo.inboundIntegrationDeliveries(orgId, external.integration.id, [crypto.randomUUID()], 20)).toEqual([]);
+  });
+
+  it("holds a summary with an inbound alert until project-wide maintenance ends, without staying busy", async () => {
+    const { orgId, projectId, channelIds } = await setup();
+    await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, "Site")).ev);
+    await inboundFailure(orgId, projectId, channelIds, "Queue");
+    await maintenance(orgId, projectId);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(1);
+    expect((await groupsOf(orgId))[0].status).toBe("active");
+    await db.update(schema.maintenanceWindow).set({ endsAt: new Date(Date.now() - 1000) }).where(eq(schema.maintenanceWindow.organizationId, orgId));
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(2);
+    expect(sent.at(-1)!.text).toContain("2 still failing");
+  });
+
+  it("leaves an inbound alert out of a summary retried during project-wide maintenance", async () => {
+    const { orgId, projectId, channelIds } = await setup();
+    await dispatchAlert(repo, orgId, (await openFailure(orgId, projectId, "Site")).ev);
+    const external = await inboundFailure(orgId, projectId, channelIds, "Queue");
+    await queuedSummary(orgId);
+    await maintenance(orgId, projectId);
+    await retryDeliveries(repo, 10);
+    expect(sent).toHaveLength(2);
+    expect(sent.at(-1)!.text).toContain("1 still failing");
+    expect(sent.at(-1)!.text).not.toContain(external.incidentId);
   });
 });

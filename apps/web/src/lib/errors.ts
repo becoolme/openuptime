@@ -18,7 +18,7 @@ const BY_CODE: Record<string, string> = {
   unknown_channel: "One of the selected alert channels is not available.",
   browser_push_not_configured: "Browser notifications are not configured on this deployment.",
   push_not_configured: "Push notifications are not configured on this deployment.",
-  channel_in_use: "This channel is still used by a monitor or alert rule.",
+  channel_in_use: "This channel is still used by a monitor, inbound alert source or alert rule.",
   server_limit: "You have reached your plan's server limit. Remove a server or upgrade your plan.",
   invalid_key: "That server key is invalid.",
   branding_not_allowed: "Your plan cannot hide the OpenUptime branding.",

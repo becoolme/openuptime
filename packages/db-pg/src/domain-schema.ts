@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, RedactedFieldChange, ServerAlertMetric } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, InboundSource, RedactedFieldChange, ServerAlertMetric } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = pgEnum("monitor_type", ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]);
@@ -443,6 +443,65 @@ export const alertDelivery = pgTable(
     index("alert_delivery_status_idx").on(t.status, t.claimedAt),
     index("alert_delivery_incident_idx").on(t.incidentId),
     foreignKey({ name: "alert_delivery_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** A project-scoped inbound alert source. Its credential is stored only as a SHA-256 hash and can be rotated or revoked. */
+export const inboundIntegration = pgTable(
+  "inbound_integration",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: requiredProjectRef(),
+    name: text("name").notNull(),
+    /** Which webhook format this credential accepts; a token never authorizes another source. */
+    source: text("source").$type<InboundSource>().notNull(),
+    /** Channels selected by an operator; a payload cannot add or change them. */
+    channelIds: uuid("channel_ids").array().notNull().default([]),
+    tokenHash: text("token_hash").notNull(),
+    /** A short non-secret hint so operators can tell credentials apart without viewing them. */
+    tokenHint: text("token_hint").notNull().default(""),
+    enabled: boolean("enabled").notNull().default(true),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    lastEventAt: timestamp("last_event_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("inbound_integration_token_hash_idx").on(t.tokenHash),
+    index("inbound_integration_org_project_idx").on(t.organizationId, t.projectId),
+    foreignKey({ name: "inbound_integration_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Current state of one external alert identity, linked to the internal incident of its latest occurrence. */
+export const inboundAlert = pgTable(
+  "inbound_alert",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: requiredProjectRef(),
+    integrationId: uuid("integration_id").notNull().references(() => inboundIntegration.id, { onDelete: "cascade" }),
+    source: text("source").$type<InboundSource>().notNull(),
+    identity: text("identity").notNull(),
+    state: text("state").$type<"firing" | "resolved">().notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
+    summary: text("summary").notNull().default(""),
+    labels: jsonb("labels").$type<Record<string, string>>().notNull().default({}),
+    lastEventAt: timestamp("last_event_at", { withTimezone: true }).notNull(),
+    /** The internal incident of the latest fired occurrence, kept for inspection and delivery retries. */
+    incidentId: uuid("incident_id").references(() => incident.id, { onDelete: "set null" }),
+    /** Maintenance held back the opening of the current occurrence: the first repeat after the window sends it. */
+    openingSuppressed: boolean("opening_suppressed").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("inbound_alert_identity_idx").on(t.integrationId, t.identity),
+    index("inbound_alert_org_project_idx").on(t.organizationId, t.projectId),
+    index("inbound_alert_incident_idx").on(t.incidentId),
+    foreignKey({ name: "inbound_alert_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
   ],
 );
 

@@ -17,6 +17,10 @@ import {
   type AlertChannel,
   ROLLUP_RETENTION_DAYS,
   type AlertDelivery,
+  type InboundAlertTransition,
+  type InboundIntegrationPatch,
+  type NewInboundIntegration,
+  type NormalizedInboundAlert,
   type FalseAlarmResult,
   type DeliveryRetry,
   type EscalationDue,
@@ -40,7 +44,7 @@ import {
   type FieldChangeEvent,
   type ServerMetricReading,
 } from "@openuptime/repo";
-import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DbExecutor } from "./client";
 import * as schema from "./schema";
 import { coverageTime, recordHeartbeatObservation, recordObservation, timeCoverage } from "./coverage";
@@ -183,6 +187,43 @@ export function createRepo(db: DbExecutor): Repo {
     where gm.group_id = alert_group.id and gm.cycle = alert_group.cycle
       and ((gm.active and (gi.id is null or gi.resolved_at is not null))
         or (not gm.active and gm.notified_active and (gi.id is null or gi.resolved_at is null))))`;
+
+  /** The group lists an external alert and its project is under maintenance: its summaries wait for the window to end. */
+  const groupHeldByMaintenance = sql`(exists (
+    select 1 from maintenance_window hw where hw.organization_id = alert_group.organization_id and hw.project_id = alert_group.project_id
+      and hw.starts_at <= now() and hw.ends_at >= now() and cardinality(hw.monitor_ids) = 0)
+    and exists (
+      select 1 from alert_group_member hm join incident hi on hi.id = hm.incident_id
+      where hm.group_id = alert_group.id and hm.cycle = alert_group.cycle and hi.evaluation_note like 'inbound:%'))`;
+
+  /** A source that can no longer report a recovery must not leave its incidents open, or its alerts in a group's summaries. */
+  async function closeInboundAlerts(tx: Tx, integrationId: string, body: string) {
+    const now = new Date();
+    const a = schema.inboundAlert;
+    const g = schema.alertGroup;
+    const m = schema.alertGroupMember;
+    const incidents = (await tx.select({ id: a.incidentId }).from(a).where(eq(a.integrationId, integrationId)))
+      .flatMap((r) => (r.id ? [r.id] : []));
+    await tx.update(a).set({ state: "resolved", endsAt: now, openingSuppressed: false, updatedAt: now })
+      .where(and(eq(a.integrationId, integrationId), eq(a.state, "firing")));
+    if (!incidents.length) return;
+    // the group first, as everything else that changes members does; its next flush closes it when nothing is left
+    const members = await tx.select({ id: m.id, groupId: m.groupId }).from(m).where(inArray(m.incidentId, incidents));
+    if (members.length) {
+      await tx.update(g).set({ nextUpdateAt: sql`coalesce(${g.nextUpdateAt}, now())`, updatedAt: now })
+        .where(and(inArray(g.id, [...new Set(members.map((r) => r.groupId))]), eq(g.status, "active")));
+      await tx.update(m).set({ active: false, notifiedActive: false, updatedAt: now }).where(inArray(m.id, members.map((r) => r.id)));
+    }
+    const closed = await tx.update(schema.incident)
+      .set({ status: "resolved", resolvedAt: now, nextReminderAt: null, nextEscalationAt: null })
+      .where(and(inArray(schema.incident.id, incidents), isNull(schema.incident.resolvedAt)))
+      .returning({ id: schema.incident.id });
+    if (closed.length) {
+      await tx.insert(schema.incidentUpdate).values(closed.map((i) => ({
+        incidentId: i.id, status: "resolved" as const, body, visibility: "internal" as const, byPerson: false,
+      })));
+    }
+  }
 
   /** A disabled or replaced rule must release its pending updates and repeat clocks, including inherited ones. */
   async function retireAlertGroups(tx: Tx, orgId: string, settings: ProjectAlerting, projectId?: string) {
@@ -2219,6 +2260,19 @@ export function createRepo(db: DbExecutor): Repo {
         }
         const [incident] = delivery.incidentId ? await db.select().from(schema.incident).where(eq(schema.incident.id, delivery.incidentId)) : [];
         const [monitor] = incident?.monitorId ? await db.select().from(schema.monitor).where(eq(schema.monitor.id, incident.monitorId)) : [];
+        const external = incident && !incident.monitorId && incident.auto && incident.evaluationNote?.startsWith("inbound:") ? incident : null;
+        if (external) {
+          const [inbound] = await db.select().from(schema.inboundAlert).where(and(
+            eq(schema.inboundAlert.organizationId, external.organizationId),
+            eq(schema.inboundAlert.incidentId, external.id),
+          )).limit(1);
+          if (channel?.enabled) out.push({ delivery, incident: external, monitor: null, channel, inbound: inbound ?? null });
+          else {
+            const why = !channel ? "skipped: the channel was removed" : "skipped: channel disabled";
+            await db.update(t).set({ status: "skipped", ok: false, statusMessage: why, error: why }).where(and(eq(t.id, delivery.id), eq(t.status, "sending")));
+          }
+          continue;
+        }
         if (incident && monitor && channel?.enabled) out.push({ delivery, incident, monitor, channel });
         else {
           // nothing left to deliver: say why instead of leaving the row hanging
@@ -2237,7 +2291,7 @@ export function createRepo(db: DbExecutor): Repo {
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
           and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups,
         exists (select 1 from alert_group where status = 'active'
-          and (next_update_at <= now() or next_repeat_at <= now() or ${groupOutOfStep})) as alert_groups,
+          and (next_update_at <= now() or next_repeat_at <= now() or ${groupOutOfStep}) and not ${groupHeldByMaintenance}) as alert_groups,
         exists (select 1 from monitor_inventory where refresh_enabled = true
           and (next_refresh_at is null or next_refresh_at <= now())) as inventories`);
       return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, alertGroups: row.alert_groups, inventories: row.inventories };
@@ -2549,7 +2603,7 @@ export function createRepo(db: DbExecutor): Repo {
         const due = await tx.select({ group: g, channel: schema.alertChannel })
           .from(g)
           .leftJoin(schema.alertChannel, eq(schema.alertChannel.id, g.channelId))
-          .where(and(eq(g.status, "active"), or(lte(g.nextUpdateAt, now), lte(g.nextRepeatAt, now), groupOutOfStep)))
+          .where(and(eq(g.status, "active"), or(lte(g.nextUpdateAt, now), lte(g.nextRepeatAt, now), groupOutOfStep), sql`not ${groupHeldByMaintenance}`))
           .orderBy(asc(g.nextUpdateAt), asc(g.nextRepeatAt))
           .limit(limit)
           .for("update", { of: g, skipLocked: true });
@@ -2581,7 +2635,13 @@ export function createRepo(db: DbExecutor): Repo {
           }
           // A monitor can change tags or destinations while a summary is waiting. Recheck under the group lock.
           const monitor = schema.monitor;
-          const records = await tx.select({ member: m, id: monitor.id, channelIds: monitor.channelIds, tags: monitor.tags }).from(m)
+          const inbound = schema.inboundIntegration;
+          const records = await tx.select({
+            member: m, id: monitor.id, channelIds: monitor.channelIds, tags: monitor.tags,
+            source: { enabled: inbound.enabled, revokedAt: inbound.revokedAt, channelIds: inbound.channelIds },
+          }).from(m)
+            .leftJoin(schema.inboundAlert, and(isNull(m.monitorId), eq(schema.inboundAlert.incidentId, m.incidentId)))
+            .leftJoin(inbound, eq(inbound.id, schema.inboundAlert.integrationId))
             .leftJoin(monitor, and(eq(monitor.id, m.monitorId), eq(monitor.organizationId, row.group.organizationId), eq(monitor.projectId, row.group.projectId)))
             .where(inCycle)
             .orderBy(asc(m.createdAt));
@@ -2592,6 +2652,11 @@ export function createRepo(db: DbExecutor): Repo {
             if (record.member.monitorId && (!record.id || (record.channelIds?.length && !record.channelIds.includes(row.group.channelId))
               || (tag && !record.tags?.includes(tag)))) {
               removed.push(record.member.id);
+            } else if (record.source && (record.source.revokedAt || !record.source.channelIds.includes(row.group.channelId))) {
+              removed.push(record.member.id);
+            } else if (record.source && !record.source.enabled) {
+              // Paused: left out of this summary but not forgotten, so its recovery is still reported once it resumes.
+              continue;
             } else members.push(record.member);
           }
           const decision = await plan({ group: row.group as AlertGroup, members, channel, now });
@@ -2667,6 +2732,281 @@ export function createRepo(db: DbExecutor): Repo {
         )
         .orderBy(desc(schema.alertDelivery.createdAt))
         .limit(o.limit),
+
+    // ── inbound alerts ─────────────────────────────────────────────────────────
+    listInboundIntegrations(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return Promise.resolve([]);
+      return db
+        .select()
+        .from(schema.inboundIntegration)
+        .where(and(eq(schema.inboundIntegration.organizationId, orgId), inArray(schema.inboundIntegration.projectId, ids)))
+        .orderBy(desc(schema.inboundIntegration.createdAt));
+    },
+    async getInboundIntegration(orgId, id, scope) {
+      const [row] = await db
+        .select()
+        .from(schema.inboundIntegration)
+        .where(and(eq(schema.inboundIntegration.id, id), eq(schema.inboundIntegration.organizationId, orgId), inScope(scope, schema.inboundIntegration.projectId)));
+      return row ?? null;
+    },
+    async inboundIntegrationByTokenHash(tokenHash) {
+      const [row] = await db.select().from(schema.inboundIntegration).where(eq(schema.inboundIntegration.tokenHash, tokenHash));
+      return row ?? null;
+    },
+    async createInboundIntegration(orgId, projectId, input: NewInboundIntegration) {
+      const [row] = await db
+        .insert(schema.inboundIntegration)
+        .values({ ...input, organizationId: orgId, projectId })
+        .returning();
+      return row;
+    },
+    async updateInboundIntegration(orgId, id, scope, patch: InboundIntegrationPatch) {
+      const [row] = await db
+        .update(schema.inboundIntegration)
+        .set({ ...patch, updatedAt: new Date() })
+        .where(and(eq(schema.inboundIntegration.id, id), eq(schema.inboundIntegration.organizationId, orgId), inScope(scope, schema.inboundIntegration.projectId)))
+        .returning();
+      return row ?? null;
+    },
+    async revokeInboundIntegration(orgId, id, scope) {
+      return db.transaction(async (tx) => {
+        const now = new Date();
+        const [row] = await tx
+          .update(schema.inboundIntegration)
+          .set({ revokedAt: sql`coalesce(${schema.inboundIntegration.revokedAt}, now())`, updatedAt: now })
+          .where(and(eq(schema.inboundIntegration.id, id), eq(schema.inboundIntegration.organizationId, orgId), inScope(scope, schema.inboundIntegration.projectId)))
+          .returning();
+        if (!row) return null;
+        await closeInboundAlerts(tx, id, "The inbound alert source was revoked.");
+        return row;
+      });
+    },
+    async deleteInboundIntegration(orgId, id, scope) {
+      return db.transaction(async (tx) => {
+        const t = schema.inboundIntegration;
+        const [row] = await tx.select({ id: t.id }).from(t)
+          .where(and(eq(t.id, id), eq(t.organizationId, orgId), inScope(scope, t.projectId))).for("update");
+        if (!row) return false;
+        await closeInboundAlerts(tx, id, "The inbound alert source was deleted.");
+        await tx.delete(t).where(eq(t.id, id));
+        return true;
+      });
+    },
+    inboundUsingChannel: (orgId, channelId, scope) =>
+      db
+        .select({ id: schema.inboundIntegration.id, name: schema.inboundIntegration.name })
+        .from(schema.inboundIntegration)
+        .where(and(
+          eq(schema.inboundIntegration.organizationId, orgId), isNull(schema.inboundIntegration.revokedAt),
+          sql`${schema.inboundIntegration.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.inboundIntegration.projectId),
+        )),
+    async inboundSourcesOf(orgId, incidentIds) {
+      if (!incidentIds.length) return [];
+      const a = schema.inboundAlert;
+      const t = schema.inboundIntegration;
+      const rows = await db.select({ incidentId: a.incidentId, enabled: t.enabled, revokedAt: t.revokedAt, channelIds: t.channelIds })
+        .from(a).innerJoin(t, eq(t.id, a.integrationId))
+        .where(and(eq(a.organizationId, orgId), inArray(a.incidentId, incidentIds)));
+      return rows.map((r) => ({ incidentId: r.incidentId!, active: r.enabled && !r.revokedAt, channelIds: r.channelIds }));
+    },
+    async touchInboundIntegration(id, at) {
+      await db.update(schema.inboundIntegration).set({ lastEventAt: at }).where(eq(schema.inboundIntegration.id, id));
+    },
+    async listInboundAlerts(orgId, integrationId, scope) {
+      return db
+        .select()
+        .from(schema.inboundAlert)
+        .where(and(
+          eq(schema.inboundAlert.organizationId, orgId),
+          eq(schema.inboundAlert.integrationId, integrationId),
+          inScope(scope, schema.inboundAlert.projectId),
+        ))
+        .orderBy(desc(schema.inboundAlert.updatedAt), desc(schema.inboundAlert.identity))
+        .limit(500);
+    },
+    async recordInboundAlert(integration, alert: NormalizedInboundAlert, { suppressed }): Promise<InboundAlertTransition | null> {
+      return db.transaction(async (tx) => {
+        // Revoking or deleting the source closes what it left open: nothing may open after that.
+        const [source] = await tx.select({ revokedAt: schema.inboundIntegration.revokedAt }).from(schema.inboundIntegration)
+          .where(eq(schema.inboundIntegration.id, integration.id)).for("share");
+        if (!source || source.revokedAt) return null;
+        // One identity at a time, so concurrent replays see the state written by the first one instead of racing.
+        await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`inbound:${integration.id}:${alert.identity}`}))`);
+        const [existing] = await tx
+          .select()
+          .from(schema.inboundAlert)
+          .where(and(eq(schema.inboundAlert.integrationId, integration.id), eq(schema.inboundAlert.identity, alert.identity)));
+        const now = new Date();
+        const createIncident = async () => {
+          const { projectId, number } = await allocateNumber(tx, { organizationId: integration.organizationId, projectId: integration.projectId, monitorId: null });
+          const [incident] = await tx
+            .insert(schema.incident)
+            .values({
+              organizationId: integration.organizationId, monitorId: null, projectId, number,
+              title: alert.summary || `${integration.source} alert`, severity: "major", auto: true,
+              evaluationNote: `inbound:${integration.source}`, startedAt: alert.startsAt,
+            })
+            .returning();
+          await tx.insert(schema.incidentUpdate).values({
+            incidentId: incident.id, status: "investigating", body: alert.summary || `${integration.source} alert`,
+            visibility: "internal", byPerson: false,
+          });
+          return incident;
+        };
+        if (!existing) {
+          if (alert.state === "resolved") {
+            const [row] = await tx
+              .insert(schema.inboundAlert)
+              .values({
+                organizationId: integration.organizationId, projectId: integration.projectId, integrationId: integration.id,
+                source: integration.source, identity: alert.identity, state: "resolved",
+                startsAt: alert.startsAt, endsAt: alert.endsAt ?? alert.eventAt, summary: alert.summary,
+                labels: alert.labels, lastEventAt: alert.eventAt, incidentId: null, updatedAt: now,
+              })
+              .returning();
+            return { action: "ignored", reason: "resolved without a prior firing", alert: row, incident: null, notify: null };
+          }
+          const incident = await createIncident();
+          const [row] = await tx
+            .insert(schema.inboundAlert)
+            .values({
+              organizationId: integration.organizationId, projectId: integration.projectId, integrationId: integration.id,
+              source: integration.source, identity: alert.identity, state: "firing",
+              startsAt: alert.startsAt, endsAt: null, summary: alert.summary,
+              labels: alert.labels, lastEventAt: alert.eventAt, incidentId: incident.id, openingSuppressed: suppressed, updatedAt: now,
+            })
+            .returning();
+          return { action: "opened", alert: row, incident, notify: "opened" };
+        }
+        if (existing.state === "firing") {
+          if (alert.state === "firing") {
+            if (alert.startsAt.getTime() < existing.startsAt.getTime()) {
+              return { action: "ignored", reason: "older than the current firing", alert: existing, incident: null, notify: null };
+            }
+            // The window that held the opening back is over and the source still reports it: this repeat sends the alert.
+            let pending: typeof schema.incident.$inferSelect | null = null;
+            if (existing.openingSuppressed && !suppressed && existing.incidentId) {
+              const [open] = await tx.select().from(schema.incident)
+                .where(and(eq(schema.incident.id, existing.incidentId), eq(schema.incident.organizationId, integration.organizationId), isNull(schema.incident.resolvedAt)));
+              pending = open ?? null;
+            }
+            const late = pending
+              ? { reason: "first notification after maintenance", incident: pending, notify: "opened" as const }
+              : { incident: null, notify: null };
+            const sentNow = pending ? { openingSuppressed: false } : {};
+            if (alert.startsAt.getTime() === existing.startsAt.getTime()) {
+              // A repeat of the active alert may carry updated annotations or labels: keep the row fresh without paging again.
+              const oldLabels = existing.labels ?? {};
+              const sameLabels = Object.keys(oldLabels).length === Object.keys(alert.labels).length
+                && Object.entries(alert.labels).every(([k, v]) => oldLabels[k] === v);
+              if (!pending && alert.summary === existing.summary && sameLabels) {
+                return { action: "duplicate", alert: existing, incident: null, notify: null };
+              }
+              const [row] = await tx
+                .update(schema.inboundAlert)
+                .set({ summary: alert.summary, labels: alert.labels, lastEventAt: alert.eventAt, ...sentNow, updatedAt: now })
+                .where(eq(schema.inboundAlert.id, existing.id))
+                .returning();
+              return { action: "duplicate", alert: row, ...late };
+            }
+            const [row] = await tx
+              .update(schema.inboundAlert)
+              .set({ startsAt: alert.startsAt, summary: alert.summary, labels: alert.labels, lastEventAt: alert.eventAt, ...sentNow, updatedAt: now })
+              .where(eq(schema.inboundAlert.id, existing.id))
+              .returning();
+            return { action: "duplicate", reason: "newer start for an already firing alert", alert: row, ...late };
+          }
+          const resolvedAt = alert.endsAt ?? alert.eventAt;
+          if (alert.startsAt.getTime() < existing.startsAt.getTime() || resolvedAt.getTime() < existing.startsAt.getTime()) {
+            return { action: "ignored", reason: "stale resolution for an older occurrence", alert: existing, incident: null, notify: null };
+          }
+          const [row] = await tx
+            .update(schema.inboundAlert)
+            .set({ state: "resolved", endsAt: resolvedAt, summary: alert.summary, labels: alert.labels, lastEventAt: alert.eventAt, openingSuppressed: false, updatedAt: now })
+            .where(eq(schema.inboundAlert.id, existing.id))
+            .returning();
+          let incident: typeof schema.incident.$inferSelect | null = null;
+          if (existing.incidentId) {
+            const [resolved] = await tx
+              .update(schema.incident)
+              .set({ status: "resolved", resolvedAt, nextReminderAt: null, nextEscalationAt: null })
+              .where(and(eq(schema.incident.id, existing.incidentId), eq(schema.incident.organizationId, integration.organizationId), isNull(schema.incident.resolvedAt)))
+              .returning();
+            if (resolved) {
+              incident = resolved;
+              await tx.insert(schema.incidentUpdate).values({
+                incidentId: resolved.id, status: "resolved", body: alert.summary || `${integration.source} alert recovered`,
+                visibility: "internal", byPerson: false,
+              });
+            }
+          }
+          // nobody was told about it, so there is no recovery to announce after the window
+          if (incident && existing.openingSuppressed && !suppressed) {
+            return { action: "resolved", reason: "maintenance held back its opening", alert: row, incident, notify: null };
+          }
+          return { action: "resolved", alert: row, incident, notify: incident ? "resolved" : null };
+        }
+        const resolvedAt = existing.endsAt ?? existing.lastEventAt;
+        if (alert.state === "resolved") {
+          // Recovery can arrive first for a later occurrence. Remember its end even when there
+          // is nothing to close, so a delayed firing cannot open an incident for it.
+          if (alert.startsAt < existing.startsAt || alert.eventAt <= resolvedAt) {
+            return { action: "duplicate", alert: existing, incident: null, notify: null };
+          }
+          const [row] = await tx.update(schema.inboundAlert).set({
+            startsAt: alert.startsAt, endsAt: alert.eventAt, lastEventAt: alert.eventAt, updatedAt: now,
+            summary: alert.summary, labels: alert.labels,
+            incidentId: alert.startsAt > resolvedAt ? null : existing.incidentId,
+          }).where(eq(schema.inboundAlert.id, existing.id)).returning();
+          return { action: "ignored", reason: "recovery without an active firing", alert: row, incident: null, notify: null };
+        }
+        if (alert.startsAt.getTime() <= resolvedAt.getTime()) {
+          return { action: "ignored", reason: "older event cannot reopen a resolved alert", alert: existing, incident: null, notify: null };
+        }
+        const incident = await createIncident();
+        const [row] = await tx
+          .update(schema.inboundAlert)
+          .set({
+            state: "firing", startsAt: alert.startsAt, endsAt: null, summary: alert.summary, labels: alert.labels,
+            lastEventAt: alert.eventAt, incidentId: incident.id, openingSuppressed: suppressed, updatedAt: now,
+          })
+          .where(eq(schema.inboundAlert.id, existing.id))
+          .returning();
+        return { action: "opened", alert: row, incident, notify: "opened" };
+      });
+    },
+    inboundIntegrationDeliveries(orgId, integrationId, scope, limit) {
+      const t = schema.alertDelivery;
+      const a = schema.inboundAlert;
+      const covers = (match: SQL) => exists(db.select({ one: sql`1` }).from(a)
+        .where(and(eq(a.organizationId, orgId), eq(a.integrationId, integrationId), inScope(scope, a.projectId), match)));
+      return db.select().from(t)
+        .where(and(eq(t.organizationId, orgId), or(
+          inArray(t.incidentId, db.select({ id: a.incidentId }).from(a)
+            .where(and(eq(a.organizationId, orgId), eq(a.integrationId, integrationId), inScope(scope, a.projectId), isNotNull(a.incidentId)))),
+          // a grouped summary has no incident of its own: it lists the ones it covered
+          and(inArray(t.kind, ["incident.group", "incident.group.recovered"]),
+            covers(sql`${a.projectId} = ${t.projectId} and ${t.groupedIncidents} @> jsonb_build_array(jsonb_build_object('id', ${a.incidentId}::text))`)),
+        )))
+        .orderBy(desc(t.createdAt))
+        .limit(limit) as Promise<AlertDelivery[]>;
+    },
+    async projectUnderMaintenance(orgId, projectId) {
+      const now = new Date();
+      const [w] = await db
+        .select({ id: schema.maintenanceWindow.id })
+        .from(schema.maintenanceWindow)
+        .where(and(
+          eq(schema.maintenanceWindow.organizationId, orgId),
+          eq(schema.maintenanceWindow.projectId, projectId),
+          lte(schema.maintenanceWindow.startsAt, now),
+          gte(schema.maintenanceWindow.endsAt, now),
+          sql`cardinality(${schema.maintenanceWindow.monitorIds}) = 0`,
+        ))
+        .limit(1);
+      return !!w;
+    },
     async subscribersFor(orgId, monitorId, projectId) {
       const base = db
         .select({ email: schema.statusSubscriber.email, locale: schema.statusSubscriber.locale, token: schema.statusSubscriber.token, slug: schema.statusPage.slug, title: schema.statusPage.title, hideBranding: schema.statusPage.hideBranding, monitorIds: schema.statusSubscriber.monitorIds })

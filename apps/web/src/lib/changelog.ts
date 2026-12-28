@@ -29,6 +29,19 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "inbound-alert-sources", date: "2026-12-27", edition: "community",
+    title: { en: "Inbound alert sources", zh: "接收外部告警" },
+    summary: { en: "Receive Alertmanager, Grafana and generic JSON alerts in a project and route them through chosen channels.", zh: "在项目中接收 Alertmanager、Grafana 和通用 JSON 告警，并通过选定的渠道发送。" },
+    points: [
+      { en: "Create a project-scoped source with a token that can be rotated or revoked and only works for its configured format and project.", zh: "创建项目级来源，令牌可以轮换或撤销，并且只对配置的格式和项目有效。" },
+      { en: "Replaying an event makes no duplicate incident, an older event cannot reopen a resolved alert, and a new occurrence after recovery opens a new internal incident.", zh: "重放同一事件不会重复创建事件，较旧的事件不能重新打开已恢复的告警，恢复后的新一轮触发会创建新的内部事件。" },
+      { en: "External alerts stay internal: they never change monitor uptime or public status pages, and their payload cannot choose channels.", zh: "外部告警保持内部可见：不会改变监控可用率或公开状态页，载荷也不能选择渠道。" },
+      { en: "Retries respect the current channel selection and maintenance windows, and operators can inspect delivery results without seeing credentials.", zh: "重试发送前会重新检查当前渠道和维护窗口，运维人员无需查看凭据即可查看发送结果。" },
+      { en: "An alert first seen during maintenance is sent when its sender repeats it after the window, and revoking or deleting a source closes its open incidents without a recovery alert.", zh: "维护期间首次出现的告警会在窗口结束后发送方再次提交时发送；撤销或删除来源会关闭其未恢复的事件，不发送恢复通知。" },
+    ],
+    link: { href: "/docs/inbound-alerts", label: { en: "Read the inbound alert guide", zh: "阅读外部告警接入指南" } },
+  },
+  {
     id: "alert-grouping", date: "2026-12-27", edition: "community",
     title: { en: "Group related chat alerts", zh: "相关聊天告警分组汇总" },
     summary: { en: "Project alert settings can group alerts by project or by a chosen monitor tag, send the first failure immediately, and summarize later failures and recoveries in chat channels.", zh: "项目告警设置可以按项目或选定的监控标签对告警分组，第一条故障立即发送，后续故障与恢复在聊天渠道中汇总。" },

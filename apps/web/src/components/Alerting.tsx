@@ -2,7 +2,7 @@ import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { BrowserHelp, useBrowserPush } from "./BrowserPush";
-import { api, ago, ApiError, type AlertDelivery, type Channel, type ChatTemplates, type ChannelMessagePreview, type ProjectAlerting } from "../lib/api";
+import { api, ago, ApiError, type AlertDelivery, type Channel, type ChatTemplates, type ChannelMessagePreview, type InboundIntegration, type InboundIntegrationDetail, type InboundSource, type ProjectAlerting } from "../lib/api";
 import { deliveryReason, deliveryState, stateClass } from "../lib/delivery";
 import Modal from "@openuptime/ui/modal";
 import Toggle from "@openuptime/ui/toggle";
@@ -91,6 +91,14 @@ export default function Alerting() {
   const [rulesErr, setRulesErr] = useState("");
   const [rulesNote, setRulesNote] = useState("");
   const [confirmUi, askConfirm] = useConfirm();
+  const [inbound, setInbound] = useState<InboundIntegration[] | null>(null);
+  const [inboundAdd, setInboundAdd] = useState(false);
+  const [inboundForm, setInboundForm] = useState({ source: "alertmanager" as InboundSource, name: "", channelIds: [] as string[] });
+  const [inboundErr, setInboundErr] = useState("");
+  const [inboundIssued, setInboundIssued] = useState<{ source: InboundSource; token: string } | null>(null);
+  const [inboundDetail, setInboundDetail] = useState<InboundIntegrationDetail | null>(null);
+  const [inboundNote, setInboundNote] = useState("");
+  const [inboundBusy, runInbound] = useBusy();
   const [savingRules, saveRulesBusy] = useBusy();
   const saveRules = () => saveRulesBusy(async () => {
     setRulesErr(""); setRulesNote("");
@@ -106,9 +114,10 @@ export default function Alerting() {
   const [browserHelp, setBrowserHelp] = useState(false);
   const loadLog = () => api.alertLog(30).then(setLog).catch(() => setLog([]));
   const load = () => api.channels().then(setItems);
+  const loadInbound = () => api.inboundIntegrations().then(setInbound).catch(() => setInbound([]));
   const bp = useBrowserPush(webKey, items, load);
   const turnOnHere = async () => { const next = await bp.turnOn(); if (next === "blocked" || next === "unsupported") setBrowserHelp(true); };
-  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); api.monitors().then((ms) => setTags([...new Set(ms.flatMap((m) => m.tags ?? []))].sort())).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
+  useEffect(() => { load(); loadLog(); loadInbound(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); api.monitors().then((ms) => setTags([...new Set(ms.flatMap((m) => m.tags ?? []))].sort())).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
   const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setTpl({ opened: "", resolved: "" }); setPreview(null); setPreviewErr(""); setTestNote(""); setAdding(true); };
@@ -207,6 +216,77 @@ export default function Alerting() {
     setTesting("");
     loadLog();
   };
+  async function createInbound(e: React.SyntheticEvent) {
+    e.preventDefault();
+    setInboundErr("");
+    await runInbound(async () => {
+      try {
+        const created = await api.createInboundIntegration(inboundForm);
+        setInboundAdd(false);
+        setInboundNote("");
+        setInboundIssued({ source: created.source, token: created.token });
+        setInboundForm({ source: "alertmanager", name: "", channelIds: [] });
+        await loadInbound();
+      } catch (e) { setInboundErr((e as Error).message); }
+    });
+  }
+  const inspectInbound = async (id: string) => {
+    setInboundErr("");
+    setInboundNote("");
+    try { setInboundDetail(await api.inboundIntegration(id)); } catch (e) { setInboundErr((e as Error).message); }
+  };
+  const toggleInbound = async (row: InboundIntegration) => {
+    setInboundErr("");
+    try { await api.updateInboundIntegration(row.id, { enabled: !row.enabled }); await loadInbound(); if (inboundDetail?.integration.id === row.id) await inspectInbound(row.id); } catch (e) { setInboundErr((e as Error).message); }
+  };
+  const rotateInbound = (row: InboundIntegration) => askConfirm({
+    title: t("Rotate inbound token"),
+    message: t("The old token stops working immediately. Senders need the new webhook URL."),
+    confirmLabel: t("Rotate"),
+    busyLabel: t("Rotating…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: async () => {
+      setInboundErr("");
+      try {
+        const rotated = await api.rotateInboundToken(row.id);
+        setInboundNote("");
+        setInboundIssued({ source: rotated.source, token: rotated.token });
+        await loadInbound();
+      } catch (e) { setInboundErr((e as Error).message); }
+    },
+  });
+  const revokeInbound = (row: InboundIntegration) => askConfirm({
+    title: t("Revoke inbound token"),
+    message: t("Inbound requests with this token will be refused, and its open alerts are closed without a notification. This cannot be undone."),
+    confirmLabel: t("Revoke"),
+    busyLabel: t("Revoking…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: async () => {
+      setInboundErr("");
+      try {
+        await api.revokeInboundIntegration(row.id);
+        await loadInbound();
+        if (inboundDetail?.integration.id === row.id) setInboundDetail(null);
+      } catch (e) { setInboundErr((e as Error).message); }
+    },
+  });
+  const deleteInbound = (row: InboundIntegration) => askConfirm({
+    title: t("Delete inbound source"),
+    message: t("Delete this inbound integration and its alert state? Its open alerts are closed without a notification."),
+    confirmLabel: t("Delete"),
+    busyLabel: t("Deleting…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: async () => {
+      setInboundErr("");
+      try {
+        await api.deleteInboundIntegration(row.id);
+        await loadInbound();
+        if (inboundDetail?.integration.id === row.id) setInboundDetail(null);
+      } catch (e) { setInboundErr((e as Error).message); }
+    },
+  });
+  const sourceName = (source: InboundSource) => source === "alertmanager" ? "Alertmanager" : source === "grafana" ? "Grafana" : t("Generic JSON");
+  const inboundUrl = (source: InboundSource, token: string) => `${location.origin}/api/inbound/webhook/${source}/${token}`;
   // browser notifications always have a row once the server can send them, so turning them on is where the alerts are listed
   const showBrowserRow = !!webKey && items !== null && !items.some((c) => c.type === "browser") && (bp.phase === "off" || bp.phase === "blocked");
   const rows: Channel[] = items ? (showBrowserRow ? [...items, { id: VIRTUAL, type: "browser", name: "Browser notifications", enabled: true, autoEnable: false, projectId: null, config: {} } as unknown as Channel] : items) : [];
@@ -345,6 +425,39 @@ export default function Alerting() {
           )}
         <div className="card cc">
           <div className="cc-h">
+            <h3>{t("Inbound alert sources")}</h3>
+            {!everything && <button className="btn sm" onClick={() => { setInboundErr(""); setInboundNote(""); setInboundForm({ source: "alertmanager", name: "", channelIds: [] }); setInboundAdd(true); }}>{t("+ Add source")}</button>}
+          </div>
+          {inboundNote && <p className="ok-note">{inboundNote}</p>}
+          {inboundErr && !inboundAdd && !inboundIssued && <p className="err" role="alert">{inboundErr}</p>}
+          {inbound === null && <SkeletonLines widths={["78%", "56%"]} />}
+          {inbound?.length === 0 && <p className="muted">{t("Connect Alertmanager, Grafana or a generic JSON webhook to route external alerts to channels.")}</p>}
+          {!!inbound?.length && <div className="dlog">
+            {inbound.map((row) => (
+              <div className="route" key={row.id} style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <b style={{ fontWeight: 500 }}>{row.name}</b>
+                  <small>
+                    {everything && <ProjectBadge id={row.projectId} projects={projects} />}
+                    {sourceName(row.source)} · {row.tokenHint} · {t("Channels")}: {row.channelIds.map((id) => (items ?? []).find((c) => c.id === id)?.name ?? id.slice(0, 8)).join(", ")}
+                  </small>
+                  {row.lastEventAt && <small className="faint">{t("Last event")} {ago(row.lastEventAt)}</small>}
+                </div>
+                <span className={`pill ${row.revokedAt ? "down" : row.enabled ? "up" : "pending"}`}>{row.revokedAt ? t("Revoked") : row.enabled ? t("Active") : t("Paused")}</span>
+                <span className="ch-a" style={{ minWidth: 0, flexWrap: "wrap" }}>
+                  <button className="btn sm" onClick={() => inspectInbound(row.id)}>{t("Inspect")}</button>
+                  {!row.revokedAt && <button className="btn sm" onClick={() => toggleInbound(row)}>{row.enabled ? t("Pause") : t("Resume")}</button>}
+                  {!row.revokedAt && <button className="btn sm" onClick={() => rotateInbound(row)}>{t("Rotate")}</button>}
+                  {!row.revokedAt
+                    ? <button className="btn sm" onClick={() => revokeInbound(row)}>{t("Revoke")}</button>
+                    : <button className="btn sm" onClick={() => deleteInbound(row)}>{t("Delete")}</button>}
+                </span>
+              </div>
+            ))}
+          </div>}
+        </div>
+        <div className="card cc">
+          <div className="cc-h">
             <h3>{t("Delivery log")}</h3>
             <span className="faint" style={{ fontSize: 13 }}>{t("Kept for")} {days} {t("days")} · <a href="/app/settings">{t("Change")}</a></span>
           </div>
@@ -390,6 +503,83 @@ export default function Alerting() {
         <Modal onClose={() => setBrowserHelp(false)} title={t("Turn on browser notifications")}>
           <BrowserHelp phase={bp.phase} />
           <div className="formact"><button type="button" className="btn" onClick={() => setBrowserHelp(false)}>{t("Close")}</button></div>
+        </Modal>
+      )}
+
+      {inboundAdd && (
+        <Modal as="form" onClose={() => setInboundAdd(false)} onSubmit={createInbound} title={t("Add inbound source")}>
+          {inboundErr && <p className="err" role="alert">{inboundErr}</p>}
+          <label className="fld">{t("Source")}<select className="in" value={inboundForm.source} onChange={(e) => setInboundForm({ ...inboundForm, source: e.target.value as InboundSource })}>
+            <option value="alertmanager">Alertmanager</option>
+            <option value="grafana">Grafana</option>
+            <option value="generic">{t("Generic JSON")}</option>
+          </select></label>
+          <label className="fld">{t("Name")}<input className="in" required maxLength={80} value={inboundForm.name} onChange={(e) => setInboundForm({ ...inboundForm, name: e.target.value })} placeholder="Prometheus production" /></label>
+          <div className="fld">{t("Channels")}
+            <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
+              {(items ?? []).map((c) => (
+                <label key={c.id} style={{ display: "flex", gap: 8, alignItems: "center", fontWeight: 400 }}>
+                  <input type="checkbox" checked={inboundForm.channelIds.includes(c.id)} onChange={() => setInboundForm({ ...inboundForm, channelIds: inboundForm.channelIds.includes(c.id) ? inboundForm.channelIds.filter((id) => id !== c.id) : [...inboundForm.channelIds, c.id] })} />
+                  {shownName(c)}{!c.enabled ? ` (${t("Paused")})` : ""}
+                </label>
+              ))}
+            </div>
+            {(items ?? []).length === 0 && <small className="faint">{t("Add a channel first.")}</small>}
+          </div>
+          <p className="muted" style={{ margin: 0 }}>{t("Payloads cannot choose channels. The token is shown once after you create the source.")}</p>
+          <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+            <button type="button" className="btn" onClick={() => setInboundAdd(false)}>{t("Cancel")}</button>
+            <button className="btn primary" disabled={inboundBusy || !inboundForm.name.trim() || !inboundForm.channelIds.length}>{inboundBusy ? t("Creating…") : t("Add source")}</button>
+          </div>
+        </Modal>
+      )}
+
+      {inboundIssued && (
+        <Modal onClose={() => setInboundIssued(null)} title={t("Webhook URL")}>
+          <p>{t("Copy this webhook URL now. It is shown only once.")}</p>
+          <pre className="show-code mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{inboundUrl(inboundIssued.source, inboundIssued.token)}</pre>
+          {inboundNote && <p className="ok-note">{inboundNote}</p>}
+          <div className="formact">
+            <button type="button" className="btn" onClick={() => navigator.clipboard?.writeText(inboundUrl(inboundIssued.source, inboundIssued.token)).then(() => setInboundNote(t("Copied")))}>{t("Copy")}</button>
+            <button type="button" className="btn primary" onClick={() => setInboundIssued(null)}>{t("Done")}</button>
+          </div>
+        </Modal>
+      )}
+
+      {inboundDetail && (
+        <Modal onClose={() => setInboundDetail(null)} title={inboundDetail.integration.name}>
+          <p className="muted" style={{ marginTop: 0 }}>
+            {sourceName(inboundDetail.integration.source)} · {inboundDetail.integration.tokenHint} · {inboundDetail.integration.revokedAt ? t("Revoked") : inboundDetail.integration.enabled ? t("Active") : t("Paused")}
+          </p>
+          <h4>{t("Current state")}</h4>
+          {inboundDetail.alerts.length === 0 && <p className="muted">{t("No external alerts received yet.")}</p>}
+          {inboundDetail.alerts.map((a) => (
+            <div className="route" key={a.id} style={{ alignItems: "flex-start" }}>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <b style={{ fontWeight: 500 }}>{a.summary || a.identity}</b>
+                <small>{a.identity} · {ago(a.startsAt)}</small>
+                {Object.keys(a.labels).length > 0 && <small className="mono" style={{ wordBreak: "break-word" }}>{Object.entries(a.labels).map(([k, v]) => `${k}=${v}`).join(" · ")}</small>}
+              </div>
+              <span className={`pill ${a.state === "firing" ? "down" : "up"}`}>{a.state === "firing" ? t("Firing") : t("Resolved")}</span>
+            </div>
+          ))}
+          <h4>{t("Deliveries")}</h4>
+          {inboundDetail.deliveries.length === 0 && <p className="muted">{t("No deliveries yet.")}</p>}
+          {inboundDetail.deliveries.map((d) => {
+            const state = deliveryState(d);
+            const reason = deliveryReason(d);
+            return (
+              <div className="route" key={d.id} style={{ alignItems: "flex-start" }}>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <b style={{ fontWeight: 500 }}>{d.channelName}</b>
+                  <small>{d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind} · {ago(d.createdAt)}</small>
+                  {reason && <small className="mono" style={{ color: state === "failed" ? "var(--down)" : "var(--muted)", wordBreak: "break-word" }}>{reason}</small>}
+                </div>
+                <span className={`pill ${stateClass(state)}`}>{t(state === "sent" ? "Sent" : state === "failed" ? "Failed" : state === "skipped" ? "Skipped" : state === "muted" ? "Muted" : state === "pending" ? "Pending" : "Sending")}</span>
+              </div>
+            );
+          })}
+          <div className="formact"><button type="button" className="btn" onClick={() => setInboundDetail(null)}>{t("Close")}</button></div>
         </Modal>
       )}
 

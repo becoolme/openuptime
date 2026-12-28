@@ -1,0 +1,49 @@
+{
+  "receiver": "openuptime",
+  "status": "firing",
+  "alerts": [
+    {
+      "status": "firing",
+      "labels": {
+        "alertname": "CheckoutLatencyHigh",
+        "grafana_folder": "Production",
+        "service": "checkout",
+        "severity": "warning"
+      },
+      "annotations": {
+        "summary": "Checkout p95 latency is above 800 ms",
+        "description": "The checkout service has answered slowly for 10 minutes."
+      },
+      "startsAt": "2026-12-01T11:00:00Z",
+      "endsAt": "0001-01-01T00:00:00Z",
+      "generatorURL": "https://grafana.example.com/alerting/grafana/checkout-latency/view",
+      "fingerprint": "f0e1d2c3b4a59687",
+      "silenceURL": "https://grafana.example.com/alerting/silence/new?alertmanager=grafana",
+      "dashboardURL": "https://grafana.example.com/d/checkout/overview",
+      "panelURL": "https://grafana.example.com/d/checkout/overview?viewPanel=7",
+      "values": {
+        "B": 810.5
+      },
+      "image": ""
+    }
+  ],
+  "groupLabels": {
+    "alertname": "CheckoutLatencyHigh"
+  },
+  "commonLabels": {
+    "alertname": "CheckoutLatencyHigh",
+    "grafana_folder": "Production",
+    "service": "checkout",
+    "severity": "warning"
+  },
+  "commonAnnotations": {
+    "summary": "Checkout p95 latency is above 800 ms"
+  },
+  "externalURL": "https://grafana.example.com",
+  "version": "1",
+  "groupKey": "{}:{alertname=\"CheckoutLatencyHigh\"}",
+  "truncatedAlerts": 0,
+  "title": "[FIRING:1] CheckoutLatencyHigh",
+  "state": "alerting",
+  "message": "Checkout p95 latency is above 800 ms"
+}

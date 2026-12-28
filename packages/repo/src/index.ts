@@ -18,6 +18,9 @@ export type IncidentSeverity = "minor" | "major";
 /** "internal" incident updates are for the team only and never reach status pages, feeds or subscribers. */
 export type UpdateVisibility = "public" | "internal";
 export type ChannelType = "email" | "slack" | "telegram" | "webhook" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser";
+export const INBOUND_SOURCES = ["generic", "alertmanager", "grafana"] as const;
+export type InboundSource = (typeof INBOUND_SOURCES)[number];
+export type InboundAlertState = "firing" | "resolved";
 
 /** Project ids a limited API key may touch; `null` = no limit (sessions and unrestricted keys). */
 export type Scope = string[] | null;
@@ -673,8 +676,67 @@ export interface DeliveryRetry {
   incident: Incident | null;
   monitor: Monitor | null;
   channel: AlertChannel;
+  /** External (inbound) alerts have no monitor; this is the alert state the retry is for. */
+  inbound?: InboundAlert | null;
 }
 
+export interface InboundIntegration {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  name: string;
+  source: InboundSource;
+  /** Channels chosen by an operator; payloads cannot change them. */
+  channelIds: string[];
+  /** SHA-256 of the credential, never the credential itself. */
+  tokenHash: string;
+  /** Short non-secret prefix shown to operators to tell credentials apart. */
+  tokenHint: string;
+  enabled: boolean;
+  revokedAt: Date | null;
+  lastEventAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+export type NewInboundIntegration = Pick<InboundIntegration, "name" | "source" | "channelIds" | "tokenHash" | "tokenHint"> & { enabled?: boolean };
+export type InboundIntegrationPatch = Partial<Pick<InboundIntegration, "name" | "channelIds" | "enabled" | "tokenHash" | "tokenHint">>;
+export interface InboundAlert {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  integrationId: string;
+  source: InboundSource;
+  identity: string;
+  state: InboundAlertState;
+  startsAt: Date;
+  endsAt: Date | null;
+  summary: string;
+  labels: Record<string, string>;
+  lastEventAt: Date;
+  incidentId: string | null;
+  /** Maintenance held back the opening of the current occurrence; the first repeat after the window sends it. */
+  openingSuppressed: boolean;
+  createdAt: Date;
+  updatedAt: Date;
+}
+export type NormalizedInboundAlert = {
+  identity: string;
+  state: InboundAlertState;
+  startsAt: Date;
+  endsAt: Date | null;
+  /** The event's own state-change time: start for firing, end (or start) for resolved. */
+  eventAt: Date;
+  summary: string;
+  labels: Record<string, string>;
+};
+export type InboundAlertTransition = {
+  action: "opened" | "resolved" | "duplicate" | "ignored";
+  reason?: string;
+  alert: InboundAlert;
+  incident: Incident | null;
+  /** Set on a lifecycle transition that should notify the selected channels, and on the first repeat after a window that held the opening back. */
+  notify: "opened" | "resolved" | null;
+};
 export type AlertGroupEventInput = {
   organizationId: string;
   projectId: string;
@@ -1393,6 +1455,35 @@ export interface Repo {
   saveDefaultAlerting(orgId: string, v: ProjectAlerting): Promise<ProjectAlerting>;
   /** Deliveries of the project (and workspace-wide ones), newest first. */
   listDeliveries(orgId: string, projectId: string | string[], o: { limit: number; before?: Date }): Promise<AlertDelivery[]>;
+
+  // ── inbound alerts ───────────────────────────────────────────────────────────
+  listInboundIntegrations(orgId: string, projectId: string | string[]): Promise<InboundIntegration[]>;
+  getInboundIntegration(orgId: string, id: string, scope: Scope): Promise<InboundIntegration | null>;
+  /** Public credential lookup by SHA-256 hash; includes revoked and disabled rows so the caller can refuse them. */
+  inboundIntegrationByTokenHash(tokenHash: string): Promise<InboundIntegration | null>;
+  createInboundIntegration(orgId: string, projectId: string, input: NewInboundIntegration): Promise<InboundIntegration>;
+  updateInboundIntegration(orgId: string, id: string, scope: Scope, patch: InboundIntegrationPatch): Promise<InboundIntegration | null>;
+  /** Revoke the credential for good and close the incidents the source left open, without alerting anyone. */
+  revokeInboundIntegration(orgId: string, id: string, scope: Scope): Promise<InboundIntegration | null>;
+  /** Delete the source with its alert states, closing the incidents it left open. */
+  deleteInboundIntegration(orgId: string, id: string, scope: Scope): Promise<boolean>;
+  /** Sources that still alert through this channel. A revoked source can never send again, so it does not count. */
+  inboundUsingChannel(orgId: string, channelId: string, scope: Scope): Promise<{ id: string; name: string }[]>;
+  /** The source behind each of these incidents, for those that are the latest occurrence of an external alert. */
+  inboundSourcesOf(orgId: string, incidentIds: string[]): Promise<{ incidentId: string; active: boolean; channelIds: string[] }[]>;
+  touchInboundIntegration(id: string, at: Date): Promise<void>;
+  /** Current state of every external alert of one integration, newest activity first. */
+  listInboundAlerts(orgId: string, integrationId: string, scope: Scope): Promise<InboundAlert[]>;
+  /**
+   * Apply one normalized inbound event atomically: replay-safe state transitions, internal incident creation
+   * and resolution, and current alert state. Returns whether a lifecycle transition happened, or null when the source
+   * was revoked or deleted meanwhile. `suppressed` is whether maintenance holds notifications back right now.
+   */
+  recordInboundAlert(integration: Pick<InboundIntegration, "id" | "organizationId" | "projectId" | "source">, alert: NormalizedInboundAlert, o: { suppressed: boolean }): Promise<InboundAlertTransition | null>;
+  /** Delivery rows of the incidents of the integration's current alert states, grouped summaries included, newest first. */
+  inboundIntegrationDeliveries(orgId: string, integrationId: string, scope: Scope, limit: number): Promise<AlertDelivery[]>;
+  /** Is a project-wide maintenance window (no monitors selected) active now? */
+  projectUnderMaintenance(orgId: string, projectId: string): Promise<boolean>;
   /**
    * Confirmed subscribers of the pages showing this monitor. For an incident without a monitor (`monitorId` null) they are
    * those of the pages of `projectId`.

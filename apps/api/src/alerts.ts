@@ -1,6 +1,6 @@
 import { log } from "@openuptime/kit/logger";
 import { inc } from "./metrics";
-import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type AlertGroupClaim, type AlertGroupFlushPlan, type GroupedIncident, type ProjectAlerting, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
+import { INBOUND_SOURCES, type InboundAlertState, type InboundSource, MAX_REMINDERS, type AlertChannel, type AlertDelivery, type AlertGroupClaim, type AlertGroupFlushPlan, type GroupedIncident, type ProjectAlerting, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
 import { sendNoticePush, sendPush } from "./apns";
 import { isWebDevice, sendWebNotice, sendWebPush } from "./webpush";
 import { actionEmail, appUrl, sendEmail } from "./email";
@@ -12,7 +12,7 @@ import { webhookHeaders } from "./webhook-signing";
 import { ttlCache } from "@openuptime/kit/ttlcache";
 import { duration, readChatTemplates, renderChatAlert, utc, type ChatChannelType, type ChatTemplates } from "./chat-messages";
 
-type Event = {
+export type Event = {
   /** a reminder or escalation repeats the down alert for an incident nobody has acknowledged */
   kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated";
   /** which repeat (reminder) or level (escalation) this is */
@@ -36,6 +36,8 @@ type Event = {
   workspace?: { name: string };
   /** The delivery row (or durable task) being sent: a webhook's message id, kept the same on every retry of it. */
   deliveryId?: string;
+  /** A normalized external alert received through an inbound integration; it has no monitor. */
+  external?: { source: InboundSource; identity: string; state: InboundAlertState; summary: string; labels: Record<string, string> };
   /** A preformatted grouped chat summary: links are already in the text, so no single incident link is appended. */
   grouped?: true;
 };
@@ -163,7 +165,10 @@ async function postLark(url: string, text: string, secret?: string) {
 
 const domainHeading = (ev: Event, opened = ev.kind !== "incident.resolved") => !opened ? "{name}: domain expiry verified" : (!ev.monitor.domainExpiry || ev.monitor.domainExpiry.state === "unknown") ? "{name}: domain expiry unknown" : ev.monitor.domainExpiry?.state === "expired" ? "{name}: registration date passed" : "{name}: domain renewal needed";
 const schemaHeading = (opened: boolean) => opened ? "{name}: tool schema changed" : "{name}: tool schema alert cleared";
-const alertText = (ev: Event) => ev.schemaDrift
+const sourceLabel = (source: InboundSource) => source === "alertmanager" ? "Alertmanager" : source === "grafana" ? "Grafana" : "Inbound";
+const alertText = (ev: Event) => ev.external
+  ? `${ev.kind === "incident.resolved" ? "🟢" : "🔴"} ${tag(ev)}${sourceLabel(ev.external.source)}: ${ev.external.summary}`
+  : ev.schemaDrift
   ? `${ev.kind === "incident.resolved" ? "🟢" : "🟡"} ${tag(ev)}${schemaHeading(ev.kind !== "incident.resolved").replace("{name}", ev.monitor.name)} — ${ev.reason ?? ev.incident.title}`
   : ev.monitor.type === "domain"
   ? `${tag(ev)}${domainHeading(ev).replace("{name}", ev.monitor.name)} — ${ev.kind === "incident.resolved" ? ev.monitor.target : ev.reason ?? ev.monitor.domainExpiry?.error ?? ev.incident.title}`
@@ -372,15 +377,24 @@ async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: Alert
     if (retry && covered.length) {
       const settings = await repo.getProjectAlerting(d.organizationId, d.projectId);
       if (!settings || settings.groupingMode === "off") throw new Skipped("skipped: alert grouping disabled");
-      const [monitors, open] = await Promise.all([
+      const [monitors, open, sources] = await Promise.all([
         repo.monitorsByIds([...new Set(covered.flatMap((i) => (i.monitorId ? [i.monitorId] : [])))]),
         repo.openIncidentIds(d.organizationId, covered.map((i) => i.id)).then((ids) => new Set(ids)),
+        repo.inboundSourcesOf(d.organizationId, covered.flatMap((i) => (i.monitorId ? [] : [i.id]))).then((rows) => new Map(rows.map((r) => [r.incidentId, r]))),
       ]);
       const routed = new Set(monitors.filter((m) => m.organizationId === d.organizationId && m.projectId === d.projectId
         && (!m.channelIds.length || m.channelIds.includes(channel.id))
         && (settings.groupingMode !== "tag" || m.tags.includes(settings.groupingTag?.trim() ?? ""))).map((m) => m.id));
-      kept = covered.filter((i) => !i.monitorId || routed.has(i.monitorId));
+      kept = covered.filter((i) => {
+        const source = sources.get(i.id);
+        return source ? source.active && source.channelIds.includes(channel.id) : !i.monitorId || routed.has(i.monitorId);
+      });
       if (!kept.length) throw new Skipped("skipped: grouped alert destination changed");
+      // an external alert keeps to the project's maintenance on a retry, grouped or not
+      if (sources.size && await repo.projectUnderMaintenance(d.organizationId, d.projectId)) {
+        kept = kept.filter((i) => !sources.has(i.id));
+        if (!kept.length) throw new Skipped("suppressed: maintenance");
+      }
       const current = kept.filter((i) => open.has(i.id) === (kindOf(i) === "incident.opened"));
       // "all recovered" stops being true as soon as one of them is failing again
       if (!current.length || (d.kind === GROUP_RECOVERY_KIND && current.length < kept.length)) throw new Skipped("skipped: the incidents changed before this summary could be sent");
@@ -439,13 +453,20 @@ async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: Alert
 /** A delivery row that counts as an alert people could have seen: not one that was skipped or failed. */
 export const wasDelivered = (r: { status?: string | null; ok?: boolean }) => (r.status ? r.status !== "skipped" && r.status !== "failed" : r.ok !== false);
 
+/** The inbound source stored on an external incident's evaluation note, or null for a monitor incident. */
+export function inboundSourceOf(incident: { evaluationNote?: string | null }): InboundSource | null {
+  if (!incident.evaluationNote?.startsWith("inbound:")) return null;
+  const source = incident.evaluationNote.slice("inbound:".length);
+  return (INBOUND_SOURCES as readonly string[]).includes(source) ? source as InboundSource : null;
+}
+
 /** Try failed incident alerts again. Each channel's own delivery row is updated; nothing here throws. */
 export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Entitlements = unmetered) {
   const due: DeliveryRetry[] = await repo.claimRetries(limit);
   for (const { delivery } of due) inc("openuptime_delivery_retries_total", 1, { kind: delivery.kind });
   // a phone is pushed once per event, also when several of its retries are due in the same round
   const pushedBy = new Map<string, PushedDevices>();
-  for (const { delivery, incident, monitor, channel } of due) {
+  for (const { delivery, incident, monitor, channel, inbound } of due) {
     if (isGroupKind(delivery.kind)) {
       if (!channel.enabled) {
         const why = "skipped: channel disabled";
@@ -455,7 +476,8 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
       await executeGroupDelivery(repo, delivery, channel, "en", entitlements, true);
       continue;
     }
-    if (!incident || !monitor) {
+    const inboundSource = incident && !monitor ? inboundSourceOf(incident) : null;
+    if (!incident || (!monitor && !inboundSource)) {
       const why = "skipped: the incident or monitor was removed";
       await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
       continue;
@@ -471,6 +493,33 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
       const why = delivery.kind === "incident.opened" ? "skipped: the incident was resolved before this alert could be sent" : "skipped: the incident was reopened before this alert could be sent";
       await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
       continue;
+    }
+    if (inboundSource) {
+      // A retry may outlive the occurrence, its source or the original choice of destinations.
+      let skip: string | undefined;
+      try {
+        const integration = inbound
+          ? await repo.getInboundIntegration(incident.organizationId, inbound.integrationId, [incident.projectId])
+          : null;
+        if (!integration?.enabled || integration.revokedAt || !integration.channelIds.includes(channel.id)) {
+          skip = "skipped: inbound source or destination no longer active";
+        } else if (await repo.projectUnderMaintenance(incident.organizationId, incident.projectId)) {
+          skip = "suppressed: maintenance";
+        }
+      } catch (e) {
+        log.error("inbound retry policy lookup failed", { err: e, deliveryId: delivery.id });
+        const waiting = !delivery.createdAt || Date.now() - delivery.createdAt.getTime() < ROUTING_WINDOW_SEC * 1000;
+        // Preserve any pending authorization marker without charging another provider attempt.
+        await repo.finishDelivery(delivery.id, {
+          status: "failed", error: delivery.error ?? null, message: "inbound retry policy unavailable",
+          retryInSec: waiting ? ROUTING_RETRY_SEC : null, keepAttempts: true,
+        }).catch((err) => log.error("could not defer inbound retry", err));
+        continue;
+      }
+      if (skip) {
+        await repo.finishDelivery(delivery.id, { status: "skipped", error: skip, message: skip }).catch((e) => log.error("delivery could not be marked skipped", e));
+        continue;
+      }
     }
     // A reopened incident alerts again as "down again". Which of its down alerts this is follows from the order they were
     // queued in: a later one makes this a stale original, an earlier one makes this the "again".
@@ -488,7 +537,20 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
       }
       reopened = opened.some((x) => x.createdAt < delivery.createdAt);
     }
-    const ev = await withProject(repo, incident.organizationId, eventOf(delivery.kind, incident, monitor, delivery.kind === "incident.escalated" ? incident.escalationLevel : incident.reminderCount, reopened));
+    const retryEvent: Event = inboundSource
+      ? {
+          kind: delivery.kind === "incident.resolved" ? "incident.resolved" : "incident.opened",
+          incident: { id: incident.id, title: incident.title, startedAt: incident.startedAt, resolvedAt: incident.resolvedAt },
+          reason: inbound?.summary ?? incident.title,
+          monitor: { projectId: incident.projectId, name: inbound?.summary ?? incident.title, target: inbound?.identity ?? "", type: "external" },
+          external: {
+            source: inboundSource, identity: inbound?.identity ?? "",
+            state: delivery.kind === "incident.resolved" ? "resolved" : "firing",
+            summary: inbound?.summary ?? incident.title, labels: inbound?.labels ?? {},
+          },
+        }
+      : eventOf(delivery.kind, incident, monitor!, delivery.kind === "incident.escalated" ? incident.escalationLevel : incident.reminderCount, reopened);
+    const ev = await withProject(repo, incident.organizationId, retryEvent);
     const eventKey = `${incident.id}:${delivery.kind}:${ev.count ?? 0}`;
     if (!pushedBy.has(eventKey)) pushedBy.set(eventKey, new Map());
     const pendingRouting = delivery.error === ROUTING_UNAVAILABLE;
@@ -1189,7 +1251,7 @@ export async function deliver(c: { type: string; name?: string; config: unknown;
     case "webhook": {
       need(cfg.url, "webhook URL");
       if (!ev.test && !webhookWants(c.config as Record<string, unknown>, ev.kind)) throw new Skipped(`skipped: the channel does not take ${ev.kind} alerts`);
-      const payload = { kind: ev.kind, ...(ev.count ? { count: ev.count } : {}), incident: withoutDiagnostics(ev.incident), monitor: { name: ev.monitor.name, target: ev.monitor.target }, ...(ev.project ? { project: ev.project } : {}), ...(ev.slow ? { slow: true } : {}), ...(ev.schemaDrift ? { schemaDrift: true } : {}), ...(ev.reopened ? { reopened: true } : {}) };
+      const payload = { kind: ev.kind, ...(ev.count ? { count: ev.count } : {}), incident: withoutDiagnostics(ev.incident), monitor: { name: ev.monitor.name, target: ev.monitor.target }, ...(ev.project ? { project: ev.project } : {}), ...(ev.slow ? { slow: true } : {}), ...(ev.schemaDrift ? { schemaDrift: true } : {}), ...(ev.reopened ? { reopened: true } : {}), ...(ev.external ? { external: ev.external } : {}) };
       const alert: WebhookAlert = { kind: ev.kind, status: !opened ? "up" : warning ? "degraded" : "down", message: text, incident: withoutDiagnostics(ev.incident), monitor: ev.monitor, project: ev.project, url: link, payload };
       // a delivery that was not queued (a channel test, or a log that could not be written) gets an id of its own
       await postWebhook(c.config as Record<string, unknown>, alert, ev.deliveryId ?? crypto.randomUUID());
@@ -1255,23 +1317,27 @@ export async function deliver(c: { type: string; name?: string; config: unknown;
           break;
         }
         const started = ev.incident.startedAt;
-        const rows: [string, string][] = [[L("Monitor"), ev.monitor.name]];
+        const rows: [string, string][] = ev.external
+          ? [[L("Source"), sourceLabel(ev.external.source)], [L("Alert"), ev.external.summary]]
+          : [[L("Monitor"), ev.monitor.name]];
         if (ev.workspace) rows.push([L("Workspace"), ev.workspace.name]);
         if (ev.project && ev.multiProject) rows.push([L("Project"), ev.project.name]);
-        if (ev.monitor.target) rows.push([L("Target"), ev.monitor.target]);
+        if (!ev.external && ev.monitor.target) rows.push([L("Target"), ev.monitor.target]);
         if (started) rows.push([L("Started"), utc(started)]);
-        if (opened && ev.reason) rows.push([L("Error"), ev.reason]);
+        if (opened && ev.reason && !ev.external) rows.push([L("Error"), ev.reason]);
         if (!opened && started && ev.incident.resolvedAt) {
           rows.push([L(ev.monitor.type === "domain" || ev.schemaDrift ? "Time needing attention" : "Downtime"), duration(ev.incident.resolvedAt.getTime() - started.getTime(), lang)]);
           rows.push([L("Resolved"), utc(ev.incident.resolvedAt)]);
         }
         const still = ev.kind === "incident.reminder" || ev.kind === "incident.escalated";
-        const heading = ev.schemaDrift ? schemaHeading(opened) : ev.monitor.type === "domain" ? domainHeading(ev, opened) : still ? (ev.slow ? "{name} is still responding slowly" : "{name} is still down") : opened ? (ev.slow ? "{name} is responding slowly" : "{name} is down") : "{name} has recovered";
-        const intro = ev.schemaDrift ? L(opened ? "Tool schemas changed while the MCP server remains reachable." : "Tool schema monitoring no longer reports a degraded state.") : ev.kind === "incident.reminder"
-          ? L("Nobody has acknowledged this incident yet. This is reminder {n} of {max}.", { n: String(ev.count ?? 1), max: String(MAX_REMINDERS) })
-          : ev.kind === "incident.escalated"
-            ? L("Nobody acknowledged this incident in time, so it was escalated to this channel.")
-            : L(opened ? (ev.slow ? "The monitor responded slower than its threshold on several checks in a row, so an incident was opened." : "The monitor failed its consecutive checks, so an incident was opened.") : "Checks are passing again and the incident is resolved.");
+        const heading = ev.schemaDrift ? schemaHeading(opened) : ev.monitor.type === "domain" ? domainHeading(ev, opened) : ev.external ? (opened ? "{name} is firing" : "{name} has recovered") : still ? (ev.slow ? "{name} is still responding slowly" : "{name} is still down") : opened ? (ev.slow ? "{name} is responding slowly" : "{name} is down") : "{name} has recovered";
+        const intro = ev.schemaDrift ? L(opened ? "Tool schemas changed while the MCP server remains reachable." : "Tool schema monitoring no longer reports a degraded state.") : ev.external
+          ? L(opened ? "An external alert source reported this alert as firing." : "An external alert source reported this alert as resolved.")
+          : ev.kind === "incident.reminder"
+            ? L("Nobody has acknowledged this incident yet. This is reminder {n} of {max}.", { n: String(ev.count ?? 1), max: String(MAX_REMINDERS) })
+            : ev.kind === "incident.escalated"
+              ? L("Nobody acknowledged this incident in time, so it was escalated to this channel.")
+              : L(opened ? (ev.slow ? "The monitor responded slower than its threshold on several checks in a row, so an incident was opened." : "The monitor failed its consecutive checks, so an incident was opened.") : "Checks are passing again and the incident is resolved.");
         const mail = actionEmail({
           title: L(heading, { name: ev.monitor.name }),
           body: intro,

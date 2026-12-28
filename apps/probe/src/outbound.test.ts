@@ -157,6 +157,8 @@ describe("outbound probe runner", () => {
     const started = probe.start();
     await vi.waitFor(() => expect(limits().filter((n) => n === 0).length).toBeGreaterThanOrEqual(2));
     expect(coordinator.claimed).toEqual(["long"]);
+    // the check starts only after its target was looked at, which on a busy machine takes longer than two heartbeats
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(1));
     finish();
     await vi.waitFor(() => expect(coordinator.claimed).toEqual(["long", "next"]));
     await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
