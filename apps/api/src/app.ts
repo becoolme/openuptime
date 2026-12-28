@@ -15,6 +15,7 @@ import { push } from "./routes/push";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
 import { monitors } from "./routes/monitors";
+import { inventories } from "./routes/inventories";
 import { projects } from "./routes/projects";
 import { publicStatus, statusPages } from "./routes/status";
 import { configureEmail, emailEnabled } from "./email";
@@ -345,6 +346,8 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     });
   }
   authed.route("/projects", projects);
+  // inventories live under /monitors/inventories and must match before /monitors/:id
+  authed.route("/monitors/inventories", inventories);
   authed.route("/monitors", monitors);
   authed.route("/incidents", incidents);
   authed.route("/channels", channels);

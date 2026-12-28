@@ -8,6 +8,7 @@ import { acceptFieldValues, fieldValuesUnchanged } from "./field-change-alerts";
 import { sendMonthlyReports } from "./reports";
 import { measure, type Measured } from "./probes";
 import { creditCost, unmetered, type Entitlements } from "./entitlements";
+import { refreshDueInventories } from "./inventory";
 
 const CONCURRENCY = 20;
 
@@ -146,6 +147,8 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
     await step("alert reminders", () => drainBatch((limit) => sendReminders(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
     await step("alert escalations", () => drainBatch((limit) => sendEscalations(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
   }
+  // opt-in JSON inventories that are due; each claim is atomic so overlapping ticks refresh each connection once
+  if (!pending || pending.inventories) await step("inventory refresh", () => refreshDueInventories(repo, entitlements));
   // cheap housekeeping once an hour, on a database lease rather than on one particular minute of the hour
   const purge = await repo.claimPeriodicWork(PURGE_WORK, { windowSec: PURGE_WINDOW_SEC, leaseSec: PURGE_LEASE_SEC })
     .catch((e) => (log.error("housekeeping purge lease failed", { err: e }), false));

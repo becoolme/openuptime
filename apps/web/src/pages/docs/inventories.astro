@@ -1,0 +1,80 @@
+---
+import Doc from "../../layouts/Doc.astro";
+const inventoryExample = JSON.stringify({
+  version: 1,
+  services: [
+    { id: "checkout", name: "Checkout", target: "https://checkout.example.com/health", intervalSec: 60, expectedStatus: 200, keyword: "ok", tags: ["production"] },
+    { id: "catalog", name: "Catalog", target: "https://catalog.example.com/health", intervalSec: 120, headers: { Authorization: "Bearer YOUR_CATALOG_TOKEN" } }
+  ]
+}, null, 2);
+const createExample = JSON.stringify({
+  name: "Production services",
+  source: "inventory:production",
+  url: "https://inventory.example.com/services.json",
+  headers: { Authorization: "Bearer YOUR_INVENTORY_TOKEN" },
+  refreshEnabled: false,
+  refreshIntervalSec: 3600
+}, null, 2);
+---
+<Doc title="JSON inventories" titleZh="JSON 清单同步" description="Sync HTTP monitors from a bounded HTTPS JSON inventory with preview, explicit removals and safe periodic refresh." descriptionZh="从有大小限制的 HTTPS JSON 清单同步 HTTP 监控项，支持预览、明确移除和安全定期刷新。" updated="2026-12-27" toc>
+  <div lang="en">
+    <h1>JSON inventories</h1>
+    <p class="lede">Keep HTTP monitors in step with a service inventory hosted behind a bounded HTTPS JSON endpoint.</p>
+    <h2 id="input-format">Input format</h2>
+    <p>Each inventory is a JSON document with a <code>services</code> list (an array or a <code>monitors</code> list is also accepted). Every entry needs a stable <code>id</code> and uses the same monitor field names as the API. Only HTTP monitors are supported.</p>
+    <pre><code>{inventoryExample}</code></pre>
+    <ul>
+      <li><code>id</code> identifies a service across feeds and releases. Duplicate IDs reject the whole document; a missing or invalid ID skips that row.</li>
+      <li>Only fields present on an entry are managed. Omitted fields, <code>channelIds</code>, <code>dependsOnMonitorId</code> and <code>paused</code> stay local, and monitors created by hand are never touched.</li>
+      <li>Rows with invalid targets, non-HTTP types, unsupported authentication or invalid values are listed as skipped and never applied.</li>
+      <li>Up to 500 services per document. An empty list is treated as a failed fetch, never as a request to remove every monitor.</li>
+    </ul>
+    <h2 id="connection-safety">Connection safety</h2>
+    <p>The inventory URL must use HTTPS and resolve to a public destination, or a private destination only where private targets are allowed for the deployment. Redirects are followed one hop at a time up to five hops; every hop must stay HTTPS on an allowed destination. Inventory headers are masked in responses and dropped when a redirect leaves the original origin. They are never copied into discovered monitors or sent to a monitor target.</p>
+    <p>Retrieval is bounded to 10 seconds and 256 KiB. Timeouts, HTTP errors, empty bodies, invalid JSON, incomplete downloads and oversized documents record a readable failure reason and leave every monitor, including its paused state, untouched. The last successful sync time is kept.</p>
+    <h2 id="preview-apply">Preview and apply</h2>
+    <p>Create a connection as a workspace owner or admin, then preview it. Preview compares the fetched services with monitors of the inventory's dedicated source namespace and returns additions, edits, missing targets, conflicts, skipped rows and unchanged entries, plus the destination project and plan capacity.</p>
+    <pre><code>{createExample}</code></pre>
+    <p>Applying requires the preview's destination and preview token. A changed feed, edited monitor, other destination project or moved connection is refused as stale, so preview and apply must be reviewed from the same state. Capacity, interval limits and project access are checked again on apply. Applying the same inventory twice is a no-op; renaming or changing a target keeps the existing monitor row and its history.</p>
+    <p>A service that disappears from the feed is shown under missing targets and kept. To remove one, select it in the preview and send its source ID in the explicit <code>remove</code> array; services still present in the feed cannot be removed this way.</p>
+    <h2 id="periodic-refresh">Opt-in periodic refresh</h2>
+    <p>Turn on <strong>Periodic refresh</strong> with an interval from 1 minute to 1 day to let the scheduler re-fetch the connection. Refresh applies valid additions and updates fields the feed manages, and never removes monitors, applies skipped rows or changes local fields. A failed refresh records the reason, preserves the last successful sync and waits for the next interval. Removals stay manual and explicit.</p>
+    <h2 id="api">API endpoints</h2>
+    <ul>
+      <li><code>GET /api/monitors/inventories</code> and <code>GET /api/monitors/inventories/:id</code> list connections with masked headers, last sync and last failure.</li>
+      <li><code>POST /api/monitors/inventories</code>, <code>PATCH</code> and <code>DELETE</code> manage connections. The source namespace is fixed once created and cannot be shared with imports or another inventory.</li>
+      <li><code>POST /api/monitors/inventories/:id/preview</code> fetches and compares without writing monitors.</li>
+      <li><code>POST /api/monitors/inventories/:id/apply</code> accepts <code>destination</code>, <code>previewToken</code> and optional <code>remove</code> source IDs.</li>
+    </ul>
+  </div>
+  <div lang="zh-CN">
+    <h1>JSON 清单同步</h1>
+    <p class="lede">通过有大小限制的 HTTPS JSON 端点托管的服务清单，让 HTTP 监控项保持同步。</p>
+    <h2 id="input-format-zh">输入格式</h2>
+    <p>每个清单是一个包含 <code>services</code> 列表的 JSON 文档（也接受数组或 <code>monitors</code> 列表）。每个条目都需要稳定的 <code>id</code>，并使用与 API 相同的监控项字段名。目前仅支持 HTTP 监控项。</p>
+    <pre><code>{inventoryExample}</code></pre>
+    <ul>
+      <li><code>id</code> 在不同发布中标识同一个服务。重复的 ID 会使整个文档被拒绝；缺失或无效的 ID 会跳过该行。</li>
+      <li>只有条目中出现的字段才由清单管理。未出现的字段、<code>channelIds</code>、<code>dependsOnMonitorId</code> 和 <code>paused</code> 保留本地设置，手动创建的监控项永远不会被修改。</li>
+      <li>目标无效、非 HTTP 类型、不支持认证或字段值无效的行会列为跳过，永远不会应用。</li>
+      <li>每个文档最多 500 个服务。空列表视为获取失败，绝不会被当作删除所有监控项的请求。</li>
+    </ul>
+    <h2 id="connection-safety-zh">连接安全</h2>
+    <p>清单地址必须使用 HTTPS 并解析到公网目标；仅当部署允许私有目标时才可使用私有地址。重定向逐跳跟随，最多五跳，每一跳都必须保持 HTTPS 且位于允许的目标上。清单请求头在响应中显示为掩码，并在重定向到其他来源时丢弃。它们绝不会复制到发现的监控项，也不会发送给监控目标。</p>
+    <p>获取过程限制为 10 秒和 256 KiB。超时、HTTP 错误、空响应、无效 JSON、下载不完整或文档过大都会记录可读的失败原因，并保持所有监控项（包括暂停状态）不变。上次成功同步时间会保留。</p>
+    <h2 id="preview-apply-zh">预览与应用</h2>
+    <p>由工作区所有者或管理员创建连接后进行预览。预览会将获取到的服务与清单专属来源标识下的监控项比较，返回新增、修改、缺失目标、冲突、跳过行和未变化条目，以及目标项目和套餐容量。</p>
+    <pre><code>{createExample}</code></pre>
+    <p>应用时需要带上一次预览返回的目标和预览令牌。清单发生变化、监控项被编辑、切换目标项目或连接被移动都会被判定为过期并拒绝，因此预览和应用必须针对同一状态审阅。应用时会再次检查容量、间隔限制和项目访问权限。对同一清单重复应用不会产生变化；重命名或修改目标会保留原有监控项及其历史。</p>
+    <p>从清单中消失的服务会列在缺失目标中并保留。如需移除，请在预览中勾选它，并在 <code>remove</code> 数组中显式提交其来源 ID；仍存在于清单中的服务不能这样移除。</p>
+    <h2 id="periodic-refresh-zh">可选的定期刷新</h2>
+    <p>开启<strong>定期刷新</strong>并选择 1 分钟到 1 天的间隔后，调度器会重新获取该连接。刷新会应用有效的新增条目并更新清单管理的字段，绝不会删除监控项、应用跳过的行或修改本地字段。刷新失败会记录原因、保留上次成功同步时间并等待下一个间隔。移除仍需手动明确确认。</p>
+    <h2 id="api-zh">API 端点</h2>
+    <ul>
+      <li><code>GET /api/monitors/inventories</code> 和 <code>GET /api/monitors/inventories/:id</code> 列出连接，包含掩码请求头、上次同步和上次失败原因。</li>
+      <li><code>POST /api/monitors/inventories</code>、<code>PATCH</code> 和 <code>DELETE</code> 管理连接。来源标识创建后不可更改，也不能与导入或其他清单共用。</li>
+      <li><code>POST /api/monitors/inventories/:id/preview</code> 获取并比较清单，不写入监控项。</li>
+      <li><code>POST /api/monitors/inventories/:id/apply</code> 接受 <code>destination</code>、<code>previewToken</code> 以及可选的 <code>remove</code> 来源 ID 列表。</li>
+    </ul>
+  </div>
+</Doc>

@@ -197,6 +197,59 @@ export type ImportMonitor = { source: string; sourceId: string; input: NewMonito
 export type ImportResult = { source: string; sourceId: string; status: "ready" | "created" | "duplicate"; monitorId: string | null; /** For a duplicate: what already holds this identity. */ existing?: { name: string; target: string } };
 export type ImportBatch = { rows: ImportResult[]; limit: { active: number; max: number; requested: number } | null };
 export type NewMonitor = MonitorInput & { heartbeatToken?: string | null; nextCheckAt?: Date };
+
+/** A bounded HTTPS JSON inventory whose entries are synced into HTTP monitors under its own source namespace. */
+export type MonitorInventory = {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  source: string;
+  name: string;
+  url: string;
+  headers: Record<string, string>;
+  /** Opt-in periodic refresh of additions and managed fields; removals remain explicit. */
+  refreshEnabled: boolean;
+  refreshIntervalSec: number;
+  lastAttemptAt: Date | null;
+  lastFetchedAt: Date | null;
+  /** Last successful apply or periodic refresh, kept across later failures. */
+  lastSyncedAt: Date | null;
+  /** Readable reason of the latest failed fetch, validation or sync, cleared by a later success. */
+  lastError: string | null;
+  lastErrorAt: Date | null;
+  nextRefreshAt: Date | null;
+  createdAt: Date;
+  updatedAt: Date;
+};
+export type NewMonitorInventory = {
+  source: string;
+  name: string;
+  url: string;
+  headers: Record<string, string>;
+  refreshEnabled: boolean;
+  refreshIntervalSec: number;
+  nextRefreshAt: Date | null;
+};
+export type MonitorInventoryPatch = Partial<Pick<MonitorInventory, "name" | "url" | "headers" | "refreshEnabled" | "refreshIntervalSec" | "nextRefreshAt">>;
+export type InventoryCreate = { sourceId: string; input: NewMonitor };
+export type InventoryUpdate = { id: string; sourceId: string; patch: MonitorPatch };
+export type InventoryRemoval = { id: string; sourceId: string };
+export type InventoryApplyInput = {
+  source: string;
+  expectedStateHash: string;
+  create: InventoryCreate[];
+  update: InventoryUpdate[];
+  remove: InventoryRemoval[];
+  maxActive: number | null;
+  /** Hash of the locked managed monitors, computed by the caller so previews can reject stale state. */
+  stateHash: (monitors: Monitor[]) => Promise<string>;
+};
+export type InventoryApplyResult =
+  | { status: "applied"; created: number; updated: number; removed: number }
+  | { status: "stale"; stateHash: string }
+  | { status: "limit"; limit: MonitorCapLimit; requested: number }
+  | { status: "conflict"; sourceId: string }
+  | { status: "not_found" };
 /** A plan's active-monitor cap refused a create or resume: `active` monitors counted against a `max` cap (null = no cap, never refused). */
 export type MonitorCapLimit = { active: number; max: number };
 /** One claimed `Idempotency-Key` for a create request: `scope` names the verified credential (never a secret), the rest pin the request. */
@@ -712,6 +765,27 @@ export interface Repo {
    */
   createMonitorWithinCap(orgId: string, projectId: string, input: NewMonitor, maxActive: number | null): Promise<Monitor | { limit: MonitorCapLimit }>;
   importMonitors(orgId: string, projectId: string, inputs: ImportMonitor[], options: { preview: boolean; maxActive: number | null }): Promise<ImportBatch>;
+
+  // ── JSON inventories ─────────────────────────────────────────────────────────
+  listInventories(orgId: string, projectId: string | string[], scope: Scope): Promise<MonitorInventory[]>;
+  getInventory(orgId: string, id: string, scope: Scope): Promise<MonitorInventory | null>;
+  inventoryBySource(orgId: string, projectId: string, source: string): Promise<MonitorInventory | null>;
+  /** True when a monitor already uses this source namespace in the project. */
+  monitorSourceExists(orgId: string, projectId: string, source: string): Promise<boolean>;
+  /** Source namespaces reserved by inventories or existing monitors in the project. */
+  reservedInventorySources(orgId: string, projectId: string): Promise<string[]>;
+  /** Source namespaces owned by inventory connections in the project. */
+  inventorySources(orgId: string, projectId: string): Promise<string[]>;
+  /** Returns null when another inventory of the project already uses the source namespace. */
+  createInventory(orgId: string, projectId: string, input: NewMonitorInventory): Promise<MonitorInventory | null>;
+  updateInventory(orgId: string, id: string, scope: Scope, patch: MonitorInventoryPatch): Promise<MonitorInventory | null>;
+  deleteInventory(orgId: string, id: string, scope: Scope): Promise<boolean>;
+  /** Record a retrieval/validation/sync attempt without changing the connection's configuration timestamp. */
+  recordInventoryAttempt(orgId: string, id: string, attempt: { at: Date; fetched?: boolean; synced?: boolean; error?: string | null }): Promise<MonitorInventory | null>;
+  /** Atomically lease due periodic refreshes, advancing each row's next due time by its interval. */
+  claimDueInventories?(limit: number): Promise<MonitorInventory[]>;
+  /** Apply creates, edits and explicit removals atomically, re-checking capacity and the previewed state under lock. */
+  applyInventory(orgId: string, projectId: string, inventoryId: string, input: InventoryApplyInput): Promise<InventoryApplyResult>;
   updateMonitor(orgId: string, id: string, scope: Scope, patch: MonitorPatch): Promise<Monitor | null>;
   /**
    * `updateMonitor` with the active-monitor cap re-checked in the same transaction (same per-workspace lock as
@@ -893,7 +967,7 @@ export interface Repo {
    * Which kinds of scheduler housekeeping could have work, in one cheap read. Each flag may be true when there turns out to
    * be nothing to do, never false when there is. Optional: without it every housekeeping step runs on every tick.
    */
-  pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean }>;
+  pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; inventories?: boolean }>;
   /**
    * End this app's database sessions whose transaction has been open longer than `transactionSec` (a worker that died
    * mid-transaction keeps its row locks, and claims skip locked monitors), and count unpaused monitors overdue by more than
