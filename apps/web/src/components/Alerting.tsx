@@ -87,6 +87,7 @@ export default function Alerting() {
   // the workspace default, shown in a project that follows it and restored when the project switches back to it
   const [defaults, setDefaults] = useState<ProjectAlerting | null>(null);
   const [projectId, setProjectId] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
   const [rulesErr, setRulesErr] = useState("");
   const [rulesNote, setRulesNote] = useState("");
   const [confirmUi, askConfirm] = useConfirm();
@@ -95,6 +96,7 @@ export default function Alerting() {
     setRulesErr(""); setRulesNote("");
     if (!rules) return;
     if (rules.custom !== false && rules.escalation.some((x) => !x.channelIds.length)) { setRulesErr(t("Pick at least one channel for each level.")); return; }
+    if (rules.custom !== false && rules.groupingMode === "tag" && !rules.groupingTag?.trim()) { setRulesErr(t("Pick a monitor tag to group alerts by.")); return; }
     try {
       if (everything) setRules(await api.saveDefaultAlerting(rules));
       else { const r = await api.saveProjectAlerting(projectId, rules); setRules(r); if (!r.custom) setDefaults(r); }
@@ -106,7 +108,7 @@ export default function Alerting() {
   const load = () => api.channels().then(setItems);
   const bp = useBrowserPush(webKey, items, load);
   const turnOnHere = async () => { const next = await bp.turnOn(); if (next === "blocked" || next === "unsupported") setBrowserHelp(true); };
-  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
+  useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); api.monitors().then((ms) => setTags([...new Set(ms.flatMap((m) => m.tags ?? []))].sort())).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
   const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setTpl({ opened: "", resolved: "" }); setPreview(null); setPreviewErr(""); setTestNote(""); setAdding(true); };
@@ -285,6 +287,38 @@ export default function Alerting() {
             </label>
             <p className="muted" style={{ margin: "0 0 10px" }}>{t("Repeats go to mobile app channels, at most 10 times.")}</p>
             <Toggle checked={!!rules.reminderEmail} onChange={(reminderEmail) => setRules({ ...rules, reminderEmail })} label={t("Repeat by email too")} description={t("Email channels get the repeats as well.")} />
+            <h4 style={{ margin: "18px 0 6px" }}>{t("Group alerts")}</h4>
+            <p className="muted" style={{ margin: "0 0 10px" }}>{t("When several monitors fail together, send the first alert immediately and summarize the rest in chat channels. Webhooks, PagerDuty, email, push and MCP monitors stay per incident.")}</p>
+            <label className="fld">{t("Group alerts by")}
+              <select className="in" value={rules.groupingMode ?? "off"} onChange={(e) => {
+                const groupingMode = e.target.value as "off" | "project" | "tag";
+                setRules({ ...rules, groupingMode, ...(groupingMode === "tag" ? {} : { groupingTag: null }) });
+              }}>
+                <option value="off">{t("Off")}</option>
+                <option value="project">{t("Project")}</option>
+                <option value="tag">{t("Monitor tag")}</option>
+              </select>
+            </label>
+            {rules.groupingMode === "tag" && (
+              <label className="fld">{t("Monitor tag")}
+                <input className="in" list="alert-group-tags" value={rules.groupingTag ?? ""} onChange={(e) => setRules({ ...rules, groupingTag: e.target.value })} placeholder="checkout" />
+                <datalist id="alert-group-tags">{tags.map((tag) => <option key={tag} value={tag} />)}</datalist>
+              </label>
+            )}
+            {rules.groupingMode && rules.groupingMode !== "off" && <>
+              <label className="fld">{t("Update summary every")}
+                <select className="in" value={rules.groupingUpdateMin ?? 5} onChange={(e) => setRules({ ...rules, groupingUpdateMin: Number(e.target.value) })}>
+                  {[1, 2, 5, 10, 15, 30, 60].map((n) => <option key={n} value={n}>{n} {t("min")}</option>)}
+                </select>
+              </label>
+              <label className="fld">{t("Repeat while still failing")}
+                <select className="in" value={rules.groupingRepeatMin ?? ""} onChange={(e) => setRules({ ...rules, groupingRepeatMin: e.target.value ? Number(e.target.value) : null })}>
+                  <option value="">{t("Off")}</option>
+                  {[5, 10, 15, 30, 60].map((n) => <option key={n} value={n}>{t("Every")} {n} {t("min")}</option>)}
+                </select>
+              </label>
+              <p className="muted" style={{ margin: "0 0 10px" }}>{t("Repeats only repeat an unchanged group; a new failure or recovery is summarized at the next update.")}</p>
+            </>}
             <h4 style={{ margin: "18px 0 6px" }}>{t("Escalation")}</h4>
             <p className="muted" style={{ margin: "0 0 10px" }}>{t("If nobody has acknowledged the incident after the delay, also notify these channels. Up to 3 levels.")}</p>
             {rules.escalation.map((st, i) => (
@@ -326,10 +360,13 @@ export default function Alerting() {
                   <b style={{ fontWeight: 500 }}>{d.channelName}</b>
                   <small>
                     {everything && <ProjectBadge id={d.projectId} projects={projects} />}
-                    {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "monitor.changed" ? t("Field change alerts") : d.kind === "server.resource" ? t("Server usage high") : d.kind === "server.resource.recovered" ? t("Server usage recovered") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
+                    {d.kind === "test" ? t("Test alert") : d.kind === "incident.opened" ? t("Down alert") : d.kind === "incident.resolved" ? t("Recovery alert") : d.kind === "incident.reminder" ? t("Reminder") : d.kind === "incident.escalated" ? t("Escalation") : d.kind === "incident.group" ? t("Group update") : d.kind === "incident.group.recovered" ? t("Group recovery") : d.kind === "monitor.changed" ? t("Field change alerts") : d.kind === "server.resource" ? t("Server usage high") : d.kind === "server.resource.recovered" ? t("Server usage recovered") : d.kind === "incident.muted" ? t("Down alert muted") : d.kind}
                     {d.monitorName && d.kind !== "test" ? ` · ${d.monitorName}` : ""} · {ago(d.createdAt)}
                   </small>
                   {reason && d.kind !== "incident.muted" && <small className="mono" style={{ color: state === "failed" ? "var(--down)" : "var(--muted)", wordBreak: "break-word" }}>{reason.startsWith("skipped: email allowance") ? t("Skipped: email allowance used up for this period") : reason}</small>}
+                  {!!d.groupedIncidents?.length && <small className="faint" style={{ display: "block", wordBreak: "break-word" }}>
+                    {t("Covered incidents")}: {d.groupedIncidents.map((inc, i) => <span key={inc.id}>{i > 0 ? ", " : ""}<a href={`/app/incidents/${inc.id}`}>{inc.monitorName}</a></span>)}
+                  </small>}
                 </div>
                 <span className={`pill ${stateClass(state)}`}>{t(state === "sent" ? "Sent" : state === "failed" ? "Failed" : state === "skipped" ? "Skipped" : state === "muted" ? "Muted" : state === "pending" ? "Pending" : "Sending")}</span>
               </div>

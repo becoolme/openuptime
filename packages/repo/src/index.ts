@@ -22,6 +22,11 @@ export type ChannelType = "email" | "slack" | "telegram" | "webhook" | "pagerdut
 /** Project ids a limited API key may touch; `null` = no limit (sessions and unrestricted keys). */
 export type Scope = string[] | null;
 
+export const ALERT_GROUPING_MODES = ["off", "project", "tag"] as const;
+export type AlertGroupingMode = (typeof ALERT_GROUPING_MODES)[number];
+/** Default interval between grouped updates while members are added or recover. */
+export const DEFAULT_GROUP_UPDATE_MIN = 5;
+
 export interface Project {
   id: string;
   organizationId: string;
@@ -30,6 +35,14 @@ export interface Project {
   reminderIntervalMin: number | null;
   reminderEmail: boolean;
   escalation: EscalationStep[];
+  /** How chat alerts are grouped for this project: off, by project, or by one monitor tag. */
+  groupingMode: AlertGroupingMode;
+  /** The monitor tag selected when groupingMode is "tag". */
+  groupingTag: string | null;
+  /** Minimum minutes between grouped update summaries when members arrive or recover. */
+  groupingUpdateMin: number;
+  /** Minutes between repeats of a still-failing group whose members have not changed; null = off. */
+  groupingRepeatMin: number | null;
   /** true = the settings above apply; false = the project follows the workspace default */
   alertingCustom: boolean;
 }
@@ -38,10 +51,13 @@ export interface EscalationStep {
   channelIds: string[];
   escalateAfterMin: number;
 }
-export type ProjectAlerting = Pick<Project, "reminderIntervalMin" | "reminderEmail" | "escalation">;
+export type ProjectAlerting = Pick<Project, "reminderIntervalMin" | "reminderEmail" | "escalation" | "groupingMode" | "groupingTag" | "groupingUpdateMin" | "groupingRepeatMin">;
 /** What a project's page shows: the rules in force, and whether they are the project's own or the workspace default. */
 export type ProjectAlertingState = ProjectAlerting & { custom: boolean };
-export const NO_FOLLOW_UPS: ProjectAlerting = { reminderIntervalMin: null, reminderEmail: false, escalation: [] };
+export const NO_FOLLOW_UPS: ProjectAlerting = {
+  reminderIntervalMin: null, reminderEmail: false, escalation: [],
+  groupingMode: "off", groupingTag: null, groupingUpdateMin: DEFAULT_GROUP_UPDATE_MIN, groupingRepeatMin: null,
+};
 /** Repeats stop after this many, whatever the interval. */
 export const MAX_REMINDERS = 10;
 export const REMINDER_INTERVALS = [5, 10, 15, 30, 60] as const;
@@ -606,12 +622,16 @@ export interface AlertDelivery {
   channelId: string | null;
   channelName: string;
   channelType: string;
-  /** incident.opened | incident.resolved | incident.reminder | incident.escalated | incident.muted | test | subscribers */
+  /** incident.opened | incident.resolved | incident.reminder | incident.escalated | incident.group | incident.group.recovered | incident.muted | test | subscribers */
   kind: string;
   incidentId: string | null;
   monitorName: string | null;
   ok: boolean;
   error: string | null;
+  /** Preformatted message of a grouped chat summary, kept so retries send the same text. */
+  groupMessage?: string | null;
+  /** Incidents a grouped chat summary covered, so the delivery log shows its members. */
+  groupedIncidents?: GroupedIncident[] | null;
   /** null on rows written before delivery states existed; read those through `ok` */
   status: DeliveryStatus | null;
   /** the reason in words, e.g. "failed: HTTP 500", "skipped: channel disabled" */
@@ -645,11 +665,89 @@ export interface EscalationDue {
   level: number;
 }
 
+export type GroupedIncident = { id: string; monitorName: string; title: string; monitorId?: string | null; kind?: "incident.opened" | "incident.resolved" };
+
 export interface DeliveryRetry {
   delivery: AlertDelivery;
-  incident: Incident;
-  monitor: Monitor;
+  /** Null for grouped chat summaries, which cover several incidents. */
+  incident: Incident | null;
+  monitor: Monitor | null;
   channel: AlertChannel;
+}
+
+export type AlertGroupEventInput = {
+  organizationId: string;
+  projectId: string;
+  channelId: string;
+  /** "project" or "tag:<name>"; computed per authorized destination. */
+  groupKey: string;
+  label: string;
+  incidentId: string;
+  monitorId?: string | null;
+  monitorName: string;
+  incidentTitle: string;
+  startedAt: Date;
+  kind: "incident.opened" | "incident.resolved";
+  updateIntervalMin: number;
+  repeatIntervalMin: number | null;
+  /** Reuse an existing delivery row when a first alert is re-evaluated after routing recovers. */
+  firstDeliveryId?: string;
+};
+export type AlertGroupEventResult = {
+  action: "first" | "added" | "recovered" | "duplicate" | "unmanaged";
+  groupId: string;
+  firstDeliveryId: string | null;
+  /** Pending row created for a first failure, ready to claim and send now. */
+  queued?: AlertDelivery;
+};
+export interface AlertGroup {
+  id: string;
+  organizationId: string;
+  projectId: string;
+  channelId: string;
+  groupKey: string;
+  label: string;
+  status: "active" | "resolved";
+  cycle: number;
+  updateIntervalMin: number;
+  repeatIntervalMin: number | null;
+  startedAt: Date;
+  lastSentAt: Date | null;
+  nextUpdateAt: Date | null;
+  nextRepeatAt: Date | null;
+  closedAt: Date | null;
+}
+export interface AlertGroupMember {
+  id: string;
+  groupId: string;
+  incidentId: string;
+  monitorId: string | null;
+  monitorName: string;
+  incidentTitle: string;
+  cycle: number;
+  active: boolean;
+  notifiedActive: boolean;
+  firstDeliveryId: string | null;
+}
+export interface AlertGroupClaim {
+  group: AlertGroup;
+  members: AlertGroupMember[];
+  channel: AlertChannel | null;
+  now: Date;
+}
+export interface AlertGroupFlushPlan {
+  /** Grouped summary rows to queue as pending deliveries. */
+  deliveries: NewDelivery[];
+  /** Final rows (for example skipped disabled channels) to write in the same transaction. */
+  finished?: NewDelivery[];
+  lastSentAt?: Date | null;
+  nextUpdateAt: Date | null;
+  nextRepeatAt: Date | null;
+  close?: boolean;
+  /** Current cycle members whose last-notified state changes. */
+  notify?: { id: string; notifiedActive: boolean }[];
+  /** Members this destination is no longer authorized to receive: keep them out of future summaries. */
+  mute?: string[];
 }
 
 export interface WorkspaceSettings {
@@ -1256,21 +1354,36 @@ export interface Repo {
    * Which kinds of scheduler housekeeping could have work, in one cheap read. Each flag may be true when there turns out to
    * be nothing to do, never false when there is. Optional: without it every housekeeping step runs on every tick.
    */
-  pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; inventories?: boolean }>;
+  pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; alertGroups?: boolean; inventories?: boolean }>;
   /**
    * End this app's database sessions whose transaction has been open longer than `transactionSec` (a worker that died
    * mid-transaction keeps its row locks, and claims skip locked monitors), and count unpaused monitors overdue by more than
    * `overdueSec`. Optional: a repo without it does neither.
    */
   endStuckWork?(o: { transactionSec: number; overdueSec: number }): Promise<{ ended: number; overdue: number }>;
-  /** All alerts of one incident, oldest first, when the incident is in the key's projects. */
+  /** All alerts of one incident, oldest first and including the grouped summaries that covered it, when the incident is in the key's projects. */
   incidentDeliveries(orgId: string, incidentId: string, scope: Scope): Promise<AlertDelivery[]>;
+  /** Those of `ids` that are unresolved incidents of the workspace. */
+  openIncidentIds(orgId: string, ids: string[]): Promise<string[]>;
+  /** Replace what a claimed grouped summary says and covers, when a retry leaves out members that no longer belong in it. */
+  rewriteGroupDelivery(id: string, v: { groupMessage: string; groupedIncidents: GroupedIncident[] }): Promise<void>;
   channelsByIds(orgId: string, ids: string[]): Promise<AlertChannel[]>;
   /** Start the incident's repeat and escalation clocks from the project's settings. */
   scheduleFollowUps(incident: Pick<Incident, "id" | "startedAt">, projectId: string): Promise<void>;
   /** Claim up to `limit` repeats that are due; each is returned to exactly one caller, and only the latest missed one is sent. Monitors for which `skip` answers true are left unclaimed (and uncounted). */
   claimReminders(limit: number, skip?: (monitor: Monitor) => Promise<boolean>): Promise<ReminderDue[]>;
   claimEscalations(limit: number): Promise<EscalationDue[]>;
+  /**
+   * Record an incident open or recovery for one authorized destination's alert group. Serializes concurrent events for
+   * the same destination and group key, and creates the immediate delivery row for the first failure in a cycle.
+   */
+  recordAlertGroupEvent(input: AlertGroupEventInput): Promise<AlertGroupEventResult>;
+  /**
+   * Lock due groups, let `plan` decide what to send, update group/member state and queue summary rows in one
+   * transaction. Concurrent workers each receive different groups. Members are first brought in line with their
+   * incidents, so a recovery or reopening that sent no alert event still reaches the next summary.
+   */
+  flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan | Promise<AlertGroupFlushPlan>): Promise<AlertDelivery[]>;
   /** The rules in force for the project: its own when it has them, otherwise the workspace default. */
   getProjectAlerting(orgId: string, projectId: string): Promise<ProjectAlertingState | null>;
   /** `custom: false` puts the project back on the workspace default (the values are then ignored); omitted means true. */

@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { ApiFlow, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, RedactedFieldChange } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, RedactedFieldChange, ServerAlertMetric } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = pgEnum("monitor_type", ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]);
@@ -41,7 +41,15 @@ export const project = pgTable(
     reminderEmail: boolean("reminder_email").notNull().default(false),
     /** Ordered escalation steps: [{ channelIds, escalateAfterMin }], minutes counted from the start of the incident. */
     escalation: jsonb("escalation").$type<{ channelIds: string[]; escalateAfterMin: number }[]>().notNull().default([]),
-    /** true = the three settings above apply; false = the project follows the workspace default in workspace_setting. */
+    /** Chat alert grouping: off, by project, or by one monitor tag. */
+    groupingMode: text("grouping_mode").$type<AlertGroupingMode>().notNull().default("off"),
+    /** The monitor tag selected when groupingMode is "tag". */
+    groupingTag: text("grouping_tag"),
+    /** Minutes between grouped update summaries while members arrive or recover. */
+    groupingUpdateMin: integer("grouping_update_min").notNull().default(5),
+    /** Minutes between repeats of an unchanged still-failing group; null = off. */
+    groupingRepeatMin: integer("grouping_repeat_min"),
+    /** true = the alerting settings above apply; false = the project follows the workspace default in workspace_setting. */
     alertingCustom: boolean("alerting_custom").notNull().default(false),
     /** Last incident number handed out in this project; bumped atomically when an incident is created. */
     incidentSeq: integer("incident_seq").notNull().default(0),
@@ -415,6 +423,10 @@ export const alertDelivery = pgTable(
     status: text("status").$type<"pending" | "sending" | "sent" | "failed" | "skipped">(),
     /** human reason shown next to the status, e.g. "failed: HTTP 500" or "skipped: channel disabled" */
     statusMessage: text("status_message"),
+    /** Preformatted grouped chat summary, kept so retries send the same text. */
+    groupMessage: text("group_message"),
+    /** Incidents a grouped summary covered, shown in the delivery log. */
+    groupedIncidents: jsonb("grouped_incidents").$type<GroupedIncident[]>(),
     /** set when a worker took the row (pending -> sending); a row stuck in sending is handed back after a few minutes */
     claimedAt: timestamp("claimed_at", { withTimezone: true }),
     emailQuotaAttempted: boolean("email_quota_attempted").notNull().default(false),
@@ -431,6 +443,64 @@ export const alertDelivery = pgTable(
     index("alert_delivery_status_idx").on(t.status, t.claimedAt),
     index("alert_delivery_incident_idx").on(t.incidentId),
     foreignKey({ name: "alert_delivery_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** One active (or recently closed) grouped alert per project, grouping key and destination channel. */
+export const alertGroup = pgTable(
+  "alert_group",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: uuid("project_id").notNull(),
+    channelId: uuid("channel_id").notNull(),
+    /** "project" or "tag:<name>": groups never cross projects or destinations. */
+    groupKey: text("group_key").notNull(),
+    /** Human label shown in summaries (project name or tag). */
+    label: text("label").notNull().default(""),
+    status: text("status").$type<"active" | "resolved">().notNull().default("active"),
+    /** Incremented whenever a closed group starts a new failure cycle. */
+    cycle: integer("cycle").notNull().default(1),
+    updateIntervalMin: integer("update_interval_min").notNull().default(5),
+    repeatIntervalMin: integer("repeat_interval_min"),
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    lastSentAt: timestamp("last_sent_at", { withTimezone: true }),
+    nextUpdateAt: timestamp("next_update_at", { withTimezone: true }),
+    nextRepeatAt: timestamp("next_repeat_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("alert_group_destination_idx").on(t.organizationId, t.projectId, t.channelId, t.groupKey),
+    index("alert_group_due_idx").on(t.status, t.nextUpdateAt, t.nextRepeatAt),
+    foreignKey({ name: "alert_group_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Incidents an alert group includes in its current cycle, and whether the last message reported them active. */
+export const alertGroupMember = pgTable(
+  "alert_group_member",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    groupId: uuid("group_id").notNull().references(() => alertGroup.id, { onDelete: "cascade" }),
+    incidentId: uuid("incident_id").notNull(),
+    monitorId: uuid("monitor_id"),
+    monitorName: text("monitor_name").notNull(),
+    incidentTitle: text("incident_title").notNull(),
+    cycle: integer("cycle").notNull().default(1),
+    /** currently failing as far as the latest event says */
+    active: boolean("active").notNull().default(true),
+    /** active state the last sent first alert or summary reported */
+    notifiedActive: boolean("notified_active").notNull().default(false),
+    /** Immediate delivery row for the first failure of a cycle, reused by routing retries. */
+    firstDeliveryId: uuid("first_delivery_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("alert_group_member_incident_idx").on(t.groupId, t.incidentId),
+    index("alert_group_member_cycle_idx").on(t.groupId, t.cycle),
   ],
 );
 
@@ -471,6 +541,10 @@ export const workspaceSetting = pgTable("workspace_setting", {
   reminderEmail: boolean("reminder_email").notNull().default(false),
   /** Only workspace-wide channels: the default applies to every project. */
   escalation: jsonb("escalation").$type<{ channelIds: string[]; escalateAfterMin: number }[]>().notNull().default([]),
+  groupingMode: text("grouping_mode").$type<AlertGroupingMode>().notNull().default("off"),
+  groupingTag: text("grouping_tag"),
+  groupingUpdateMin: integer("grouping_update_min").notNull().default(5),
+  groupingRepeatMin: integer("grouping_repeat_min"),
 });
 
 /** While a window is active, monitors it covers keep being checked but open no incidents and send no alerts. */

@@ -341,12 +341,21 @@ export type AlertDelivery = {
   statusMessage?: string | null;
   /** when the incident was acknowledged after this alert went out */
   acknowledgedAt?: string | null;
+  /** preformatted grouped chat summary text */
+  groupMessage?: string | null;
+  /** incidents a grouped summary covered */
+  groupedIncidents?: { id: string; monitorName: string; title: string }[] | null;
 };
 
 export type ProjectAlerting = {
   reminderIntervalMin: number | null;
   reminderEmail: boolean;
   escalation: { channelIds: string[]; escalateAfterMin: number }[];
+  /** chat alert grouping: off, by project, or by one monitor tag */
+  groupingMode?: "off" | "project" | "tag";
+  groupingTag?: string | null;
+  groupingUpdateMin?: number;
+  groupingRepeatMin?: number | null;
   /** a project's rules: true when it has its own, false when it follows the workspace default */
   custom?: boolean;
 };
@@ -452,7 +461,7 @@ export const api = {
   projectAlerting: (projectId: string) => req<ProjectAlerting>(`/projects/${projectId}/alerting`),
   saveProjectAlerting: (projectId: string, b: ProjectAlerting) => req<ProjectAlerting>(`/projects/${projectId}/alerting`, { method: "PUT", body: JSON.stringify(b) }),
   defaultAlerting: () => req<ProjectAlerting>("/settings/alerting"),
-  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation }) }),
+  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation, groupingMode: b.groupingMode ?? "off", groupingTag: b.groupingTag ?? null, groupingUpdateMin: b.groupingUpdateMin ?? 5, groupingRepeatMin: b.groupingRepeatMin ?? null }) }),
   alertLog: (limit = 30) => req<AlertDelivery[]>(`/alert-log?limit=${limit}`),
   settings: () => req<WorkspaceSettings>("/settings"),
   updateSettings: (b: Partial<WorkspaceSettings>) =>
