@@ -20,8 +20,8 @@
       },
       "required": true,
       "description": {
-        "en": "For example http://127.0.0.1:11434, without a trailing slash.",
-        "zh": "例如 http://127.0.0.1:11434，末尾不要带斜杠。"
+        "en": "For example http://127.0.0.1:11434.",
+        "zh": "例如 http://127.0.0.1:11434。"
       }
     },
     {

@@ -13,18 +13,17 @@ const template: MonitorTemplate = {
 };
 
 describe("monitor template inputs", () => {
-  it("represents boolean inputs as unset, true or false instead of an ambiguous checkbox", () => {
+  it("represents boolean inputs as unset, yes or no instead of an ambiguous checkbox", () => {
     const html = renderToStaticMarkup(createElement(InputField, { input: booleanInput, value: false, disabled: false, onChange() {} }));
     expect(html).toContain("<select");
-    expect(html).toContain('<option value="">—</option>');
-    expect(html).toContain('<option value="false" selected="">false</option>');
+    expect(html).toContain('<option value="">Choose…</option>');
+    expect(html).toContain('<option value="false" selected="">No</option>');
     expect(html).not.toContain('type="checkbox"');
   });
 
-  it("shows input type and default metadata", () => {
+  it("fills in the default and keeps schema terms off the screen", () => {
     const html = renderToStaticMarkup(createElement(InputField, { input: stringInput, value: stringInput.default, disabled: false, onChange() {} }));
-    expect(html).toContain("string");
-    expect(html).toContain("Default");
+    expect(html).not.toMatch(/>\s*string\b/);
     expect(html).toContain("Spring Boot service");
     expect(html).toContain('placeholder="billing-api"');
   });

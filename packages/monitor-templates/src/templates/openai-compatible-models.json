@@ -21,8 +21,8 @@
       },
       "required": false,
       "description": {
-        "en": "The OpenAI-compatible base URL, without a trailing slash.",
-        "zh": "OpenAI 兼容 API 的基础地址，末尾不要带斜杠。"
+        "en": "The OpenAI-compatible base URL.",
+        "zh": "OpenAI 兼容 API 的基础地址。"
       },
       "default": "https://api.openai.com/v1"
     },

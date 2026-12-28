@@ -21,7 +21,7 @@ export default function IncidentDiagnosis({ d }: { d: IncidentDiagnostics }) {
   const shown = failing.length ? failing : d.regions;
   return (
     <div className="card cc">
-      <div className="cc-h"><h3>{t("What the check saw")}</h3><span className="faint" style={{ fontSize: 13 }}>{fmtTime(d.checkedAt, { utc: true, seconds: true })} UTC</span></div>
+      <div className="cc-h"><h3>{t("What the check saw")}</h3><span className="faint" style={{ fontSize: 13 }}>{fmtTime(d.checkedAt, { utc: true, seconds: true })}</span></div>
       {d.regions.length > 1 && (
         <>
           <div className="rr res th"><span>{t("Region")}</span><span>{t("Result")}</span><span>{t("Code")}</span><span>{t("Latency")}</span><span>{t("Error")}</span></div>

@@ -24,7 +24,7 @@ async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
 describe("probe handler", () => {
   it("answers a health GET without credentials", async () => {
     const res = await handleProbe(new Request("http://probe/"), { secret, region: "fra1" });
-    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION, capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION, capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1", "json-assert-v3", "http-response-preview-v1"]) });
     const unready = await handleProbe(new Request("http://probe/"), { secret: undefined, region: "fra1" });
     expect(await unready.json()).toMatchObject({ ok: true, ready: false, capabilities: expect.any(Array) });
   });
@@ -127,6 +127,13 @@ describe("probe handler", () => {
     expect(parseCheck({ ...check, acceptedStatuses: 200 })).toHaveProperty("error");
     expect(parseCheck({ ...check, acceptedStatuses: "200-299,401" })).toMatchObject({ input: { acceptedStatuses: "200-299,401" } });
     expect(parseCheck({ ...check, expectedStatus: 301, expectedLocation: "/new" })).toMatchObject({ input: { expectedLocation: "/new" } });
+  });
+
+  it("validates response capture as an HTTP-only boolean and preserves it", () => {
+    expect(parseCheck({ ...check, captureResponse: true })).toMatchObject({ input: { captureResponse: true } });
+    expect(parseCheck({ ...check, captureResponse: false })).toMatchObject({ input: {} });
+    expect(parseCheck({ ...check, captureResponse: "true" })).toHaveProperty("error");
+    expect(parseCheck({ ...check, type: "tcp", target: "example.com:443", captureResponse: true })).toHaveProperty("error");
   });
 
   it("accepts the remaining MCP deadline and centrally resolved bearer token, but never a refresh credential", () => {
@@ -275,6 +282,13 @@ describe("probe handler", () => {
       expect(typeof up.latencyMs).toBe("number");
       const down = await (await handleProbe(await signed({ ...check, target: `${url}/down` }), { secret })).json() as { ok: boolean; statusCode: number };
       expect(down).toMatchObject({ ok: false, statusCode: 503 });
+    });
+
+    it("returns a bounded response preview only when one was requested", async () => {
+      const plain = await (await handleProbe(await signed({ ...check, target: `${url}/` }), { secret })).json() as { responsePreview?: unknown };
+      expect(plain.responsePreview).toBeUndefined();
+      const captured = await (await handleProbe(await signed({ ...check, target: `${url}/`, captureResponse: true }), { secret })).json() as { responsePreview?: { body: string; truncated: boolean } };
+      expect(captured.responsePreview).toEqual({ body: "hello from the target", truncated: false });
     });
 
     it("refuses checks beyond the concurrency limit without waiting", async () => {

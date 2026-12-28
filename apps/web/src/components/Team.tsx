@@ -1,10 +1,13 @@
 import { t } from "../lib/i18n";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
+import ActionMenu from "./ActionMenu";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { authClient } from "../lib/auth-client";
 import { errorMessage } from "../lib/errors";
 import { api } from "../lib/api";
+import { copyText } from "../lib/copy";
+import { toast } from "@openuptime/ui/toast";
 import Modal from "@openuptime/ui/modal";
 import Segmented from "@openuptime/ui/segmented";
 import PageHeader from "@openuptime/ui/page-header";
@@ -23,30 +26,6 @@ function expiry(at?: string) {
   if (ms <= 0) return t("Expired");
   const d = Math.floor(ms / 864e5);
   return d >= 1 ? `${t("Expires in")} ${d} ${t(d === 1 ? "day" : "days")}` : t("Expires today");
-}
-
-/** "⋯" button with a small dropdown of row actions. */
-function RowMenu({ items, busy }: { items: { label: string; danger?: boolean; run: () => void | Promise<void> }[]; busy?: boolean }) {
-  const [open, setOpen] = useState(false);
-  const ref = useRef<HTMLSpanElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const away = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    document.addEventListener("mousedown", away);
-    return () => document.removeEventListener("mousedown", away);
-  }, [open]);
-  return (
-    <span className="tm-act" ref={ref}>
-      <button className="btn sm tm-dots" aria-label={t("Actions")} aria-haspopup="menu" aria-expanded={open} disabled={busy} onClick={() => setOpen(!open)}>{busy ? "…" : "⋯"}</button>
-      {open && (
-        <div className="menu card" role="menu">
-          {items.map((it) => (
-            <button key={it.label} role="menuitem" className={`mi ${it.danger ? "danger" : ""}`} onClick={() => { setOpen(false); void it.run(); }}>{it.label}</button>
-          ))}
-        </div>
-      )}
-    </span>
-  );
 }
 
 export default function Team() {
@@ -101,7 +80,7 @@ export default function Team() {
             <p className="muted">{t("They’ll get an email. You can also share this link directly:")}</p>
             <div className="lk">
               <code className="mono">{sent.link}</code>
-              <button className="btn sm" onClick={() => { navigator.clipboard?.writeText(sent.link).then(() => setCopied(true)).catch(() => {}); }}>{copied ? t("Copied") : t("Copy link")}</button>
+              <button className="btn sm" onClick={async () => { if (await copyText(sent.link)) setCopied(true); }}>{copied ? t("Copied") : t("Copy link")}</button>
             </div>
           </div>
           <button className="x" aria-label={t("Dismiss")} onClick={() => setSent(null)}>×</button>
@@ -117,7 +96,7 @@ export default function Team() {
                 <div className="nm"><span className="av">{initial(m.user.name || m.user.email)}</span><div><b style={{ fontWeight: 600 }}>{m.user.name}</b><small>{m.user.email}</small></div></div>
                 <span><span className={`pill ${m.role === "owner" ? "up" : ""}`}>{t(m.role)}</span></span>
                 {m.role !== "owner" ? (
-                  <RowMenu busy={removing === m.id} items={[{
+                  <ActionMenu busy={removing === m.id} items={[{
                     label: t("Remove from workspace"), danger: true,
                     run: async () => askConfirm({
                       title: t("Remove from workspace"),
@@ -138,10 +117,10 @@ export default function Team() {
               <div className="tr tm-tr inv" key={i.id}>
                 <div className="nm"><span className="av ghost">?</span><div><b style={{ fontWeight: 600 }}>{i.email}</b><small>{expiry(i.expiresAt)}</small></div></div>
                 <span><span className="pill pending">{t("pending")}</span></span>
-                <RowMenu busy={canceling === i.id} items={[
+                <ActionMenu busy={canceling === i.id} items={[
                   {
                     label: t("Copy invite link"),
-                    run: async () => { await navigator.clipboard?.writeText(`${location.origin}/accept-invite/${i.id}`).catch(() => {}); },
+                    run: async () => { if (await copyText(`${location.origin}/accept-invite/${i.id}`)) toast(t("Copied")); },
                   },
                   {
                     label: t("Cancel invitation"), danger: true,

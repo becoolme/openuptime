@@ -20,8 +20,8 @@
       },
       "required": true,
       "description": {
-        "en": "For example https://cluster.example.com:6443, without a trailing slash.",
-        "zh": "例如 https://cluster.example.com:6443，末尾不要带斜杠。"
+        "en": "For example https://cluster.example.com:6443.",
+        "zh": "例如 https://cluster.example.com:6443。"
       }
     },
     {

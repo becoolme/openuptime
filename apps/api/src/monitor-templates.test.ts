@@ -120,6 +120,14 @@ describe("monitor template catalog", () => {
     expect(messages(() => validateTemplateCatalog([invalid]))).toMatch(/header/i);
   });
 
+  it("accepts a base URL with or without a trailing slash", () => {
+    for (const baseUrl of ["https://blog.example.com", "https://blog.example.com/", "https://blog.example.com//"]) {
+      expect(prepareTemplateDraft(byId("wordpress-rest-index"), { baseUrl }).target).toBe("https://blog.example.com/wp-json/");
+    }
+    // an address that fills the whole field is left as typed
+    expect(prepareTemplateDraft(byId("mcp-server-discovery"), { serverUrl: "https://mcp.example.com/" }).target).toBe("https://mcp.example.com/");
+  });
+
   it("requires missing inputs, including a required secret", () => {
     expect(problems(() => prepareTemplateDraft(byId("spring-boot-actuator-health"), {}))[0]).toMatchObject({ path: "inputs.healthUrl" });
     const template = copy(byId("spring-boot-actuator-health"));

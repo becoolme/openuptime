@@ -305,7 +305,11 @@ function readInputs(template: MonitorTemplate, raw: unknown): InputValues {
 function substituteString(text: string, values: InputValues): unknown {
   const whole = text.match(WHOLE_TOKEN);
   if (whole) return values[whole[1]] ?? "";
-  return text.replace(TOKEN, (_token, key: string) => String(values[key] ?? ""));
+  return text.replace(TOKEN, (token, key: string, at: number) => {
+    const value = String(values[key] ?? "");
+    // "https://host/" followed by "/path" would request "//path", which many servers answer with a 404
+    return text[at + token.length] === "/" ? value.replace(/\/+$/, "") : value;
+  });
 }
 
 /** Substitutes values in JSON data. Empty header values are omitted, which is how optional credentials leave no header behind. */

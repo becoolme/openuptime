@@ -20,8 +20,8 @@
       },
       "required": true,
       "description": {
-        "en": "For example https://registry.example.com, without a trailing slash.",
-        "zh": "例如 https://registry.example.com，末尾不要带斜杠。"
+        "en": "For example https://registry.example.com.",
+        "zh": "例如 https://registry.example.com。"
       }
     },
     {

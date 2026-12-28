@@ -7,15 +7,11 @@ const guideHref = (id: string) => `/docs/monitor-templates/${id}`;
 const useHref = (id: string) => `/app?template=${encodeURIComponent(id)}`;
 const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?? "").toUpperCase();
 ---
-<Doc title="Monitor templates" titleZh="监控模板" description="Ten ready-to-edit monitor templates for common services, with setup guidance in English and Chinese." descriptionZh="十个可直接编辑的常见服务监控模板，附中英文配置指南。" updated="2026-12-28" toc>
+<Doc title="Monitor templates" titleZh="监控模板" description="Ten ready-to-edit monitor templates for common services, with setup guidance in English and Chinese." descriptionZh="十个可直接编辑的常见服务监控模板，附中英文接入指南。" updated="2026-12-28" toc>
   <div lang="en">
     <h1>Monitor templates</h1>
     <p class="lede">Start with a ready-to-edit check for a common service, then change the target, credentials and thresholds before saving anything.</p>
-    <label class="tpl-search">
-      <span>Search</span>
-      <input class="tpl-input" type="search" placeholder="Search templates…" autocomplete="off" />
-    </label>
-    <p class="tpl-count">{templateDocuments.length} templates</p>
+    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="Search templates" placeholder="Search templates" autocomplete="off" /></div>
     <div class="tpl-grid">
       {templateDocuments.map((template) => (
         <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
@@ -27,19 +23,19 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
           <h3>{template.name.en}</h3>
           <p>{template.description.en}</p>
           <div class="tpl-actions">
-            <a class="btn-s primary" href={useHref(template.id)}>Use template</a>
+            <a class="btn-s" href={useHref(template.id)}>Use template</a>
             <a class="btn-s" href={guideHref(template.id)}>Setup guide</a>
           </div>
         </article>
       ))}
     </div>
-    <p class="tpl-empty" hidden>No templates match this search.</p>
-    <h2 id="how-templates-work">How templates work</h2>
-    <p>Use template opens an editable monitor draft in the app. It does not save the monitor: choose the intended project, replace placeholders and credentials, then explicitly select Create monitor. Credentials belong in monitor headers or OAuth settings, never in the link or target URL.</p>
-    <p>Templates that need to reach a private service are marked Private network. They need a checker that can reach that network; hosted public regions cannot connect to private addresses.</p>
-    <p>List-only templates inventory or discover data without inference requests or MCP tool calls. Their guides explain the exact read-only behavior.</p>
+    <p class="tpl-empty" role="status" hidden>No templates match this search.</p>
+    <h2 id="using">Using a template</h2>
+    <p><strong>Use template</strong> opens the template in the app, where you fill in the address and credentials and press <strong>Continue to monitor form</strong>. You can also start from <strong>Templates</strong> on the Monitors page. The normal monitor form opens with the generated values. You can still change every field, and the monitor exists only after you press <strong>Create monitor</strong>.</p>
+    <p><strong>Private network</strong> marks services that usually have a private address. Regions on the public internet cannot reach those; use a <a href="/docs/regions#private-probes">private probe</a> or an installation that is allowed to check private addresses.</p>
+    <p><strong>List-only</strong> marks checks that only ask for a list, of models or MCP tools. They never run a model or call a tool.</p>
     <h2 id="sharing">Sharing a filled template</h2>
-    <p>In the app, <strong>Copy share link</strong> creates a dashboard address such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Opening it asks for the same inputs again. Only non-secret input values are encoded, and sharing requires HTTP(S) URLs without credentials, queries or fragments. Secret inputs are never put in the link, never have defaults in a template, and are sent only when you prepare and then save the draft yourself.</p>
+    <p>Open <strong>Share this filled template</strong> to copy a link such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Whoever opens it sees the same template with the same values filled in. Secret values are never put in the link. A link can only be made when every URL is HTTP(S) and has no credentials, query or fragment; you can still use such URLs in a template you do not share.</p>
     <h2 id="api-mcp">API and MCP</h2>
     <p>The REST catalog is <code>GET /api/monitor-templates</code>, <code>GET /api/monitor-templates/:id</code> and <code>POST /api/monitor-templates/:id/draft</code>. MCP exposes the same catalog as the read-only tools <code>list_monitor_templates</code>, <code>get_monitor_template</code> and <code>prepare_monitor_template</code>. Neither browsing nor preparation creates a monitor, resolves the target's DNS or sends a request to the target. Creation is a separate explicit <code>POST /api/monitors</code> or <code>create_monitor</code> call with the reviewed draft.</p>
     <h2 id="format">Template format, version 1</h2>
@@ -74,11 +70,7 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
   <div lang="zh-CN">
     <h1>监控模板</h1>
     <p class="lede">从可直接编辑的常见服务检查开始，在保存前修改目标、凭据和阈值。</p>
-    <label class="tpl-search">
-      <span>搜索</span>
-      <input class="tpl-input" type="search" placeholder="搜索模板…" autocomplete="off" />
-    </label>
-    <p class="tpl-count">{templateDocuments.length} 个模板</p>
+    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="搜索模板" placeholder="搜索模板" autocomplete="off" /></div>
     <div class="tpl-grid">
       {templateDocuments.map((template) => (
         <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
@@ -90,19 +82,19 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
           <h3>{template.name.zh}</h3>
           <p>{template.description.zh}</p>
           <div class="tpl-actions">
-            <a class="btn-s primary" href={useHref(template.id)}>使用模板</a>
-            <a class="btn-s" href={guideHref(template.id)}>配置指南</a>
+            <a class="btn-s" href={useHref(template.id)}>使用模板</a>
+            <a class="btn-s" href={guideHref(template.id)}>接入指南</a>
           </div>
         </article>
       ))}
     </div>
-    <p class="tpl-empty" hidden>没有符合搜索条件的模板。</p>
-    <h2 id="how-templates-work-zh">模板如何工作</h2>
-    <p>“使用模板”会在应用中打开一个可编辑的监控草稿，不会自动保存：请选择目标项目、替换占位符和凭据，然后明确点击“创建监控”。凭据应放在监控请求头或 OAuth 设置中，绝不能放进链接或目标 URL。</p>
-    <p>需要访问私有服务的模板会标记“私有网络”。检测端必须能访问该网络；托管的公共检测区域无法连接私有地址。</p>
-    <p>“仅列表”模板只做清单或发现，不发送推理请求，也不调用 MCP 工具。各指南会说明具体的只读行为。</p>
+    <p class="tpl-empty" role="status" hidden>没有符合搜索条件的模板。</p>
+    <h2 id="using-zh">使用模板</h2>
+    <p>点击<strong>使用模板</strong>会在应用中打开该模板，填好地址和凭据后点击<strong>继续填写监控项</strong>。也可以从监控页的<strong>模板</strong>按钮开始。随后打开的是普通的监控表单，已填入生成的值；所有字段仍可修改，点击<strong>创建监控</strong>后才会真正创建。</p>
+    <p>标有<strong>私有网络</strong>的服务通常使用内网地址，公网检测区域无法访问。请使用<a href="/docs/regions#private-probes-zh">私有探针</a>，或允许检测内网地址的自托管实例。</p>
+    <p>标有<strong>仅列表</strong>的检查只读取模型或 MCP 工具的列表，不会运行模型，也不会调用工具。</p>
     <h2 id="sharing-zh">分享已填写的模板</h2>
-    <p>在应用中，<strong>复制分享链接</strong>会生成类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code> 的控制台地址。打开链接的人会看到同样的输入值。链接只编码非密钥输入，分享时 HTTP(S) 地址不能包含凭据、查询参数或片段。密钥输入绝不会进入链接，模板也不能为密钥设置默认值，只有你自己准备并保存草稿时才会发送。</p>
+    <p>展开<strong>分享填好的模板</strong>即可复制链接，形式类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>。打开链接的人会看到同一个模板和已填好的值。密钥绝不会写入链接。只有当所有 URL 都是 HTTP(S)，且不含凭据、查询参数或片段时才能生成链接；不分享时仍可使用这类 URL。</p>
     <h2 id="api-mcp-zh">API 与 MCP</h2>
     <p>REST 目录包含 <code>GET /api/monitor-templates</code>、<code>GET /api/monitor-templates/:id</code> 和 <code>POST /api/monitor-templates/:id/draft</code>。MCP 通过只读工具 <code>list_monitor_templates</code>、<code>get_monitor_template</code> 和 <code>prepare_monitor_template</code> 暴露同一个目录。浏览和准备都不会创建监控、解析目标 DNS 或向目标发送请求。审阅草稿后，必须通过独立的 <code>POST /api/monitors</code> 或 <code>create_monitor</code> 显式创建。</p>
     <h2 id="format-zh">模板格式版本 1</h2>
@@ -153,12 +145,7 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
       for (const other of inputs) if (other !== input) other.value = input.value;
       filter(input.value);
     });
-    let stored = null;
-    try {
-      stored = sessionStorage.getItem("openuptime-monitor-template");
-      sessionStorage.removeItem("openuptime-monitor-template");
-    } catch {}
-    const selected = new URLSearchParams(window.location.search).get("template") || stored;
+    const selected = new URLSearchParams(window.location.search).get("template");
     if (selected) {
       const matches = cards.filter((card) => card.getAttribute("data-template-id") === selected);
       for (const card of matches) card.classList.add("selected");
@@ -169,19 +156,19 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
 </script>
 
 <style is:global>
-  .doc .tpl-search { display: grid; gap: 6px; color: var(--muted); font-size: 14px; }
-  .doc .tpl-search input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: 15px var(--sans); padding: 10px 12px; outline: none; }
+  .doc .tpl-search { margin: 0 0 14px; }
+  .doc .tpl-search input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: 16px var(--sans); padding: 10px 12px; outline: none; }
   .doc .tpl-search input:focus { border-color: var(--accent); }
-  .doc .tpl-count { color: var(--muted); font-size: 14px; margin: 8px 0 14px; }
   .doc .tpl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
-  .doc .tpl-card { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 16px 18px; }
+  .doc .tpl-card { border: 1px solid var(--line); border-radius: 12px; background: var(--surface); padding: 16px 18px; display: flex; flex-direction: column; }
+  .doc .tpl-card[hidden] { display: none; }
   .doc .tpl-card.selected { border-color: var(--accent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 20%, transparent); }
   .doc .tpl-card h3 { margin: 8px 0 6px; font-size: 17px; }
   .doc .tpl-card p { color: var(--muted); font-size: 14px; line-height: 1.55; margin: 0 0 14px; }
   .doc .tpl-badges { display: flex; flex-wrap: wrap; gap: 6px; }
   .doc .tpl-badges span { border: 1px solid var(--line-2); border-radius: 999px; color: var(--muted); font: 11px var(--mono); padding: 1px 7px; }
-  .doc .tpl-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-  .doc .tpl-actions .btn-s { height: 34px; padding: 0 12px; font-size: 14px; }
+  .doc .tpl-actions { margin-top: auto; display: flex; flex-wrap: wrap; gap: 8px; }
+  .doc .tpl-actions a.btn-s { height: 34px; padding: 0 12px; font-size: 14px; }
   .doc .tpl-empty { color: var(--muted); }
   @media (max-width: 680px) { .doc .tpl-grid { grid-template-columns: 1fr; } }
 </style>

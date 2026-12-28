@@ -20,12 +20,12 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
       en: [
         "Enter the installation's /api/ready address. The default watches the public hosted service; replace it for another installation.",
         "Leave authentication empty unless a reverse proxy requires it; add only the proxy credential as a header in the editable draft.",
-        "Review the project, interval and alert channels, then create the monitor explicitly.",
+        "Review the project, interval and alert channels, then create the monitor.",
       ],
       zh: [
         "填写实例的 /api/ready 地址。默认监控公开托管服务，监控其他实例时请替换。",
         "只有反向代理要求认证时才添加认证；在可编辑草稿中只把代理所需凭据放入请求头。",
-        "检查项目、检测间隔和告警渠道，然后明确点击创建监控。",
+        "检查项目、检测间隔和告警渠道，然后创建监控。",
       ],
     },
     permissions: l("/api/ready itself needs no OpenUptime credential. If the site sits behind a reverse proxy or SSO, the check needs only the credential or network rule required to pass that layer.", "/api/ready 本身不需要 OpenUptime 凭据。如果站点位于反向代理或 SSO 之后，检查只需能通过该层的最小凭据或网络规则。"),
@@ -39,12 +39,12 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
       en: [
         "Enter the full Actuator health URL, usually the application base URL plus /actuator/health.",
         "Expose the health actuator endpoint in the application and provide a bearer token if Spring Security protects it.",
-        "Create the monitor only after choosing the intended project and alert channels.",
+        "Choose the project and alert channels, then create the monitor.",
       ],
       zh: [
         "填写完整的 Actuator 健康地址，通常是应用基础地址加 /actuator/health。",
         "在应用中暴露 health actuator 端点；如果 Spring Security 保护该端点，请提供 Bearer 令牌。",
-        "确认目标项目和告警渠道后，再明确创建监控。",
+        "确认目标项目和告警渠道后，再创建监控。",
       ],
     },
     permissions: l("The health endpoint must be enabled and exposed. If it is secured, use a credential allowed only to read the health endpoint; detailed health may need additional Spring Boot configuration, but the aggregate status checked here does not.", "必须启用并暴露 health 端点。如果端点受保护，请使用只允许读取健康端点的凭据；详细健康信息可能需要额外的 Spring Boot 配置，但这里检查的聚合 status 不需要。"),
@@ -63,7 +63,7 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
       zh: [
         "填写 Ollama 基础地址，通常是 http://127.0.0.1:11434 或 API 实际监听的内网主机和端口。",
         "如果希望感知升级，保持启用版本变化提醒；不需要则先关闭再生成草稿。",
-        "如果 Ollama 位于认证代理之后，请提供代理令牌；检查项目后明确创建监控。",
+        "如果 Ollama 位于认证代理之后，请提供代理令牌；检查项目后创建监控。",
       ],
     },
     permissions: l("The Ollama API itself commonly has no authentication, so the important control is network restriction. If you put it behind a proxy, use the least-privilege credential that can read the version endpoint.", "Ollama API 本身通常没有认证，因此关键控制是限制网络访问。如果放在代理之后，请使用仅能读取版本端点的最小权限凭据。"),
@@ -71,18 +71,18 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
   },
   {
     id: "openai-compatible-models",
-    behavior: l("This template sends one authenticated GET to the model-list endpoint. It never posts to chat, completion, embedding or other inference endpoints, so it is list-only; the provider may still log or meter the model-list request.", "此模板只向模型列表端点发送一次带认证的 GET，绝不会向聊天、补全、嵌入或其他推理端点发送 POST，因此属于仅列表检查；服务提供方仍可能记录或计量这次模型列表请求。"),
-    proves: l("A passing check means the service accepts the credential and returns an OpenAI-compatible model list object. It proves model listing works; it deliberately does not prove that inference quality, latency or billing for a generation endpoint is healthy.", "检查通过表示服务接受该凭据，并返回兼容 OpenAI 的模型列表对象。它证明模型列表可用；有意不证明推理质量、延迟或生成接口计费是否正常。"),
+    behavior: l("This template sends one authenticated GET to the model-list endpoint. It never posts to chat, completion, embedding or other inference endpoints, although the provider may still log or meter the model-list request.", "此模板只向模型列表端点发送一次带认证的 GET，绝不会向聊天、补全、嵌入或其他推理端点发送 POST，不过服务提供方仍可能记录或计量这次模型列表请求。"),
+    proves: l("A passing check means the service accepts the credential and returns an OpenAI-compatible model list object. It proves model listing works; it does not test inference quality, latency or billing.", "检查通过表示服务接受该凭据，并返回兼容 OpenAI 的模型列表对象。它证明模型列表可用；不检验推理质量、延迟或计费。"),
     setup: {
       en: [
         "Enter the OpenAI-compatible API base URL. Keep the public default or replace it with the compatible gateway's base path, usually ending in /v1.",
         "Provide a dedicated API key. The key is placed in the Authorization header of the draft and never goes into the URL.",
-        "Review the project and channels, then create the monitor explicitly.",
+        "Review the project and channels, then create the monitor.",
       ],
       zh: [
         "填写 OpenAI 兼容 API 基础地址。可以保留公网默认值，或替换为兼容网关的基础路径，通常以 /v1 结尾。",
         "提供专用 API 密钥。密钥会写入草稿的 Authorization 请求头，绝不会进入 URL。",
-        "检查项目和告警渠道，然后明确创建监控。",
+        "检查项目和告警渠道，然后创建监控。",
       ],
     },
     permissions: l("Use a dedicated key that may list models and nothing more when the provider supports that restriction. Rotate it like any other stored credential and never paste it into the target URL.", "如果服务提供方支持权限限制，请使用只能列出模型的专用密钥。像其他保存的凭据一样定期轮换，绝不要把密钥放进目标 URL。"),
@@ -115,12 +115,12 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
       en: [
         "Enter the repository owner and repository name; the template builds the latest-release API URL.",
         "For a private repository or a higher rate limit, provide a token that can read that repository.",
-        "Connect the alert channels that should receive the change notice; a webhook must opt in to the monitor.changed event. Then create the monitor explicitly.",
+        "Connect the alert channels that should receive the change notice; a webhook must opt in to the monitor.changed event. Then create the monitor.",
       ],
       zh: [
         "填写仓库所有者和仓库名称，模板会生成最新 Release 的 API 地址。",
         "如果是私有仓库或需要更高速率限制，请提供有权读取该仓库的令牌。",
-        "连接应接收变化提醒的告警渠道；Webhook 必须明确选择 monitor.changed 事件。然后明确创建监控。",
+        "连接应接收变化提醒的告警渠道；Webhook 必须明确选择 monitor.changed 事件。然后创建监控。",
       ],
     },
     permissions: l("Public repositories need no credential. For private repositories use the narrowest token with read access to repository contents and releases, and store it only in the Authorization header.", "公开仓库不需要凭据。私有仓库请使用权限最小、只读仓库内容和 Release 的令牌，并只保存在 Authorization 请求头中。"),
@@ -134,12 +134,12 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
       en: [
         "Enter the WordPress home URL; the template appends /wp-json/.",
         "If a security plugin or reverse proxy requires authentication for the index, add the matching credential as a header in the editable draft.",
-        "Create the monitor only after reviewing the project and alert channels.",
+        "Choose the project and alert channels, then create the monitor.",
       ],
       zh: [
         "填写 WordPress 站点地址，模板会自动加上 /wp-json/。",
         "如果安全插件或反向代理要求认证后才能访问索引，请在可编辑草稿的请求头中添加对应凭据。",
-        "检查项目和告警渠道后，再明确创建监控。",
+        "检查项目和告警渠道后，再创建监控。",
       ],
     },
     permissions: l("The REST index is normally public. If you protect it, use the least-privilege WordPress application password or proxy credential that can read it, and never place it in the URL.", "REST 索引通常是公开的。如果启用了保护，请使用仅能读取该索引的 WordPress 应用密码或代理凭据，且不要放入 URL。"),
@@ -153,12 +153,12 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
       en: [
         "Enter the registry base URL; the template appends /v2/.",
         "Keep Expected status at 401 when anonymous access should be impossible, or change it to 200 for an intentionally anonymous registry or an authenticated availability check.",
-        "For authenticated availability, provide the registry bearer token and expect 200. Create the monitor explicitly in the intended project.",
+        "For authenticated availability, provide the registry bearer token and expect 200.",
       ],
       zh: [
         "填写 Registry 基础地址，模板会自动加上 /v2/。",
         "如果匿名访问应当不可能，期望状态码保持为 401；如果 Registry 有意允许匿名访问，或要验证认证后可用性，则改为 200。",
-        "验证认证后可用性时，提供 Registry Bearer 令牌并期望 200。最后在目标项目中明确创建监控。",
+        "验证认证后可用性时，提供 Registry Bearer 令牌并期望 200。",
       ],
     },
     permissions: l("Testing a 401 challenge needs no registry credential. Testing authenticated availability needs the narrowest registry account or token that can access the API; do not use an administrator account.", "测试 401 认证挑战不需要 Registry 凭据。测试认证后的可用性时，请使用能访问 API 的最小权限账号或令牌，不要使用管理员账号。"),
@@ -167,17 +167,17 @@ export const MONITOR_TEMPLATE_GUIDES: MonitorTemplateGuide[] = [
   {
     id: "kubernetes-api-readiness",
     behavior: l("This template sends one GET to /readyz. It does not list or change Kubernetes objects, use the API credentials for resource reads or infer workload health.", "此模板只向 /readyz 发送一次 GET，不会列出或修改 Kubernetes 对象，也不会用 API 凭据读取资源或推断工作负载健康状况。"),
-    proves: l("A passing check means the API server endpoint answers 200 and its readiness body is exactly ok. It proves the API server reports itself ready; it does not prove nodes, workloads or admission webhooks are healthy.", "检查通过表示 API 服务器端点返回 200，且就绪响应正文正好是 ok。它证明 API 服务器自报就绪，但不证明节点、工作负载或准入 Webhook 都健康。"),
+    proves: l("A passing check means the API server endpoint answers 200 and its readiness body is exactly ok. It proves the API server reports itself ready; it does not prove nodes, workloads or admission webhooks are healthy.", "检查通过表示 API 服务器端点返回 200，且就绪响应正文正好是 ok。这说明 API 服务器自报就绪，但不证明节点、工作负载或准入 Webhook 都健康。"),
     setup: {
       en: [
         "Enter the Kubernetes API server base URL; the template appends /readyz.",
         "If the endpoint requires authentication, provide a service-account token for the Bearer Authorization header.",
-        "Review TLS trust, project and alert channels, then create the monitor explicitly.",
+        "Review TLS trust, project and alert channels, then create the monitor.",
       ],
       zh: [
         "填写 Kubernetes API 服务器基础地址，模板会自动加上 /readyz。",
         "如果端点要求认证，请提供 Service Account 令牌作为 Bearer Authorization 请求头。",
-        "检查 TLS 信任、项目和告警渠道，然后明确创建监控。",
+        "检查 TLS 信任、项目和告警渠道，然后创建监控。",
       ],
     },
     permissions: l("Many clusters expose health endpoints without resource access, but policy varies. When authentication is required, use a dedicated service account bound only to get the non-resource URL /readyz.", "许多集群会开放健康端点而不授予资源访问权限，但具体策略因集群而异。如果需要认证，请使用专用 Service Account，只绑定对非资源路径 /readyz 的 get 权限。"),
