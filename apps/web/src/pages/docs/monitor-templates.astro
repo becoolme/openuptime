@@ -11,7 +11,7 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
   <div lang="en">
     <h1>Monitor templates</h1>
     <p class="lede">Start with a ready-to-edit check for a common service, then change the target, credentials and thresholds before saving anything.</p>
-    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="Search templates" placeholder="Search templates" autocomplete="off" /></div>
+    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="Search templates" data-aria-zh="搜索模板" placeholder="Search templates" autocomplete="off" /></div>
     <div class="tpl-grid">
       {templateDocuments.map((template) => (
         <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
@@ -70,7 +70,7 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
   <div lang="zh-CN">
     <h1>监控模板</h1>
     <p class="lede">从可直接编辑的常见服务检查开始，在保存前修改目标、凭据和阈值。</p>
-    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="搜索模板" placeholder="搜索模板" autocomplete="off" /></div>
+    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="Search templates" data-aria-zh="搜索模板" placeholder="搜索模板" autocomplete="off" /></div>
     <div class="tpl-grid">
       {templateDocuments.map((template) => (
         <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
