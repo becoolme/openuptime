@@ -1,0 +1,74 @@
+{
+  "version": 1,
+  "id": "openuptime-readiness",
+  "name": {
+    "en": "OpenUptime readiness",
+    "zh": "OpenUptime 就绪检查"
+  },
+  "description": {
+    "en": "Check an OpenUptime installation's readiness endpoint and require its ok flag to be true.",
+    "zh": "检查 OpenUptime 实例的就绪端点，并要求 ok 标志为 true。"
+  },
+  "inputs": [
+    {
+      "key": "endpoint",
+      "type": "url",
+      "label": {
+        "en": "Readiness endpoint",
+        "zh": "就绪端点"
+      },
+      "description": {
+        "en": "The installation's /api/ready address. It usually needs no credentials.",
+        "zh": "实例的 /api/ready 地址，通常不需要凭据。"
+      },
+      "required": false,
+      "default": "https://openuptime.app/api/ready"
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Service name",
+        "zh": "服务名称"
+      },
+      "required": false,
+      "default": "OpenUptime"
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "jsonAssertions",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} readiness",
+    "target": "{{endpoint}}",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "jsonAssertions": [
+      {
+        "path": "$.ok",
+        "op": "equals",
+        "value": "true",
+        "type": "boolean"
+      }
+    ],
+    "tags": [
+      "openuptime",
+      "readiness"
+    ]
+  }
+}

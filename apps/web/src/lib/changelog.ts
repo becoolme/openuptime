@@ -29,6 +29,25 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "workspace-retry-scope", date: "2026-12-27", edition: "community",
+    title: { en: "Consistent workspace retries", zh: "工作区创建重试" },
+    summary: { en: "Retrying a workspace creation with the same idempotency key no longer creates a duplicate when no workspace is selected.", zh: "未选择工作区时，使用同一幂等键重试创建请求不会再重复创建工作区。" },
+    points: [
+      { en: "When no workspace is selected, requests consistently use the workspace you joined first.", zh: "未选择工作区时，请求默认使用你最早加入的工作区。" },
+    ],
+  },
+  {
+    id: "monitor-templates", date: "2026-12-27", edition: "community",
+    title: { en: "Monitor templates", zh: "监控模板" },
+    summary: { en: "Start common health checks from reusable templates, then review and edit the finished monitor before creating it.", zh: "从可复用模板开始常见健康检查，创建前可审阅并修改完整监控配置。" },
+    points: [
+      { en: "The dashboard has a Templates picker with OpenUptime readiness and Spring Boot Actuator health examples.", zh: "控制台新增模板选择器，内置 OpenUptime 就绪检查和 Spring Boot Actuator 健康检查示例。" },
+      { en: "REST and MCP expose the same read-only catalog and draft preparation; saving still uses the normal monitor creation permissions, limits and target validation.", zh: "REST 和 MCP 使用同一套只读目录与草稿准备接口；保存仍沿用正常的监控创建权限、套餐限制和目标校验。" },
+      { en: "Share links omit secret inputs and require URLs without credentials, queries or fragments.", zh: "分享链接不包含密钥输入，网址也不能包含凭据、查询参数或片段。" },
+    ],
+    link: { href: "/docs/monitor-templates", label: { en: "Read the monitor template guide", zh: "阅读监控模板指南" } },
+  },
+  {
     id: "compose-postgresql-19", date: "2026-12-27", edition: "community",
     title: { en: "PostgreSQL 19 in Compose", zh: "Compose 使用 PostgreSQL 19" },
     summary: { en: "New Docker Compose deployments start with PostgreSQL 19.", zh: "新部署的 Docker Compose 默认使用 PostgreSQL 19。" },
