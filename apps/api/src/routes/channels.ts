@@ -1,7 +1,8 @@
 import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
-import { deliver } from "../alerts";
+import { deliver, previewChatMessages } from "../alerts";
+import { chatTemplatesSchema, readChatTemplates } from "../chat-messages";
 import { apnsConfigured } from "../apns";
 import { webPushConfigured } from "../webpush";
 import type { AppEnv } from "../env";
@@ -18,7 +19,7 @@ const url = z.string().trim().max(2000).url().refine((u) => /^https?:\/\//i.test
 /** What each channel type needs; anything else in `config` is dropped. */
 const CONFIG: Record<ChannelType, z.ZodType<Record<string, unknown>>> = {
   email: z.object({ to: z.string().trim().max(254).email() }),
-  slack: z.object({ url }),
+  slack: z.object({ url, templates: chatTemplatesSchema.optional() }),
   discord: z.object({ url }),
   teams: z.object({ url }),
   ntfy: z.object({
@@ -41,7 +42,7 @@ const CONFIG: Record<ChannelType, z.ZodType<Record<string, unknown>>> = {
   }).refine((v) => !v.token || v.url.toLowerCase().startsWith("https://"), { path: ["token"], message: "An access token is only sent to an https:// server" }),
   // requests are signed with this secret; one is generated when a channel is created without it
   webhook: webhookConfig(url),
-  lark: z.object({ url, secret: z.string().max(200).optional() }),
+  lark: z.object({ url, secret: z.string().max(200).optional(), templates: chatTemplatesSchema.optional() }),
   telegram: z.object({ botToken: z.string().trim().min(1).max(200), chatId: z.string().trim().min(1).max(100) }),
   pagerduty: z.object({ routingKey: z.string().trim().min(1).max(200) }),
   /** every member's registered phones; nothing to configure */
@@ -54,6 +55,14 @@ const configError = (e: z.ZodError) => `Invalid channel settings: ${e.issues.map
 /** A webhook-style URL must point at a public address (see netguard.ts). */
 async function configProblem(config: Record<string, unknown>): Promise<string | null> {
   return typeof config.url === "string" ? urlProblem(config.url) : null;
+}
+
+const previewTemplates = z.object({ templates: z.unknown().optional() });
+/** Parses draft or stored custom messages and returns a readable validation error instead of a bare schema failure. */
+function parsePreviewTemplates(raw: unknown): { templates: ReturnType<typeof readChatTemplates> } | { error: string } {
+  const parsed = chatTemplatesSchema.safeParse(raw ?? {});
+  if (!parsed.success) return { error: `Invalid channel settings: ${parsed.error.issues.map((i) => `${i.path.join(".") || "templates"} ${i.message}`).join("; ")}` };
+  return { templates: parsed.data ?? {} };
 }
 
 const body = z.object({
@@ -73,6 +82,23 @@ const shown = async <T extends { config: unknown }>(c: Parameters<typeof isManag
 
 export const channels = new Hono<AppEnv>()
   .get("/", async (c) => c.json(await shown(c, await c.get("repo").listChannels(c.get("orgId"), await listedProjects(c)))))
+  // render sample opening and recovery messages without sending or changing anything
+  .post("/preview", requireManager, zValidator("json", previewTemplates.extend({ type: z.enum(["slack", "lark"]) })), async (c) => {
+    const v = c.req.valid("json");
+    const parsed = parsePreviewTemplates(v.templates);
+    if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+    return c.json(previewChatMessages(v.type, parsed.templates));
+  })
+  .post("/:id/preview", uuidParams, requireManager, zValidator("json", previewTemplates), async (c) => {
+    const repo = c.get("repo");
+    const ch = await repo.getChannel(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
+    if (!ch) return c.json({ error: "Not found" }, 404);
+    if (ch.type !== "slack" && ch.type !== "lark") return c.json({ error: "Custom messages are only available for Slack and Lark / Feishu channels" }, 400);
+    const v = c.req.valid("json");
+    const parsed = parsePreviewTemplates(v.templates !== undefined ? v.templates : readChatTemplates(ch.config));
+    if ("error" in parsed) return c.json({ error: parsed.error }, 400);
+    return c.json(previewChatMessages(ch.type, parsed.templates));
+  })
   .post("/", requireManager, zValidator("json", body), async (c) => {
     const v = c.req.valid("json");
     if (v.type === "push" && !apnsConfigured()) return c.json({ error: "Push notifications are not set up on this server. Configure APNs first (see the self-hosting docs).", code: "push_not_configured" }, 400);

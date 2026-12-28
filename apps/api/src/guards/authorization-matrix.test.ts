@@ -44,6 +44,8 @@ const MATRIX = [
 
   ["GET", "/channels", "member"],
   ["POST", "/channels", "manager"],
+  ["POST", "/channels/preview", "manager"],
+  ["POST", "/channels/:id/preview", "manager"],
   ["PATCH", "/channels/:id", "member"],
   ["POST", "/channels/:id/rotate-secret", "manager"],
   ["POST", "/channels/:id/test", "manager"],
