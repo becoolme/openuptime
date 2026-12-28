@@ -243,7 +243,8 @@ TEST_DATABASE_URL=postgres://…/empty_db pnpm --filter @openuptime/api test   #
 ```
 
 The API tests that need a database are skipped when `TEST_DATABASE_URL` is unset; it must point at an **empty** database
-because the OAuth/MCP end-to-end test applies the migrations itself. In CI the workflow sets `OPENUPTIME_REQUIRE_TEST_DB=1`
+because the OAuth/MCP end-to-end test applies the migrations itself. Its user needs the right to create databases: the
+alert grouping test creates one of its own and drops it afterwards. In CI the workflow sets `OPENUPTIME_REQUIRE_TEST_DB=1`
 (and `DATABASE_URL` for the db-pg suite), so a missing database URL fails the run instead of skipping it.
 
 GitHub Actions (`.github/workflows/ci.yml`) runs typecheck, the web build, migrations and the tests against a Postgres service.

@@ -10,17 +10,32 @@ import { checkOne, resolveIncident } from "./scheduler";
 vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }));
 vi.mock("@openuptime/kit/pinnedfetch", () => ({ pinnedFetch: (url: string, init: RequestInit) => globalThis.fetch(url, init), outboundProxy: () => null, useOutboundProxy: () => {} }));
 
-const url = process.env.TEST_DATABASE_URL;
+// These tests run the workers that send every due summary and retry in the database, whoever queued it. Test files run in
+// parallel, so in a shared database they would send each other's alerts: this one gets a database of its own.
+const base = process.env.TEST_DATABASE_URL;
+const ownDatabase = `openuptime_grouping_${crypto.randomUUID().slice(0, 8)}`;
+const url = base && Object.assign(new URL(base), { pathname: `/${ownDatabase}` }).href;
+async function admin(statement: string) {
+  const server = createDb(base!, { max: 1 });
+  try { await server.$client.unsafe(statement); } finally { await server.$client.end(); }
+}
 const db = url ? createDb(url, { max: 4 }) : undefined!;
 const repo = url ? createRepo(db) : undefined!;
 const orgIds: string[] = [];
 let sent: { url: string; text: string }[] = [];
 
 beforeAll(async () => {
-  if (url) await migrate(db);
+  if (url) {
+    await admin(`create database ${ownDatabase}`);
+    await migrate(db);
+  }
   configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
 });
-afterAll(async () => { if (url) await db.$client.end(); });
+afterAll(async () => {
+  if (!url) return;
+  await db.$client.end();
+  await admin(`drop database if exists ${ownDatabase} with (force)`);
+});
 beforeEach(() => {
   sent = [];
   vi.stubGlobal("fetch", vi.fn(async (requestUrl: string, init: RequestInit) => {
