@@ -188,6 +188,8 @@ const CAPABILITY_TTL_MS = 30_000;
 const HEALTH_TTL_MS = 15_000;
 const HEALTH_TIMEOUT_MS = 5000;
 const BUSY_COOLDOWN_MS = 3000;
+/** How long a probe may take beyond the check's own timeout. */
+const DISPATCH_GRACE_MS = 8000;
 /** Forgets positive capability answers and probe health (tests, and a configuration reload). */
 export function resetProbeCapabilities() { states.clear(); useSeq = 0; }
 
@@ -236,7 +238,7 @@ function fetchFailureReason(error: unknown, timedOut: boolean): { uncertain: boo
   if (timedOut || err?.name === "TimeoutError") return { uncertain: true, reason: "Probe did not answer in time" };
   const code = err?.code ?? err?.cause?.code ?? "";
   const message = `${err?.message ?? ""} ${err?.cause?.message ?? ""}`.trim();
-  const beforeDispatch = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ERR_INVALID_URL"].includes(code);
+  const beforeDispatch = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "UND_ERR_CONNECT_TIMEOUT", "ERR_INVALID_URL"].includes(code);
   const detail = message.includes(code) || !code ? message : code;
   return { uncertain: !beforeDispatch, reason: `Probe unreachable: ${safeErrorText(detail || code || "network error")}` };
 }
@@ -337,24 +339,49 @@ async function ensureCapabilities(instance: ProbeInstance, needs: CapabilityNeed
 
 type Attempt =
   | { kind: "outcome"; outcome: CheckOutcome }
-  | { kind: "before"; reason: string; busy?: boolean; notReady?: boolean; refused?: boolean }
+  | { kind: "before"; reason: string; busy?: boolean; refused?: boolean }
   | { kind: "uncertain"; reason: string };
+
+/** Every way a probe refuses a request before running it. Older probes send some of these without a code. */
+const REFUSALS: Record<string, { status: number; failed?: true; busy?: true }> = {
+  probe_busy: { status: 429, busy: true },
+  probe_not_ready: { status: 503, failed: true },
+  bad_signature: { status: 401, failed: true },
+  too_large: { status: 413 },
+  target_not_allowed: { status: 400 },
+  bad_request: { status: 400 },
+};
+const LEGACY_REFUSALS: Record<string, string> = {
+  "Bad or expired signature": "bad_signature",
+  "Probe has no PROBE_SECRET configured": "probe_not_ready",
+  "Request too large": "too_large",
+  "Probe is busy": "probe_busy",
+};
+
+function refusalCode(status: number, body: unknown): string | null {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const { code, error } = body as { code?: unknown; error?: unknown };
+  if (typeof code === "string") return code;
+  if (typeof error !== "string") return null;
+  // an older probe answers 400 only while validating the request, with nothing but the reason
+  return LEGACY_REFUSALS[error] ?? (status === 400 && Object.keys(body).length === 1 ? "bad_request" : null);
+}
 
 async function classifyHttpFailure(res: Response): Promise<Attempt> {
   const reason = `Probe answered ${res.status}`;
   // Gateways can return an error or redirect even after the probe ran the check.
   // Only a refusal from the probe protocol confirms that a replacement is safe.
-  if (res.status === 429 || res.status === 503 || res.status === 400) {
-    const raw = await readCapped(res, 4096);
-    let code: unknown;
-    try { code = raw && JSON.parse(raw)?.code; } catch { /* unconfirmed */ }
-    if (res.status === 429 && code === "probe_busy") return { kind: "before", reason, busy: true };
-    if (res.status === 503 && code === "probe_not_ready") return { kind: "before", reason, notReady: true };
-    if (res.status === 400 && code === "target_not_allowed") return { kind: "before", reason, refused: true };
-  } else {
+  if (res.status < 400 || res.status > 503) {
     await res.body?.cancel().catch(() => {});
+    return { kind: "uncertain", reason };
   }
-  return { kind: "uncertain", reason };
+  const raw = await readCapped(res, 4096);
+  let body: unknown = null;
+  try { body = raw ? JSON.parse(raw) : null; } catch { /* unconfirmed */ }
+  const code = refusalCode(res.status, body);
+  const refusal = code && Object.hasOwn(REFUSALS, code) ? REFUSALS[code] : undefined;
+  if (!refusal || refusal.status !== res.status) return { kind: "uncertain", reason };
+  return { kind: "before", reason, busy: refusal.busy, refused: !refusal.failed && !refusal.busy };
 }
 
 function checkPayload(input: CheckInput): string {
@@ -404,7 +431,7 @@ async function dispatchTo(instance: ProbeInstance, input: CheckInput): Promise<A
       const outcome = outcomeOf(answer);
       if (!outcome || (input.type === "mcp" && !outcome.mcp)) return { kind: "uncertain", reason: "Probe answered with something that is not a result" };
       return { kind: "outcome", outcome };
-    })(), input.timeoutMs + 8000, () => { timedOut = true; controller.abort(); });
+    })(), input.timeoutMs + DISPATCH_GRACE_MS, () => { timedOut = true; controller.abort(); });
   } catch (e) {
     const failure = fetchFailureReason(e, timedOut);
     return receivedHeaders || failure.uncertain ? { kind: "uncertain", reason: failure.reason } : { kind: "before", reason: failure.reason };
@@ -483,25 +510,35 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   let missingReason: string | undefined;
   let ambiguousReason: string | undefined;
 
-  // Probe readiness and capabilities are cached briefly. A failed instance is rechecked on the next run so a recovered
-  // probe rejoins the region without waiting for a long cooldown.
-  const refreshNow = instances.filter((instance) => {
-    const state = stateOf(instance);
-    return state.ready === false || (instances.length > 1 && (state.ready === null || now - state.checkedAt > HEALTH_TTL_MS));
-  });
-  if (refreshNow.length) {
-    await Promise.all(refreshNow.map(async (instance) => {
+  // Readiness and capabilities are cached briefly. While a peer is usable, a failed instance is rechecked beside the run,
+  // so an endpoint that hangs cannot delay every check of the region; the run after a good answer uses it again.
+  const recheck = async (list: ProbeInstance[]) => {
+    await Promise.all(list.map(async (instance) => {
       const result = await refreshHealth(instance);
       healthThisRun.set(instance.id, result);
       if (!result.ok) lastReason.value = result.reason ?? "Probe is not ready";
     }));
+  };
+  const failed = instances.filter((instance) => stateOf(instance).ready === false);
+  await recheck(instances.length > 1 ? instances.filter((instance) => {
+    const state = stateOf(instance);
+    return state.ready === null || (state.ready && now - state.checkedAt > HEALTH_TTL_MS);
+  }) : []);
+  if (instances.every((instance) => stateOf(instance).ready === false)) {
+    await recheck(failed);
+  } else {
+    // checkedAt moves when a recheck starts, so parallel runs do not repeat it, nor does one the runtime cut short block the next
+    for (const instance of failed) if (now - stateOf(instance).checkedAt > HEALTH_TTL_MS) void refreshHealth(instance);
   }
 
   const eligible = instances.filter((instance) => stateOf(instance).ready !== false);
   if (!eligible.length) return lost(lastReason.value);
   const tried = new Set<string>();
   let attempts = 0;
+  let unanswered = 0;
   while (tried.size < eligible.length) {
+    // one replacement for a probe that never answered, and no new attempt once a whole one's time is spent on refusals
+    if (unanswered >= 2 || (attempts > unanswered && Date.now() - now > input.timeoutMs + DISPATCH_GRACE_MS)) break;
     const remaining = eligible.filter((instance) => !tried.has(instance.id));
     if (!remaining.length) break;
     remaining.sort((a, b) => {
@@ -555,7 +592,6 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
       lastReason.value = attempt.reason;
       attemptReason = attempt.reason;
       if (attempt.busy) noteBusy(instance);
-      else if (attempt.notReady) noteFailure(instance, attempt.reason);
       else if (attempt.refused) noteSuccess(instance);
       else noteFailure(instance, attempt.reason);
       continue;
@@ -566,6 +602,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     lastReason.value = attempt.reason;
     noteFailure(instance, attempt.reason);
     if (!replaySafe) return lost(attempt.reason, true);
+    unanswered++;
   }
   if (!attempts && !missingReason && !ambiguousReason) return lost(lastReason.value);
   const reason = attemptReason ?? ambiguousReason ?? missingReason ?? lastReason.value;
@@ -624,7 +661,8 @@ export function combine(runs: RegionRun[], minFailing = 0): Measured | null {
 /**
  * Run a monitor's check from the regions it asks for. A monitor on `auto` (the default) never touches a probe. If no
  * probe answers, the check falls back to this location so a probe outage cannot blind monitoring. A private check
- * never moves to another trust scope: with no eligible private probe it is inconclusive and says why.
+ * never moves to another trust scope: once a private region is selected and nothing answers, the run is inconclusive and
+ * says why.
  */
 export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
   if (m.type === "mcp" && m.mcpConfig?.oauth) {
@@ -648,17 +686,18 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
     return combined;
   }
   const detail = unavailable.length ? ` (${unavailable.map((u) => `${u.region}: ${u.reason}`).join("; ")})` : "";
-  const privateOnly = regionList.length > 0 && regionList.every((r) => regions.get(r)?.private === true);
+  // Choosing a private region says where the target may be reached from; `auto` is not one of those places.
+  const privateSelected = regionList.some((r) => regions.get(r)?.private === true);
   // A probe may have sent the request before its answer was lost: never replay a mutating check elsewhere.
   const uncertain = runs.some((r) => "unreachable" in r && r.uncertain === true);
   // An unreachable MCP probe must never cause an extra potentially mutating call elsewhere.
   if (m.type === "mcp") {
-    const reason = privateOnly
+    const reason = privateSelected
       ? (uncertain ? "No private probe could confirm the result; its execution is uncertain and was not retried" : "No private probe was eligible")
       : "No MCP probe could execute this check";
     return inconclusive({ ok: false, inconclusive: true, error: `${reason}${detail}` });
   }
-  if (privateOnly) {
+  if (privateSelected) {
     const reason = uncertain
       ? "No private probe could confirm the result; its execution is uncertain and was not retried"
       : "No private probe was eligible for this check";

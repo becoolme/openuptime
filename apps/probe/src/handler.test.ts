@@ -63,6 +63,7 @@ describe("probe handler", () => {
   it("is not an open proxy: unsigned, wrongly signed and stale requests are refused", async () => {
     const unsigned = await handleProbe(new Request("http://probe/", { method: "POST", body: JSON.stringify(check) }), { secret });
     expect(unsigned.status).toBe(401);
+    expect(await unsigned.json()).toMatchObject({ code: "bad_signature" });
     expect((await handleProbe(await signed(check, { secret: "other" }), { secret })).status).toBe(401);
     expect((await handleProbe(await signed(check, { ts: Math.floor(Date.now() / 1000) - 600 }), { secret })).status).toBe(401);
   });
@@ -80,7 +81,9 @@ describe("probe handler", () => {
     const signature = await signProbe(secret, ts, body);
     const request = (sig: string) => new Request("http://probe/", { method: "POST", headers: { [TIMESTAMP_HEADER]: String(ts), [SIGNATURE_HEADER]: sig }, body });
     expect((await handleProbe(request(signature), { secret })).status).toBe(400);
-    expect((await handleProbe(request(signature.toUpperCase()), { secret })).status).toBe(401);
+    const again = await handleProbe(request(signature.toUpperCase()), { secret });
+    expect(again.status).toBe(401);
+    expect(await again.json()).toMatchObject({ code: "duplicate_request" });
   });
 
   it("does not burn a signature when the body does not match it", async () => {

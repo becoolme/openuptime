@@ -197,8 +197,11 @@ describe("multiple probe instances in one region", () => {
     expect(posts).toEqual(["https://p2.example/"]);
     // p1 recovers, is picked next by rotation, declines explicitly, and p2 accepts instead.
     p1Reachable = true;
+    vi.useFakeTimers({ now: Date.now() + 16_000, toFake: ["Date"] });
+    await runInRegion("eu-central", probeInput());
+    await new Promise((resolve) => setImmediate(resolve));
     expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true, latencyMs: 5 } });
-    expect(posts).toEqual(["https://p2.example/", "https://p1.example/", "https://p2.example/"]);
+    expect(posts).toEqual(["https://p2.example/", "https://p2.example/", "https://p1.example/", "https://p2.example/"]);
   });
 
   it.each([302, 404, 429, 503])("does not replay a POST on an unconfirmed HTTP %i from a gateway", async (status) => {
@@ -224,6 +227,86 @@ describe("multiple probe instances in one region", () => {
     });
     expect(await runInRegion("region", probeInput({ method: "POST" }))).toMatchObject({ outcome: { ok: true } });
     expect(posts).toEqual(["https://p1.example/", "https://p2.example/"]);
+  });
+
+  it.each([
+    [401, { error: "Bad or expired signature", code: "bad_signature" }],
+    [401, { error: "Bad or expired signature" }],
+    [503, { error: "Probe has no PROBE_SECRET configured" }],
+    [413, { error: "Request too large", code: "too_large" }],
+    [400, { error: "Unsupported HTTP method" }],
+  ])("reassigns a POST a probe refused with %i before running it", async (status, body) => {
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ready: true, capabilities: [] });
+      posts.push(url);
+      return url === "https://p1.example/" ? Response.json(body, { status }) : Response.json({ ok: true });
+    });
+    const monitor = { ...probeInput({ method: "POST" }), id: "m", regions: ["region"] } as never;
+    expect((await measure(monitor)).out).toMatchObject({ ok: true });
+    expect(posts).toEqual(["https://p1.example/", "https://p2.example/"]);
+  });
+
+  it.each([
+    [401, { error: "Bad or expired signature", code: "duplicate_request" }],
+    [401, { message: "Unauthorized" }],
+    [502, { error: "Bad or expired signature", code: "bad_signature" }],
+  ])("does not reassign a POST after an answer (%i) that may follow a run", async (status, body) => {
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ready: true, capabilities: [] });
+      posts.push(url);
+      return Response.json(body, { status });
+    });
+    expect(await runInRegion("region", probeInput({ method: "POST" }))).toMatchObject({ uncertain: true });
+    expect(posts).toHaveLength(1);
+  });
+
+  it("does not wait for a peer that hangs once another instance is ready", async () => {
+    vi.useFakeTimers();
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://gone.example/", "https://up.example/"] }) });
+    let probed = 0;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (url === "https://gone.example/") { probed++; return new Promise<Response>(() => {}); }
+      return init?.method === "POST" ? Response.json({ ok: true }) : Response.json({ ready: true, capabilities: [] });
+    });
+    const first = runInRegion("region", probeInput());
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(await first).toMatchObject({ outcome: { ok: true } });
+    expect(probed).toBe(1);
+    // no timer moves from here on: a run that waited for the hanging peer would never finish
+    vi.setSystemTime(Date.now() + 60_000);
+    expect(await Promise.all([runInRegion("region", probeInput()), runInRegion("region", probeInput())])).toMatchObject([{ outcome: { ok: true } }, { outcome: { ok: true } }]);
+    expect(probed).toBe(2);
+  });
+
+  it("asks at most two instances that never answer", async () => {
+    vi.useFakeTimers();
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://p1.example/", "https://p2.example/", "https://p3.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ready: true, capabilities: [] });
+      posts.push(url);
+      return new Promise<Response>(() => {});
+    });
+    const pending = runInRegion("region", probeInput());
+    for (const count of [1, 2]) {
+      await vi.waitFor(() => expect(posts).toHaveLength(count));
+      await vi.advanceTimersByTimeAsync(9000);
+    }
+    expect(await pending).toMatchObject({ unreachable: "Probe did not answer in time" });
+    expect(posts).toHaveLength(2);
+  });
+
+  it("does not fall back to auto when a private region is selected beside a public one", async () => {
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ office: { url: "https://office.example/", private: true }, public: "https://public.example/" }) });
+    const asked: string[] = [];
+    vi.stubGlobal("fetch", async (url: string) => { asked.push(url); throw new Error("connect ECONNREFUSED"); });
+    const measured = await measure({ ...probeInput(), id: "m", regions: ["office", "public"] } as never);
+    expect(measured.out).toMatchObject({ inconclusive: true, error: expect.stringContaining("office:") });
+    expect(asked).not.toContain("https://example.com");
   });
 
   it("reserves an instance while parallel checks verify capabilities", async () => {
@@ -382,8 +465,12 @@ describe("multiple probe instances in one region", () => {
     expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true } });
     expect(posts).toEqual(["https://p2.example/"]);
     p1Up = true;
-    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true } });
-    expect(posts).toEqual(["https://p2.example/", "https://p1.example/"]);
+    vi.useFakeTimers({ now: Date.now() + 16_000, toFake: ["Date"] });
+    // this run rechecks p1 beside its own work, and the next one can use it
+    await runInRegion("eu-central", probeInput());
+    await new Promise((resolve) => setImmediate(resolve));
+    await runInRegion("eu-central", probeInput());
+    expect(posts).toEqual(["https://p2.example/", "https://p2.example/", "https://p1.example/"]);
   });
 
   it("does not fall back locally when a mutating request's execution is uncertain", async () => {

@@ -30,7 +30,7 @@ import Doc from "../../layouts/Doc.astro";
       <li>When the run fails, the incident reads <em>Failed from 2 of 3 regions (eu-central: connection timed out)</em>, so you can see where it broke.</li>
     </ul>
     <h3 id="probe-down">When a probe itself is down</h3>
-    <p>A probe that cannot be reached, refuses the request or answers nonsense says nothing about your service, so it is <strong>left out</strong> of the vote instead of counted as a failure. If no probe answers, HTTP/TCP/WebSocket checks can fall back to <code>auto</code> unless all regions are private or a potentially mutating operation may already have run. MCP checks remain inconclusive instead of retrying locally, because another call may duplicate an external operation. You will see the probe problem in the API's logs, not as a downtime of your monitor.</p>
+    <p>A probe that cannot be reached, refuses the request or answers nonsense says nothing about your service, so it is <strong>left out</strong> of the vote instead of counted as a failure. If no probe answers, HTTP/TCP/WebSocket checks can fall back to <code>auto</code> unless a private region is selected or a potentially mutating operation may already have run. MCP checks remain inconclusive instead of retrying locally, because another call may duplicate an external operation. You will see the probe problem in the API's logs, not as a downtime of your monitor.</p>
     <h2 id="detail">What you see on the monitor</h2>
     <ul>
       <li><strong>Regions</strong> card: uptime and average latency for each region over the last 24 hours, in the order you configured them.</li>
@@ -56,9 +56,9 @@ import Doc from "../../layouts/Doc.astro";
     <h2 id="pools">Several probes in one region</h2>
     <p>A region can contain several probe instances, so adding capacity does not add a region, an extra vote or an extra charge. Each regional run goes to one ready instance in that region; the others stand by.</p>
     <ul>
-      <li><strong>Selection:</strong> the scheduler prefers an instance that is healthy and ready, advertises the features the check needs, is not busy, and has the least work in flight. Successive checks are spread across the ready instances of the region, and concurrent checks go to different instances when possible.</li>
-      <li><strong>Safe reassignment:</strong> if a probe cannot be reached before a check is sent, is reported not ready, or explicitly declines the work (for example with HTTP 429 <code>probe_busy</code>), another eligible instance in the same region takes the run. Each run still produces at most one regional result, vote and check charge.</li>
-      <li><strong>Real failures and uncertain execution:</strong> a target failure answered by a probe is final and is never retried on another probe to look for a passing result. If a probe stops or times out after the request may have reached the target, a potentially mutating HTTP request or MCP tool call is not replayed; the region reports an inconclusive result instead. Safe reads may try another instance, and a late answer from the first instance is ignored.</li>
+      <li><strong>Selection:</strong> the scheduler prefers an instance that is healthy and ready, advertises the features the check needs, is not busy, and has the least work in flight. Successive checks are spread across the ready instances of the region, and concurrent checks go to different instances when possible. An instance that failed is rechecked in the background at most every 15 seconds and rejoins once it answers.</li>
+      <li><strong>Safe reassignment:</strong> if a probe cannot be reached before a check is sent, is reported not ready, or refuses the request (for example HTTP 429 when busy, or 401 when its secret differs), another eligible instance in the same region takes the run. Each run still produces at most one regional result, vote and check charge.</li>
+      <li><strong>Real failures and uncertain execution:</strong> a target failure answered by a probe is final and is never retried on another probe to look for a passing result. If a probe stops or times out after the request may have reached the target, a potentially mutating HTTP request or MCP tool call is not replayed; the region reports an inconclusive result instead. Safe reads may try one other instance, and a late answer from the first instance is ignored.</li>
       <li><strong>Scope:</strong> replacement never leaves the region. A private region only uses its own private-probe instances, never a public probe or <code>auto</code>; when none of its instances is eligible the check is inconclusive and the error names the reason. Mixed private and public instances under one region are rejected.</li>
     </ul>
     <h2 id="run">Running your own probes</h2>
@@ -125,7 +125,7 @@ PROBE_REGIONS={
       <li>失败时，事件原因类似<em>Failed from 2 of 3 regions (eu-central: connection timed out)</em>，能看出是哪里出了问题。</li>
     </ul>
     <h3 id="probe-down-zh">探针本身不可用时</h3>
-    <p>探针连不上、拒绝请求或返回无法理解的内容，说明不了你的服务有问题，所以它会被<strong>排除在投票之外</strong>，不会算作失败。没有探针应答时，HTTP/TCP/WebSocket 检测可以回退到 <code>auto</code>，但仅使用私有区域或可能已执行写操作时不会回退。MCP 检测保留为无法判定，不会改为本地重试，以免重复外部操作。探针的问题会出现在 API 的日志里，而不是记为你监控项的宕机。</p>
+    <p>探针连不上、拒绝请求或返回无法理解的内容，说明不了你的服务有问题，所以它会被<strong>排除在投票之外</strong>，不会算作失败。没有探针应答时，HTTP/TCP/WebSocket 检测可以回退到 <code>auto</code>，但选择了私有区域或可能已执行写操作时不会回退。MCP 检测保留为无法判定，不会改为本地重试，以免重复外部操作。探针的问题会出现在 API 的日志里，而不是记为你监控项的宕机。</p>
     <h2 id="detail-zh">在监控项上看到什么</h2>
     <ul>
       <li><strong>区域</strong>卡片：按你配置的顺序，显示每个区域最近 24 小时的可用率和平均延迟。</li>
@@ -151,9 +151,9 @@ PROBE_REGIONS={
     <h2 id="pools-zh">同一区域内的多个探针</h2>
     <p>一个区域可以包含多个探针实例，这样增加容量不会增加区域、投票数或检查次数。每轮区域检测只会发给该区域内的一个就绪实例，其余实例待命。</p>
     <ul>
-      <li><strong>选择：</strong>调度器优先选择健康就绪、声明支持本次检测所需功能、不忙碌且当前在途检测最少的实例。连续的检测会分摊到该区域的就绪实例上；并发检测在可能时也会分给不同实例。</li>
-      <li><strong>安全改派：</strong>如果探针在发出检测前无法连接、报告未就绪，或明确拒绝工作（例如以 HTTP 429 <code>probe_busy</code> 拒绝），同一区域内的另一个合格实例会接手这次检测。每轮仍最多只产生一个区域结果、一票和一次检查计费。</li>
-      <li><strong>真实故障与结果不确定：</strong>探针返回的目标失败就是最终结果，绝不会为了找到成功结果而改到另一个探针重试。如果探针在请求可能已到达目标后中断或超时，可能产生副作用的 HTTP 请求或 MCP 工具调用不会被重放，该区域会返回无法确定的结果。安全的只读请求可以换一个实例，第一个实例迟到的回应会被忽略。</li>
+      <li><strong>选择：</strong>调度器优先选择健康就绪、声明支持本次检测所需功能、不忙碌且当前在途检测最少的实例。连续的检测会分摊到该区域的就绪实例上；并发检测在可能时也会分给不同实例。失败的实例会在后台重新检查，最多每 15 秒一次，恢复应答后重新参与。</li>
+      <li><strong>安全改派：</strong>如果探针在发出检测前无法连接、报告未就绪，或拒绝请求（例如忙碌时返回 HTTP 429，密钥不一致时返回 401），同一区域内的另一个合格实例会接手这次检测。每轮仍最多只产生一个区域结果、一票和一次检查计费。</li>
+      <li><strong>真实故障与结果不确定：</strong>探针返回的目标失败就是最终结果，绝不会为了找到成功结果而改到另一个探针重试。如果探针在请求可能已到达目标后中断或超时，可能产生副作用的 HTTP 请求或 MCP 工具调用不会被重放，该区域会返回无法确定的结果。安全的只读请求可以再换一个实例尝试一次，第一个实例迟到的回应会被忽略。</li>
       <li><strong>范围：</strong>改派绝不会离开所在区域。私有区域只会使用自己的私有探针实例，不会改用公共探针或 <code>auto</code>；当没有任何合格实例时，检测结果为无法确定，错误信息会说明原因。同一区域里混用私有和公共实例会被拒绝。</li>
     </ul>
     <h2 id="run-zh">运行你自己的探针</h2>

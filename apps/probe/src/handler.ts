@@ -146,22 +146,22 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
     return new Response(metrics.render(), { status: 200, headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" } });
   }
   if (req.method === "GET") return json(200, { ok: true, ready: Boolean(o.secret), region: o.region ?? null, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
-  if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint" });
+  if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint", code: "bad_request" });
   if (!o.secret) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "no_secret" }); return json(503, { error: "Probe has no PROBE_SECRET configured", code: "probe_not_ready" }); }
   const declared = req.headers.get("content-length");
   const length = declared !== null && /^\d{1,10}$/.test(declared) ? Number(declared) : null;
-  if (length !== null && length > MAX_BODY_BYTES) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
+  if (length !== null && length > MAX_BODY_BYTES) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large", code: "too_large" }); }
   // Nothing is buffered for a request that cannot be the scheduler's: stale or missing timestamp, no signature.
   const timestamp = req.headers.get(TIMESTAMP_HEADER), signature = req.headers.get(SIGNATURE_HEADER);
-  if (!probeHeadersPlausible({ timestamp, signature })) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
+  if (!probeHeadersPlausible({ timestamp, signature })) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature", code: "bad_signature" }); }
   if (runningChecks >= MAX_CONCURRENT_CHECKS) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "busy" }); return json(429, { error: "Probe is busy", code: "probe_busy" }); }
   // A large body is read only when the scheduler signed its exact length; anyone else gets the small limit.
   const vouched = length !== null && length > SMALL_BODY_BYTES
     && await verifyProbeEnvelope(o.secret, { timestamp, envelope: req.headers.get(ENVELOPE_HEADER), byteLength: length });
-  if (length !== null && length > SMALL_BODY_BYTES && !vouched) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
+  if (length !== null && length > SMALL_BODY_BYTES && !vouched) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large", code: "too_large" }); }
   const limit = vouched ? length! : SMALL_BODY_BYTES;
   const reader = req.body?.getReader();
-  if (!reader) return json(400, { error: "Body is required" });
+  if (!reader) return json(400, { error: "Body is required", code: "bad_request" });
   let bytes = 0;
   let store = new Uint8Array(4096);
   try {
@@ -169,7 +169,7 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
       const { done, value } = await reader.read();
       if (done) break;
       bytes += value.byteLength;
-      if (bytes > limit) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
+      if (bytes > limit) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large", code: "too_large" }); }
       if (bytes > store.length) {
         const next = new Uint8Array(Math.min(limit, Math.max(bytes, store.length * 2)));
         next.set(store.subarray(0, bytes - value.byteLength));
@@ -180,19 +180,20 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
   } finally { void reader.cancel().catch(() => {}); }
   const text = new TextDecoder().decode(store.subarray(0, bytes));
   const release = reserveSignature(timestamp!, signature!);
-  if (!release) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
+  // Said apart from a bad signature: the first copy of this request may be running, so the scheduler must not reassign it.
+  if (!release) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature", code: "duplicate_request" }); }
   let verified = false;
   try {
     verified = await verifyProbe(o.secret, { timestamp, signature, body: text });
   } finally {
     if (!verified) release();
   }
-  if (!verified) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature" }); }
+  if (!verified) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "signature" }); return json(401, { error: "Bad or expired signature", code: "bad_signature" }); }
   let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return json(400, { error: "Body is not valid JSON" }); }
+  try { raw = JSON.parse(text); } catch { return json(400, { error: "Body is not valid JSON", code: "bad_request" }); }
   const parsed = parseCheck(raw);
-  if ("error" in parsed) return json(400, { error: parsed.error });
-  if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large" }); }
+  if ("error" in parsed) return json(400, { error: parsed.error, code: "bad_request" });
+  if (bytes > SMALL_BODY_BYTES && parsed.input.type !== "mcp") { metrics.inc("openuptime_probe_refused_total", 1, { reason: "too_large" }); return json(413, { error: "Request too large", code: "too_large" }); }
   if (!enterCheck()) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "busy" }); return json(429, { error: "Probe is busy", code: "probe_busy" }); }
   try {
     // a signed request is still not allowed to aim the probe at a private address
