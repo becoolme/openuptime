@@ -13,22 +13,10 @@ import { SkeletonLines } from "./Skeleton";
 import { SkeletonRows } from "@openuptime/ui/skeleton";
 import { isAllProjects } from "../lib/scope";
 import { ProjectBadge, ScopeChip, useProjects } from "./AllProjects";
+import ActionMenu from "./ActionMenu";
+import { CHANNEL_TYPES, channelTypeLabel } from "../lib/channel-types";
+import { copyText } from "../lib/copy";
 
-const TYPES: { id: Channel["type"]; label: string; desc: string }[] = [
-  { id: "discord", label: "Discord", desc: "Send alerts through a Discord channel webhook." },
-  { id: "teams", label: "Microsoft Teams", desc: "Send alerts to a Teams Workflow webhook set to “Anyone” authentication; messages are capped at 4000 characters." },
-  { id: "ntfy", label: "ntfy", desc: "Publish alerts to an ntfy topic." },
-  { id: "bark", label: "Bark", desc: "Push alerts to an iPhone with the Bark app." },
-  { id: "apprise", label: "Apprise", desc: "Forward alerts to your own Apprise API server, which reaches 100+ services." },
-  { id: "slack", label: "Slack", desc: "Post to a channel with an incoming webhook." },
-  { id: "lark", label: "Lark / Feishu", desc: "Post to a group with a custom bot." },
-  { id: "email", label: "Email", desc: "Send alerts to an address or on-call alias." },
-  { id: "telegram", label: "Telegram", desc: "Message a chat or group through your bot." },
-  { id: "pagerduty", label: "PagerDuty", desc: "Trigger and resolve incidents on a service." },
-  { id: "webhook", label: "Webhook", desc: "Send a signed request to any URL, with the standard JSON payload or your own template." },
-  { id: "push", label: "Mobile app (push)", desc: "Notify the OpenUptime app on your team's phones." },
-  { id: "browser", label: "Browser notifications", desc: "Notify the browsers your team has turned notifications on in." },
-];
 const svg = (d: React.ReactNode) => (
   <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{d}</svg>
 );
@@ -68,6 +56,7 @@ export default function Alerting() {
   const [note, setNote] = useState("");
   const [secretNote, setSecretNote] = useState("");
   const [tpl, setTpl] = useState({ opened: "", resolved: "" });
+  const [tplOpen, setTplOpen] = useState(false);
   const [preview, setPreview] = useState<ChannelMessagePreview | null>(null);
   const [previewErr, setPreviewErr] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
@@ -120,12 +109,13 @@ export default function Alerting() {
   useEffect(() => { load(); loadLog(); loadInbound(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); api.monitors().then((ms) => setTags([...new Set(ms.flatMap((m) => m.tags ?? []))].sort())).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
-  const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setTpl({ opened: "", resolved: "" }); setPreview(null); setPreviewErr(""); setTestNote(""); setAdding(true); };
+  const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setTpl({ opened: "", resolved: "" }); setTplOpen(false); setPreview(null); setPreviewErr(""); setTestNote(""); setAdding(true); };
   const openEdit = (c: Channel) => {
     setErr("");
     setSecretNote("");
     setEditId(c.id);
     setTpl({ opened: c.config.templates?.opened ?? "", resolved: c.config.templates?.resolved ?? "" });
+    setTplOpen(!!(c.config.templates?.opened || c.config.templates?.resolved));
     setPreview(null);
     setPreviewErr("");
     setTestNote("");
@@ -240,8 +230,8 @@ export default function Alerting() {
     try { await api.updateInboundIntegration(row.id, { enabled: !row.enabled }); await loadInbound(); if (inboundDetail?.integration.id === row.id) await inspectInbound(row.id); } catch (e) { setInboundErr((e as Error).message); }
   };
   const rotateInbound = (row: InboundIntegration) => askConfirm({
-    title: t("Rotate inbound token"),
-    message: t("The old token stops working immediately. Senders need the new webhook URL."),
+    title: t("Create a new webhook URL"),
+    message: t("The current URL stops working immediately. Whatever sends alerts here needs the new one."),
     confirmLabel: t("Rotate"),
     busyLabel: t("Rotating…"),
     cancelLabel: t("Cancel"),
@@ -256,8 +246,8 @@ export default function Alerting() {
     },
   });
   const revokeInbound = (row: InboundIntegration) => askConfirm({
-    title: t("Revoke inbound token"),
-    message: t("Inbound requests with this token will be refused, and its open alerts are closed without a notification. This cannot be undone."),
+    title: t("Revoke this source"),
+    message: t("Alerts sent to its webhook URL will be refused, and its open alerts are closed without a notification. This cannot be undone."),
     confirmLabel: t("Revoke"),
     busyLabel: t("Revoking…"),
     cancelLabel: t("Cancel"),
@@ -293,6 +283,18 @@ export default function Alerting() {
   const enabledN = items?.filter((c) => c.enabled).length ?? 0;
   // channels an escalation level may name: the workspace default reaches every project, so only workspace-wide ones
   const targets = (items ?? []).filter((c) => !everything || c.projectId === null);
+  const askRemove = (c: Channel) => askConfirm({
+    title: t("Remove channel"),
+    message: t("Remove this channel?"),
+    confirmLabel: t("Remove"),
+    busyLabel: t("Removing…"),
+    cancelLabel: t("Cancel"),
+    onConfirm: async () => {
+      setRemoving(c.id);
+      try { await api.deleteChannel(c.id); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
+    },
+  });
+
   return (
     <>
       <PageHeader title={<>{t("Alerting")}{everything && <ScopeChip />}</>} description={t("Where we tell you when something breaks, and when it’s back.")}
@@ -308,7 +310,7 @@ export default function Alerting() {
               action={<button className="btn primary" onClick={openAdd}>{t("+ Add channel")}</button>} />
           ) : items && (
             <div className="card tbl">
-              <div className="tr th ch-tr"><span>{t("Channel")}</span><span>{t("Destination")}</span><span>{t("Status")}</span><span /></div>
+              <div className="tr th ch-tr"><span>{t("Channel")}</span><span>{t("Status")}</span><span /></div>
               {rows.map((c) => {
                 const virtual = c.id === VIRTUAL;
                 const isBrowser = c.type === "browser";
@@ -323,28 +325,21 @@ export default function Alerting() {
                 };
                 return (
                 <div className="tr ch-tr" key={c.id}>
-                  <div className="nm"><span className="ri ch-ic">{ICONS[c.type] ?? c.type.slice(0, 2).toUpperCase()}</span><div><b style={{ fontWeight: 600 }}>{shownName(c)}</b><small>{everything && !virtual && <ProjectBadge id={c.projectId} projects={projects} />}{c.type}{c.projectId && !everything ? ` · ${t("this project only")}` : ""}{c.autoEnable ? ` · ${t("on for new monitors")}` : ""}</small></div></div>
-                  <span className="muted mono ch-dest" title={dest(c)}>{dest(c)}</span>
+                  <div className="nm"><span className="ri ch-ic">{ICONS[c.type] ?? c.type.slice(0, 2).toUpperCase()}</span><div><b style={{ fontWeight: 600 }} title={shownName(c)}>{shownName(c)}</b><small>{everything && !virtual && <ProjectBadge id={c.projectId} projects={projects} />}{t(channelTypeLabel(c.type))}{c.projectId && !everything ? ` · ${t("this project only")}` : ""}{c.autoEnable ? ` · ${t("on for new monitors")}` : ""}</small><small className="mono ch-dest" title={dest(c)}>{dest(c)}</small></div></div>
                   <span>
                     <button className="pill-btn" title={statusTitle} onClick={statusClick}>
                       <span className={`pill ${off ? "pending" : c.enabled ? "up" : "pending"}`}>{off ? t("Not enabled") : c.enabled ? t("Active") : t("Paused")}</span>
                     </button>
                   </span>
                   <span className="ch-a">
-                    <button className="btn sm" disabled={virtual || testing === c.id} onClick={() => test(c)}>{testing === c.id ? t("Sending…") : t("Test")}</button>
-                    <button className="btn sm" disabled={virtual} onClick={() => openEdit(c)}>{t("Edit")}</button>
-                    {device ? <button className={`btn sm ${off ? "primary" : ""}`} disabled={bp.busy} onClick={deviceOn ? bp.turnOff : turnOnHere}>{deviceOn ? (bp.busy ? t("Turning off…") : t("Turn off")) : (bp.busy ? t("Turning on…") : t("Turn on"))}</button>
-                      : <button className="btn sm" disabled={removing === c.id} onClick={() => askConfirm({
-                        title: t("Remove channel"),
-                        message: t("Remove this channel?"),
-                        confirmLabel: t("Remove"),
-                        busyLabel: t("Removing…"),
-                        cancelLabel: t("Cancel"),
-                        onConfirm: async () => {
-                          setRemoving(c.id);
-                          try { await api.deleteChannel(c.id); await load(); } catch (e) { setErr((e as Error).message); } finally { setRemoving(""); }
-                        },
-                      })}>{removing === c.id ? t("Removing…") : t("Remove")}</button>}
+                    {off
+                      ? <button className="btn sm primary" disabled={bp.busy} onClick={turnOnHere}>{bp.busy ? t("Turning on…") : t("Turn on")}</button>
+                      : <button className="btn sm" disabled={virtual || testing === c.id} onClick={() => test(c)}>{testing === c.id ? t("Sending…") : t("Test")}</button>}
+                    {!virtual && <ActionMenu busy={removing === c.id || (device && bp.busy)} items={[
+                      { label: t("Edit"), run: () => openEdit(c) },
+                      ...(off ? [{ label: t("Test"), run: () => test(c) }] : []),
+                      ...(device ? (deviceOn ? [{ label: t("Turn off in this browser"), run: () => bp.turnOff() }] : []) : [{ label: t("Remove"), danger: true, run: () => askRemove(c) }]),
+                    ]} />}
                   </span>
                 </div>
                 );
@@ -431,11 +426,12 @@ export default function Alerting() {
           {inboundNote && <p className="ok-note">{inboundNote}</p>}
           {inboundErr && !inboundAdd && !inboundIssued && <p className="err" role="alert">{inboundErr}</p>}
           {inbound === null && <SkeletonLines widths={["78%", "56%"]} />}
-          {inbound?.length === 0 && <p className="muted">{t("Connect Alertmanager, Grafana or a generic JSON webhook to route external alerts to channels.")}</p>}
+          {(inbound?.length === 0 || everything) && <p className="muted">{t("Connect Alertmanager, Grafana or a generic JSON webhook to route external alerts to channels.")} <a href="/docs/inbound-alerts">{t("Setup guide")}</a></p>}
+          {everything && <p className="muted">{t("Open a project to add a source: each source belongs to one project.")}</p>}
           {!!inbound?.length && <div className="dlog">
             {inbound.map((row) => (
-              <div className="route" key={row.id} style={{ alignItems: "flex-start", flexWrap: "wrap" }}>
-                <div style={{ minWidth: 0, flex: 1 }}>
+              <div className="route src-row" key={row.id}>
+                <div className="src-main">
                   <b style={{ fontWeight: 500 }}>{row.name}</b>
                   <small>
                     {everything && <ProjectBadge id={row.projectId} projects={projects} />}
@@ -444,13 +440,15 @@ export default function Alerting() {
                   {row.lastEventAt && <small className="faint">{t("Last event")} {ago(row.lastEventAt)}</small>}
                 </div>
                 <span className={`pill ${row.revokedAt ? "down" : row.enabled ? "up" : "pending"}`}>{row.revokedAt ? t("Revoked") : row.enabled ? t("Active") : t("Paused")}</span>
-                <span className="ch-a" style={{ minWidth: 0, flexWrap: "wrap" }}>
-                  <button className="btn sm" onClick={() => inspectInbound(row.id)}>{t("Inspect")}</button>
-                  {!row.revokedAt && <button className="btn sm" onClick={() => toggleInbound(row)}>{row.enabled ? t("Pause") : t("Resume")}</button>}
-                  {!row.revokedAt && <button className="btn sm" onClick={() => rotateInbound(row)}>{t("Rotate")}</button>}
-                  {!row.revokedAt
-                    ? <button className="btn sm" onClick={() => revokeInbound(row)}>{t("Revoke")}</button>
-                    : <button className="btn sm" onClick={() => deleteInbound(row)}>{t("Delete")}</button>}
+                <span className="ch-a">
+                  <button className="btn sm" onClick={() => inspectInbound(row.id)}>{t("View alerts")}</button>
+                  <ActionMenu items={row.revokedAt
+                    ? [{ label: t("Delete"), danger: true, run: () => deleteInbound(row) }]
+                    : [
+                      { label: row.enabled ? t("Pause") : t("Resume"), run: () => toggleInbound(row) },
+                      { label: t("Create a new URL"), run: () => rotateInbound(row) },
+                      { label: t("Revoke"), danger: true, run: () => revokeInbound(row) },
+                    ]} />
                 </span>
               </div>
             ))}
@@ -514,7 +512,7 @@ export default function Alerting() {
             <option value="grafana">Grafana</option>
             <option value="generic">{t("Generic JSON")}</option>
           </select></label>
-          <label className="fld">{t("Name")}<input className="in" required maxLength={80} value={inboundForm.name} onChange={(e) => setInboundForm({ ...inboundForm, name: e.target.value })} placeholder="Prometheus production" /></label>
+          <label className="fld">{t("Name")}<input className="in" required maxLength={80} value={inboundForm.name} onChange={(e) => setInboundForm({ ...inboundForm, name: e.target.value })} placeholder={inboundForm.source === "alertmanager" ? "Prometheus production" : inboundForm.source === "grafana" ? "Grafana production" : t("Billing system")} /></label>
           <div className="fld">{t("Channels")}
             <div style={{ display: "flex", flexDirection: "column", gap: 6, marginTop: 6 }}>
               {(items ?? []).map((c) => (
@@ -524,9 +522,11 @@ export default function Alerting() {
                 </label>
               ))}
             </div>
-            {(items ?? []).length === 0 && <small className="faint">{t("Add a channel first.")}</small>}
+            {(items ?? []).length === 0
+              ? <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}><small className="faint">{t("There is no channel to send these alerts to yet.")}</small><button type="button" className="btn sm" onClick={() => { setInboundAdd(false); openAdd(); }}>{t("Add a channel")}</button></div>
+              : !inboundForm.channelIds.length && <small className="faint">{t("Pick at least one channel.")}</small>}
           </div>
-          <p className="muted" style={{ margin: 0 }}>{t("Payloads cannot choose channels. The token is shown once after you create the source.")}</p>
+          <p className="muted" style={{ margin: 0 }}>{t("Alerts always go to the channels picked here. The webhook URL is shown once, after you add the source.")}</p>
           <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
             <button type="button" className="btn" onClick={() => setInboundAdd(false)}>{t("Cancel")}</button>
             <button className="btn primary" disabled={inboundBusy || !inboundForm.name.trim() || !inboundForm.channelIds.length}>{inboundBusy ? t("Creating…") : t("Add source")}</button>
@@ -535,13 +535,14 @@ export default function Alerting() {
       )}
 
       {inboundIssued && (
-        <Modal onClose={() => setInboundIssued(null)} title={t("Webhook URL")}>
+        <Modal onClose={() => { setInboundIssued(null); setInboundNote(""); }} title={t("Webhook URL")}>
           <p>{t("Copy this webhook URL now. It is shown only once.")}</p>
           <pre className="show-code mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{inboundUrl(inboundIssued.source, inboundIssued.token)}</pre>
+          <p className="muted">{t(inboundIssued.source === "alertmanager" ? "Add it to a receiver under webhook_configs, with send_resolved turned on." : inboundIssued.source === "grafana" ? "Create a contact point of type Webhook in Grafana and paste it as the URL." : "Send a POST request with a JSON body to this URL when an alert starts and when it ends.")} <a href={`/docs/inbound-alerts#${inboundIssued.source}`} target="_blank" rel="noopener">{t("See an example")}</a></p>
           {inboundNote && <p className="ok-note">{inboundNote}</p>}
           <div className="formact">
-            <button type="button" className="btn" onClick={() => navigator.clipboard?.writeText(inboundUrl(inboundIssued.source, inboundIssued.token)).then(() => setInboundNote(t("Copied")))}>{t("Copy")}</button>
-            <button type="button" className="btn primary" onClick={() => setInboundIssued(null)}>{t("Done")}</button>
+            <button type="button" className="btn" onClick={async () => { if (await copyText(inboundUrl(inboundIssued.source, inboundIssued.token))) setInboundNote(t("Copied")); }}>{t("Copy")}</button>
+            <button type="button" className="btn primary" onClick={() => { setInboundIssued(null); setInboundNote(""); }}>{t("Done")}</button>
           </div>
         </Modal>
       )}
@@ -551,7 +552,7 @@ export default function Alerting() {
           <p className="muted" style={{ marginTop: 0 }}>
             {sourceName(inboundDetail.integration.source)} · {inboundDetail.integration.tokenHint} · {inboundDetail.integration.revokedAt ? t("Revoked") : inboundDetail.integration.enabled ? t("Active") : t("Paused")}
           </p>
-          <h4>{t("Current state")}</h4>
+          <h4 className="dlg-h">{t("Current state")}</h4>
           {inboundDetail.alerts.length === 0 && <p className="muted">{t("No external alerts received yet.")}</p>}
           {inboundDetail.alerts.map((a) => (
             <div className="route" key={a.id} style={{ alignItems: "flex-start" }}>
@@ -563,7 +564,7 @@ export default function Alerting() {
               <span className={`pill ${a.state === "firing" ? "down" : "up"}`}>{a.state === "firing" ? t("Firing") : t("Resolved")}</span>
             </div>
           ))}
-          <h4>{t("Deliveries")}</h4>
+          <h4 className="dlg-h">{t("Deliveries")}</h4>
           {inboundDetail.deliveries.length === 0 && <p className="muted">{t("No deliveries yet.")}</p>}
           {inboundDetail.deliveries.map((d) => {
             const state = deliveryState(d);
@@ -586,7 +587,7 @@ export default function Alerting() {
       {adding && (
         <Modal as="form" onClose={() => setAdding(false)} onSubmit={add} title={editId ? t("Edit channel") : t("Add a channel")}>
           {!editId && <div className="type-grid">
-            {TYPES.filter((x) => (x.id !== "push" || push) && (x.id !== "browser" || webKey)).map((x) => (
+            {CHANNEL_TYPES.filter((x) => (x.id !== "push" || push) && (x.id !== "browser" || webKey)).map((x) => (
               <button type="button" key={x.id} className={`type-c ${f.type === x.id ? "on" : ""}`} onClick={() => setF({ ...f, type: x.id })}>
                 <b>{x.label}</b><small>{t(x.desc)}</small>
               </button>
@@ -615,7 +616,7 @@ export default function Alerting() {
             <div className="fld">{t("Signing secret")}
               <div style={{ display: "flex", gap: 8 }}>
                 <input className="in mono" readOnly value={f.secret || t("Not set: requests are not signed")} onFocus={(e) => e.target.select()} style={{ flex: 1 }} />
-                {f.secret && f.secret.startsWith("whsec_") && <button type="button" className="btn sm" onClick={() => navigator.clipboard?.writeText(f.secret).then(() => setSecretNote(t("Copied")))}>{t("Copy")}</button>}
+                {f.secret && f.secret.startsWith("whsec_") && <button type="button" className="btn sm" onClick={() => copyText(f.secret).then((ok) => { if (ok) setSecretNote(t("Copied")); })}>{t("Copy")}</button>}
                 <button type="button" className="btn sm" onClick={() => {
                   const rotate = async () => {
                     try { const ch = await api.rotateChannelSecret(editId); setF({ ...f, secret: ch.config.secret ?? "" }); setSecretNote(t("New secret created. Update your receiver.")); await load(); } catch (e) { setErr((e as Error).message); }
@@ -640,13 +641,14 @@ export default function Alerting() {
               <div style={{ display: "flex", gap: 14, flexWrap: "wrap", marginTop: 4 }}>
                 {HOOK_EVENTS.map((x) => {
                   const on = !hook.events.length || hook.events.includes(x.id);
-                  return <label key={x.id} style={{ display: "flex", gap: 6, alignItems: "center", fontWeight: 400 }}><input type="checkbox" checked={on} onChange={() => {
+                  return <label key={x.id} style={{ display: "flex", gap: 6, alignItems: "center", fontWeight: 400 }}><input type="checkbox" checked={on} disabled={on && hook.events.length === 1} onChange={() => {
                     const cur = hook.events.length ? hook.events : HOOK_EVENTS.map((e) => e.id);
                     const next = on ? cur.filter((e) => e !== x.id) : [...cur, x.id];
                     if (next.length) setHook({ ...hook, events: next.length === HOOK_EVENTS.length ? [] : next });
                   }} />{t(x.label)}</label>;
                 })}
               </div>
+              {hook.events.length === 1 && <small className="faint">{t("Keep at least one. To stop all alerts, pause the channel instead.")}</small>}
             </div>
             <details>
               <summary>{t("Request options")}</summary>
@@ -675,9 +677,9 @@ export default function Alerting() {
             <label className="fld">{t("Signing secret (optional)")}<input className="in mono" value={f.secret} onChange={(e) => setF({ ...f, secret: e.target.value })} /></label>
           )}
           {!tplDenied && (f.type === "slack" || f.type === "lark") && (
-            <div className="fld">
-              <b style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>{t("Incident messages")}</b>
-              <p className="muted" style={{ margin: "0 0 8px" }}>{t("Customize the opening and recovery messages. Leave a field empty to use the default message.")}</p>
+            <details className="tpl-sec" key={editId || "new"} open={tplOpen} onToggle={(e) => setTplOpen(e.currentTarget.open)}>
+              <summary>{t("Customize incident messages")}</summary>
+              <p className="muted" style={{ margin: "8px 0" }}>{t("Write your own opening and recovery messages. Leave a field empty to use the default.")}</p>
               <label className="fld">{t("Opening message")}
                 <textarea className="in mono" rows={3} maxLength={4000} value={tpl.opened} onChange={(e) => setTpl({ ...tpl, opened: e.target.value })} placeholder={t("Leave empty for the default opening message")} />
               </label>
@@ -686,9 +688,10 @@ export default function Alerting() {
               </label>
               <small className="faint">{t("Placeholders: {{project}}, {{monitor}}, {{state}}, {{time}}, {{duration}} and {{incident.url}}. The incident link is added if you leave it out.")}</small>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                <button type="button" className="btn sm" onClick={() => setTpl({ opened: "", resolved: "" })}>{t("Reset to default")}</button>
-                <button type="button" className="btn sm" disabled={!editId || testing === editId} onClick={sendTestFromModal}>{testing === editId ? t("Sending…") : t("Send test message")}</button>
+                {(tpl.opened || tpl.resolved) && <button type="button" className="btn sm" onClick={() => setTpl({ opened: "", resolved: "" })}>{t("Reset to default")}</button>}
+                {editId && <button type="button" className="btn sm" disabled={testing === editId} onClick={sendTestFromModal}>{testing === editId ? t("Sending…") : t("Send test message")}</button>}
               </div>
+              {editId && <small className="faint">{t("The test uses the saved channel. Save your changes first to test them.")}</small>}
               {testNote && <small className="ok-note">{testNote}</small>}
               <div style={{ marginTop: 10 }}>
                 <b style={{ fontWeight: 600 }}>{t("Sample preview")}</b>
@@ -701,7 +704,7 @@ export default function Alerting() {
                   <pre className="mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", margin: "4px 0 0", padding: 8, background: "rgba(127, 127, 127, .08)", borderRadius: 8, fontSize: 12 }}>{preview.resolved}</pre>
                 </>}
               </div>
-            </div>
+            </details>
           )}
           {f.type === "email" && (
             <label className="fld">{t("Email address")}<input className="in" type="email" required value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} placeholder="oncall@example.com" /></label>

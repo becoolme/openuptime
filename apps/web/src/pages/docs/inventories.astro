@@ -16,7 +16,7 @@ const createExample = JSON.stringify({
   refreshIntervalSec: 3600
 }, null, 2);
 ---
-<Doc title="JSON inventories" titleZh="JSON 清单同步" description="Sync HTTP monitors from a bounded HTTPS JSON inventory with preview, explicit removals and safe periodic refresh." descriptionZh="从有大小限制的 HTTPS JSON 清单同步 HTTP 监控项，支持预览、明确移除和安全定期刷新。" updated="2026-12-27" toc>
+<Doc title="JSON inventories" titleZh="JSON 清单同步" description="Sync HTTP monitors from a bounded HTTPS JSON inventory with preview, explicit removals and safe periodic refresh." descriptionZh="从有大小限制的 HTTPS JSON 清单同步 HTTP 监控项，支持预览、明确移除和安全定期刷新。" updated="2026-12-28" toc>
   <div lang="en">
     <h1>JSON inventories</h1>
     <p class="lede">Keep HTTP monitors in step with a service inventory hosted behind a bounded HTTPS JSON endpoint.</p>
@@ -34,7 +34,7 @@ const createExample = JSON.stringify({
     <p>The inventory URL must use HTTPS and resolve to a public destination, or a private destination only where private targets are allowed for the deployment. Redirects are followed one hop at a time up to five hops; every hop must stay HTTPS on an allowed destination. Inventory headers are masked in responses and dropped when a redirect leaves the original origin. They are never copied into discovered monitors or sent to a monitor target. To change the inventory origin, clear or replace its headers. Moving a service to another origin also requires clearing or replacing any stored headers, request body and API steps.</p>
     <p>Retrieval is bounded to 10 seconds and 256 KiB. Timeouts, HTTP errors, empty bodies, invalid JSON, incomplete downloads and oversized documents record a readable failure reason and leave every monitor, including its paused state, untouched. The last successful sync time is kept.</p>
     <h2 id="preview-apply">Preview and apply</h2>
-    <p>Create a connection as a workspace owner or admin, then preview it. Preview compares the fetched services with monitors of the inventory's dedicated source namespace and returns additions, edits, missing targets, conflicts, skipped rows and unchanged entries, plus the destination project and plan capacity.</p>
+    <p>As a workspace owner or admin, open <strong>Import and export → Sync from a JSON inventory</strong> on the Monitors page, add a connection, then preview it. Preview compares the fetched services with monitors of the inventory's dedicated source namespace and returns additions, edits, missing targets, conflicts, skipped rows and unchanged entries, plus the destination project and plan capacity.</p>
     <pre><code>{createExample}</code></pre>
     <p>Applying requires the preview's destination and preview token. A changed feed, edited monitor, other destination project or moved connection is refused as stale, so preview and apply must be reviewed from the same state. Capacity, interval limits and project access are checked again on apply. Applying the same inventory twice is a no-op; renaming or changing a target keeps the existing monitor row and its history.</p>
     <p>A service that disappears from the feed is shown under missing targets and kept. To remove one, select it in the preview and send its source ID in the explicit <code>remove</code> array; services still present in the feed cannot be removed this way.</p>
@@ -65,7 +65,7 @@ const createExample = JSON.stringify({
     <p>清单地址必须使用 HTTPS 并解析到公网目标；仅当部署允许私有目标时才可使用私有地址。重定向逐跳跟随，最多五跳，每一跳都必须保持 HTTPS 且位于允许的目标上。清单请求头在响应中显示为掩码，并在重定向到其他来源时丢弃。清单请求头不会复制到发现的监控项，也不会发送给监控目标。跨源更换清单地址时需清空或替换请求头。服务跨源迁移时，同样需清除或替换原有请求头、请求体和 API 步骤。</p>
     <p>获取过程限制为 10 秒和 256 KiB。超时、HTTP 错误、空响应、无效 JSON、下载不完整或文档过大都会记录可读的失败原因，并保持所有监控项（包括暂停状态）不变。上次成功同步时间会保留。</p>
     <h2 id="preview-apply-zh">预览与应用</h2>
-    <p>由工作区所有者或管理员创建连接后进行预览。预览会将获取到的服务与清单专属来源标识下的监控项比较，返回新增、修改、缺失目标、冲突、跳过行和未变化条目，以及目标项目和套餐容量。</p>
+    <p>工作区所有者或管理员在监控页打开<strong>导入与导出 → 从 JSON 清单同步</strong>，添加连接后进行预览。预览会将获取到的服务与清单专属来源标识下的监控项比较，返回新增、修改、缺失目标、冲突、跳过行和未变化条目，以及目标项目和套餐容量。</p>
     <pre><code>{createExample}</code></pre>
     <p>应用时需要带上一次预览返回的目标和预览令牌。清单发生变化、监控项被编辑、切换目标项目或连接被移动都会被判定为过期并拒绝，因此预览和应用必须针对同一状态审阅。应用时会再次检查容量、间隔限制和项目访问权限。对同一清单重复应用不会产生变化；重命名或修改目标会保留原有监控项及其历史。</p>
     <p>从清单中消失的服务会列在缺失目标中并保留。如需移除，请在预览中勾选它，并在 <code>remove</code> 数组中显式提交其来源 ID；仍存在于清单中的服务不能这样移除。</p>

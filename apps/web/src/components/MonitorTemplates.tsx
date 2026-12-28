@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import Modal from "@openuptime/ui/modal";
 import { api, type MonitorTemplate, type MonitorTemplateDraft, type MonitorTemplateInput, type MonitorTemplateText } from "../lib/api";
+import { copyText } from "../lib/copy";
 import { t } from "../lib/i18n";
 import { monitorTemplateInputsFromQuery, monitorTemplateQuery, shareableUrl } from "../lib/monitor-template-link";
 
@@ -15,27 +16,23 @@ function defaults(inputs: MonitorTemplateInput[]): Values {
 
 export function InputField({ input, value, disabled, onChange }: { input: MonitorTemplateInput; value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
   const id = `mt-${input.key}`;
-  const label = <label htmlFor={id}>{text(input.label)}{input.required && <b aria-label={t("required")}> *</b>}</label>;
-  const meta = <small className="faint mono" style={{ display: "block" }}>
-    {input.type}{input.default !== undefined && <> · {t("Default")}: {String(input.default)}</>}
-  </small>;
-  const description = input.description && <small className="muted">{text(input.description)}</small>;
+  const label = <label htmlFor={id}>{text(input.label)}{input.required && <b aria-hidden> *</b>}</label>;
+  const description = input.description && <small className="muted" id={`${id}-help`}>{text(input.description)}</small>;
   if (input.type === "boolean") {
     return <div className="fld">{label}
-      {meta}
-      <select id={id} className="in" disabled={disabled} value={value === true ? "true" : value === false ? "false" : ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value === "true")}>
-        <option value="">—</option>
-        <option value="true">true</option>
-        <option value="false">false</option>
+      <select id={id} className="in" required={input.required} aria-describedby={description ? `${id}-help` : undefined} disabled={disabled} value={value === true ? "true" : value === false ? "false" : ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value === "true")}>
+        <option value="">{t("Choose…")}</option>
+        <option value="true">{t("Yes")}</option>
+        <option value="false">{t("No")}</option>
       </select>
       {description}
     </div>;
   }
   return <div className="fld">{label}
-    {meta}
     <input
       id={id}
-      className="in mono"
+      className={input.type === "string" ? "in" : "in mono"}
+      aria-describedby={description ? `${id}-help` : undefined}
       type={input.type === "number" ? "number" : input.type === "url" ? "url" : input.type === "secret" ? "password" : "text"}
       autoComplete={input.type === "secret" ? "off" : undefined}
       placeholder={input.placeholder ? text(input.placeholder) : undefined}
@@ -88,14 +85,11 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
 
   async function copyLink() {
     if (!shareUrl) return;
-    setCopied(false); setError("");
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      setCopied(true);
-    } catch { setError(t("The link could not be copied. Copy the share link shown below.")); }
+    if (await copyText(shareUrl)) setCopied(true);
   }
 
-  async function prepare() {
+  async function prepare(e: React.FormEvent) {
+    e.preventDefault();
     if (!detail) return;
     setBusy(true); setError("");
     try {
@@ -106,23 +100,25 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
 
   const unsafeUrl = detail?.inputs.some(({ type, key }) => type === "url" && values[key] && !shareableUrl(values[key]));
   const shareUrl = detail && !unsafeUrl && typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?${monitorTemplateQuery(detail.id, detail.inputs, values as Record<string, string | number | boolean | undefined>)}` : "";
-  return <Modal onClose={onClose} title={t("Monitor templates")} closeLabel={t("Close")} dismissable={!busy} backdropClose={false} style={{ maxWidth: 760 }} footer={
+  return <Modal onClose={onClose} title={t("Monitor templates")} closeLabel={t("Close")} dismissable={!busy} backdropClose={false} className="wide" as="form" onSubmit={prepare} footer={
     <div className="mbtns">
-      {detail && <button className="btn" disabled={busy} onClick={() => { setDetail(null); setValues({}); setError(""); setCopied(false); }}>{t("Back")}</button>}
-      {detail && <button className="btn" disabled={busy || !shareUrl} onClick={copyLink}>{copied ? t("Copied") : t("Copy share link")}</button>}
-      {detail && <button className="btn primary" disabled={busy} onClick={prepare}>{busy ? t("Preparing…") : t("Review draft")}</button>}
-      <button className="btn" disabled={busy} onClick={onClose}>{t("Close")}</button>
+      {detail
+        ? <>
+          <button type="button" className="btn" disabled={busy} onClick={() => { setDetail(null); setValues({}); setError(""); setCopied(false); }}>{t("All templates")}</button>
+          <button className="btn primary" disabled={busy}>{busy ? t("Preparing…") : t("Continue to monitor form")}</button>
+        </>
+        : <button type="button" className="btn" disabled={busy} onClick={onClose}>{t("Close")}</button>}
     </div>
   }>
     {error && <p className="err" role="alert">{error}</p>}
     {!detail && <>
+      <p className="muted" style={{ margin: 0 }}>{t("Pick a starting point. You can change every setting before the monitor is created.")} <a href="/docs/monitor-templates" target="_blank" rel="noreferrer">{t("About templates")}</a></p>
       {templates === null && !error && <p className="muted">{t("Loading…")}</p>}
       <div style={{ display: "grid", gap: 10 }}>
         {templates?.map((template) => (
-          <button type="button" className="card" key={template.id} disabled={busy} onClick={() => void select(template.id)} style={{ textAlign: "left", padding: 16, cursor: "pointer", color: "inherit", font: "inherit" }}>
+          <button type="button" className="card tpl-pick" key={template.id} disabled={busy} onClick={() => void select(template.id)}>
             <b>{text(template.name)}</b>
             <p className="muted" style={{ marginTop: 4 }}>{text(template.description)}</p>
-            <small className="faint mono">{template.id} · v{template.version}</small>
           </button>
         ))}
       </div>
@@ -134,9 +130,14 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
       </div>
       {detail.inputs.map((input) => <InputField key={input.key} input={input} value={values[input.key]} disabled={busy} onChange={(value) => { setValues((current) => ({ ...current, [input.key]: value })); setCopied(false); }} />)}
       {detail.inputs.length === 0 && <p className="muted">{t("This template has no inputs.")}</p>}
-      {unsafeUrl ? <p className="muted">{t("Share links require URLs without credentials, queries or fragments.")}</p> :
-        <label className="fld">{t("Share link")}<input className="in mono" readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} /></label>}
-      <details>
+      <details className="tpl-more">
+        <summary>{t("Share this filled template")}</summary>
+        {unsafeUrl ? <p className="muted">{t("Share links require URLs without credentials, queries or fragments.")}</p> : <>
+          <p className="muted">{t("The link opens this template with the values above. Secret values are left out.")}</p>
+          <div className="tpl-share"><input className="in mono" readOnly aria-label={t("Share link")} value={shareUrl} onFocus={(e) => e.currentTarget.select()} /><button type="button" className="btn" onClick={copyLink}>{copied ? t("Copied ✓") : t("Copy")}</button></div>
+        </>}
+      </details>
+      <details className="tpl-more">
         <summary>{t("Template definition")}</summary>
         <pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12, background: "var(--surface-2)", padding: 12, borderRadius: 8 }}>{JSON.stringify(detail.monitor, null, 2)}</pre>
       </details>

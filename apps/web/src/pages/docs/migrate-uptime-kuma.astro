@@ -53,7 +53,7 @@ const handWritten = `{
   ]
 }`;
 ---
-<Doc title="Migrate from Uptime Kuma" titleZh="从 Uptime Kuma 迁移" description="Move Uptime Kuma monitors to OpenUptime: import a 1.x backup file, see what converts and what needs work by hand, rebuild notifications and status pages, then switch." descriptionZh="把 Uptime Kuma 监控迁到 OpenUptime：导入 1.x 备份文件，了解哪些能自动转换、哪些需要手动处理，重建通知和状态页，然后切换。" updated="2026-11-16" toc>
+<Doc title="Migrate from Uptime Kuma" titleZh="从 Uptime Kuma 迁移" description="Move Uptime Kuma monitors to OpenUptime: import a 1.x backup file, see what converts and what needs work by hand, rebuild notifications and status pages, then switch." descriptionZh="把 Uptime Kuma 监控迁到 OpenUptime：导入 1.x 备份文件，了解哪些能自动转换、哪些需要手动处理，重建通知和状态页，然后切换。" updated="2026-12-28" toc>
   <div lang="en">
     <h1>Migrate from Uptime Kuma</h1>
     <p class="lede">Import the backup file of Uptime Kuma 1.x as it is. The preview tells you, monitor by monitor, what converted and what you have to finish by hand, and nothing is created until you confirm.</p>
@@ -83,7 +83,7 @@ const handWritten = `{
     <p>A monitor that was paused in Kuma is imported active, and the preview marks it. Kuma's "ignore TLS errors" is not kept either: certificate errors count as failures here, and the preview names each monitor that had it on.</p>
 
     <h2 id="preview">1. Preview the import</h2>
-    <p>Open <strong>Monitors</strong>, press <strong>Import</strong> and choose the backup file. The dialog shows <em>File format: Uptime Kuma 1.x backup</em> and the source namespace <code>uptime-kuma</code>. Press <strong>Preview import</strong>: each monitor is listed as ready or skipped, with the reason or the settings that did not carry over. Nothing is created yet.</p>
+    <p>Open <strong>Monitors</strong>, open <strong>Import and export → Import a file</strong> and choose the backup file. The dialog shows <em>File format: Uptime Kuma 1.x backup</em> and the source namespace <code>uptime-kuma</code>. Press <strong>Preview import</strong>: each monitor is listed as ready or skipped, with the reason or the settings that did not carry over. Nothing is created yet.</p>
     <p>The same works over the API, with the whole backup as the body. Add <code>"format": "uptime-kuma"</code> if you trimmed the file so it can no longer be recognised.</p>
     <pre><code set:text={importCmd} /></pre>
     <p>Here is one monitor from the redacted sample backup the importer is tested with, and what the preview reports for it. Two retries become a failure threshold of three, and the 48-second timeout is cut to 30 seconds:</p>
@@ -139,7 +139,7 @@ const handWritten = `{
     <p>在 Kuma 中已暂停的监控导入后是启用状态，预览会标出来。Kuma 的“忽略 TLS 错误”也不会保留：这里证书错误会算作失败，预览会列出每个开启了该选项的监控。</p>
 
     <h2 id="preview-zh">1. 预览导入</h2>
-    <p>打开<strong>监控</strong>页，点击<strong>导入</strong>并选择备份文件。对话框会显示<em>文件格式：Uptime Kuma 1.x 备份</em>，来源命名空间为 <code>uptime-kuma</code>。点击<strong>预览导入</strong>：每个监控都会标为就绪或跳过，并附上原因或没能迁过来的设置。此时还不会创建任何监控。</p>
+    <p>打开<strong>监控</strong>页，打开<strong>导入与导出 → 导入文件</strong>并选择备份文件。对话框会显示<em>文件格式：Uptime Kuma 1.x 备份</em>，来源命名空间为 <code>uptime-kuma</code>。点击<strong>预览导入</strong>：每个监控都会标为就绪或跳过，并附上原因或没能迁过来的设置。此时还不会创建任何监控。</p>
     <p>也可以通过 API 完成，把整个备份作为请求体。如果文件被裁剪到无法识别，请加上 <code>"format": "uptime-kuma"</code>。</p>
     <pre><code set:text={importCmd} /></pre>
     <p>下面是导入器测试所用的脱敏样例备份中的一个监控，以及预览对它的报告。重试 2 次变成失败阈值 3，48 秒的超时被截到 30 秒：</p>
