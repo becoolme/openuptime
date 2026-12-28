@@ -1384,7 +1384,8 @@ export interface Repo {
   purgeExpired(): Promise<void>;
   /**
    * Lease a named periodic task once per `windowSec` across workers. A worker that disappears while holding it
-   * makes it available again after `leaseSec`; `finishPeriodicWork` must be called for success or failure.
+   * makes it available again after `leaseSec`; call `finishPeriodicWork` on success. Without it the work
+   * runs again once the lease ends.
    */
   claimPeriodicWork(key: string, o: { windowSec: number; leaseSec: number }): Promise<boolean>;
   /** End a periodic-work lease: success starts the next window now, failure makes the work due again right away. */

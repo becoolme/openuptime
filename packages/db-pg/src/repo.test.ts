@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { NewMonitor } from "@openuptime/repo";
 import { and, createDb, createRepo, eq, schema, sql } from "./index";
+import { purgeCheckResults } from "./repo";
 
 const url = process.env.DATABASE_URL;
 const db = url ? createDb(url, { max: 4 }) : (undefined as never);
@@ -1012,6 +1013,24 @@ describe.skipIf(!url)("status page reminders and monthly reports", () => {
     await db.insert(schema.maintenanceWindow).values({ organizationId: orgId, projectId: later.projectId, name: "mid", startsAt: new Date(Date.now() + 10 * hour), endsAt: new Date(Date.now() + 11 * hour), monitorIds: [] });
     const got = (await repo.claimMaintenanceReminders(100)).filter((x) => x.page.id === p.id || x.page.id === later.id);
     expect(got).toHaveLength(0);
+  });
+
+  it("removes raw checks past each workspace's retention in batches and keeps the rest", async () => {
+    const [pr] = await db.insert(schema.project).values({ organizationId: orgId, name: "Retention" }).returning();
+    const [m] = await db.insert(schema.monitor).values({ organizationId: orgId, projectId: pr.id, name: "retention", type: "tcp", target: "127.0.0.1:1", intervalSec: 60 }).returning();
+    const checks = (days: number, n: number) => Array.from({ length: n }, (_, i) => ({ monitorId: m.id, ok: true, checkedAt: new Date(Date.now() - days * 864e5 - i * 1000) }));
+    const left = async () => (await db.select().from(schema.checkResult).where(eq(schema.checkResult.monitorId, m.id))).length;
+    await db.insert(schema.checkResult).values([...checks(100, 7), ...checks(40, 5), ...checks(1, 3)]);
+    // more rows than one batch: all of them go
+    await db.update(schema.workspaceSetting).set({ checkRetentionDays: 90 }).where(eq(schema.workspaceSetting.organizationId, orgId));
+    await purgeCheckResults(db, { batch: 2 });
+    expect(await left()).toBe(8);
+    await db.insert(schema.workspaceSetting).values({ organizationId: orgId, checkRetentionDays: 30 }).onConflictDoUpdate({ target: schema.workspaceSetting.organizationId, set: { checkRetentionDays: 30 } });
+    // out of time after the first batch: what was removed stays removed
+    await purgeCheckResults(db, { batch: 2, budgetMs: 0 });
+    expect(await left()).toBe(6);
+    await purgeCheckResults(db, { batch: 2 });
+    expect(await left()).toBe(3);
   });
 
   it("claims a monthly report once per workspace and month", async () => {

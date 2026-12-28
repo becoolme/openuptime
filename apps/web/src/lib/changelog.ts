@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "check-history-cleanup", date: "2026-12-28", edition: "community",
+    title: { en: "Reliable check history cleanup", zh: "更可靠的检测记录清理" },
+    summary: { en: "Checks older than your retention setting are removed on time, also on large installs.", zh: "超过保留期的检测记录会按时清理，数据量大的部署也不例外。" },
+    points: [
+      { en: "The hourly cleanup removes old checks in small batches, so it no longer times out when there are millions of them.", zh: "每小时的清理改为分小批删除旧检测记录，即使有数百万条也不会再超时。" },
+      { en: "Cleanup of old alert logs and server metrics no longer stops when removing checks takes too long.", zh: "检测记录清理过慢时，旧告警日志和服务器指标的清理不再跟着中断。" },
+      { en: "A cleanup that fails waits ten minutes before it runs again.", zh: "清理失败后会等待 10 分钟再重试。" },
+    ],
+  },
+  {
     id: "http-metric-readings", date: "2026-12-28", edition: "community",
     title: { en: "Chart numeric response fields", zh: "绘制响应中的数字字段" },
     summary: { en: "HTTP monitors can chart numeric JSON fields per region and warn when a reading crosses a threshold.", zh: "HTTP 监控项可以按区域绘制数字 JSON 字段，并在读数越过阈值时提醒。" },

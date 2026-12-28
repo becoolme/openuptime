@@ -134,6 +134,34 @@ const probeJobOf = (row: typeof schema.probeJob.$inferSelect): ProbeJob => ({
 const distanceFrom = (column: SQLWrapper, moment: Date) => sql`abs(extract(epoch from (${column} - ${moment.toISOString()}::timestamptz)))`;
 const oldestFirst = <T>(rows: T[], at: (row: T) => Date): T[] => rows.sort((a, b) => at(a).getTime() - at(b).getTime());
 
+/** Rows one statement removes, small enough to stay far below a hosted database's statement timeout. */
+const CHECK_PURGE_BATCH = 5000;
+/** How long one purge spends on raw checks; a backlog left over is picked up by the next one. */
+const CHECK_PURGE_BUDGET_MS = 20_000;
+
+/**
+ * Deletes raw checks past their workspace's retention. It seeks each monitor's expired range in the
+ * (monitor_id, checked_at) index: one delete over the whole table scans every row, and once that takes longer than the
+ * statement timeout nothing is ever removed again. Every batch commits on its own, so an interrupted purge keeps its progress.
+ */
+export async function purgeCheckResults(db: DbExecutor, { batch = CHECK_PURGE_BATCH, budgetMs = CHECK_PURGE_BUDGET_MS } = {}): Promise<void> {
+  const deadline = Date.now() + budgetMs;
+  for (;;) {
+    const removed = await db.execute(sql`with expired as (
+        select x.id from monitor m
+        left join workspace_setting s on s.organization_id = m.organization_id
+        cross join lateral (
+          select r.id from check_result r
+          where r.monitor_id = m.id
+            and r.checked_at < now() - make_interval(days => coalesce(s.check_retention_days, ${DEFAULT_CHECK_RETENTION_DAYS}))
+          order by r.checked_at limit ${batch}
+        ) x limit ${batch}
+      ), gone as (delete from check_result where id in (select id from expired) returning 1)
+      select count(*)::int as n from gone`);
+    if (Number((removed[0] as { n: number }).n) < batch || Date.now() >= deadline) return;
+  }
+}
+
 /** Postgres implementation of the storage contract, on drizzle + postgres.js. */
 export function createRepo(db: DbExecutor): Repo {
   const rows = async <T>(q: PromiseLike<unknown>) => (await q) as unknown as T[];
@@ -1664,9 +1692,7 @@ export function createRepo(db: DbExecutor): Repo {
             and (newer.observed_at, newer.id) > (old.observed_at, old.id))`);
       await db.delete(schema.rdapCache).where(lte(schema.rdapCache.expiresAt, new Date(Date.now() - 7 * 864e5)));
       // raw results are kept per workspace for its configured number of days; hourly rollups far longer
-      await db.execute(sql`delete from check_result r using monitor m
-        where m.id = r.monitor_id
-          and r.checked_at < now() - make_interval(days => coalesce((select s.check_retention_days from workspace_setting s where s.organization_id = m.organization_id), ${DEFAULT_CHECK_RETENTION_DAYS}))`);
+      await purgeCheckResults(db);
       await db.delete(schema.checkRollup).where(lte(schema.checkRollup.bucket, new Date(Date.now() - ROLLUP_RETENTION_DAYS * 864e5)));
       // counters only matter within their window (the longest is an hour)
       await db.execute(sql`delete from rate_limit where window_start < now() - interval '1 day'`);
