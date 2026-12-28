@@ -77,4 +77,23 @@ describe("structured logger", () => {
     expect(validRequestId("x".repeat(65))).toBeUndefined();
     expect(newRequestId()).toMatch(/^[0-9a-f-]{36}$/);
   });
+
+  it("leaves query values out of a failed query's message and stack, and keeps the driver's cause", () => {
+    const lines: string[] = [];
+    setLogSink((_level, line) => lines.push(line));
+    const cause = Object.assign(new Error("write CONNECTION_CLOSED"), { code: "CONNECTION_CLOSED" });
+    const failed = new Error('Failed query: select * from "t" where "key" = $1\nparams: secret-value,second\nline', { cause });
+    createLogger().error("request failed", { err: failed });
+    createLogger().error("wrapped", { err: new Error("outer", { cause: failed }) });
+    createLogger().error("quoted", { err: new Error(`check: ${failed.message}`, { cause }) });
+    setLogSink(undefined);
+    expect(lines).toHaveLength(3);
+    for (const line of lines) {
+      expect(line).not.toContain("secret-value");
+      expect(line).not.toContain("second");
+      expect(line).toContain("params: [redacted]");
+      expect(line).toContain('"code":"CONNECTION_CLOSED"');
+    }
+    expect(JSON.parse(lines[0]!).err.message).toContain('where "key" = $1');
+  });
 });

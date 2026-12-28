@@ -1,8 +1,10 @@
 import { openDatabase } from "@openuptime/db-pg";
+import type { Monitor, Repo } from "@openuptime/repo";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createApp } from "./app";
 import type { Edition } from "./edition";
 import { type Plan, unmetered } from "./entitlements";
+import { acceptHeartbeatOnce } from "./heartbeat";
 import { diskTotals, INSTALL_SCRIPT, installCommand, minServerInterval, reportSchema, serverDeadline, serverOnline } from "./routes/servers";
 
 describe("server reports", () => {
@@ -58,6 +60,30 @@ describe("server reports", () => {
     expect(r.tags).toHaveLength(20);
     expect(r.tags.slice(0, 3)).toEqual(["prod", "t".repeat(32), "t0"]);
     expect(reportSchema.parse({ ...base, name: 42, tags: "prod" })).toMatchObject({ name: "", tags: [] });
+  });
+  it("drops an odd report id instead of refusing the report", () => {
+    const base = { machineId: "abcdef0123456789", metrics: { cpu: 5, memUsed: 1 } };
+    expect(reportSchema.parse({ ...base, reportId: "0123456789abcdef" }).reportId).toBe("0123456789abcdef");
+    for (const reportId of [7, "", "short", "x".repeat(65), "has space in it !"]) expect(reportSchema.parse({ ...base, reportId }).reportId).toBeUndefined();
+  });
+  it("counts a retried ping once, and finishes a recovery that was cut off", async () => {
+    const seen = new Date();
+    const calls: string[] = [];
+    const monitor = { id: "m", status: "up", consecutiveSuccesses: 1, recoveryThreshold: 2, lastCheckedAt: seen } as Monitor;
+    const repo = {
+      recordHeartbeatObservation: async (m: Monitor) => { calls.push("ping"); return m; },
+      recordCheck: async () => {},
+      completeRecovery: async () => { calls.push("recover"); return null; },
+    } as unknown as Repo;
+    const run = async (m: Partial<Monitor>) => { calls.length = 0; await acceptHeartbeatOnce(repo, { ...monitor, ...m }, seen, unmetered); return [...calls]; };
+    expect(await run({})).toEqual([]);
+    expect(await run({ status: "down" })).toEqual([]); // counted, one more ping to go
+    expect(await run({ status: "down", consecutiveSuccesses: 2 })).toEqual(["recover"]);
+    expect(await run({ status: "paused" })).toEqual([]);
+    expect(await run({ lastCheckedAt: new Date(seen.getTime() - 1_000) })).toEqual([]); // the database clock is behind
+    expect(await run({ lastCheckedAt: new Date(seen.getTime() - 10_000) })).toEqual(["ping"]); // the report before
+    expect(await run({ lastCheckedAt: null })).toEqual(["ping"]);
+    expect(await run({ status: "down", consecutiveSuccesses: 0 })).toEqual(["ping"]); // the deadline check ran in between
   });
   it("builds an install command a shell reads as intended", () => {
     const key = "oua_" + "a".repeat(48);
@@ -147,6 +173,62 @@ describe.skipIf(!url)("Server monitoring", () => {
     // the backing heartbeat monitor carries offline alerts
     const monitor = (await call("GET", `/monitors/${s.monitorId}`)).body;
     expect(monitor).toMatchObject({ type: "heartbeat", tags: ["server"] });
+  });
+
+  it("finishes a report that was cut off when the agent tries it again, and stores it once", async () => {
+    const broken = { insert: false, ping: false };
+    const app = createApp((e) => {
+      const opened = openDatabase(e);
+      const repo = new Proxy(opened.repo, {
+        get(target, name, self) {
+          if (name === "recordServerReport" && broken.insert) return async () => { throw new Error("connection closed"); };
+          if (name === "recordHeartbeatObservation" && broken.ping) return async () => { throw new Error("connection closed"); };
+          return Reflect.get(target, name, self);
+        },
+      });
+      return { ...opened, repo };
+    });
+    const h = harness(app);
+    const call = await h.signUp();
+    const { key } = (await call("GET", "/servers/agent-key")).body;
+    const body = { ...h.sample("machine-retry"), reportId: "a".repeat(32) };
+    const points = async (id: string) => (await call("GET", `/servers/${id}?range=1h`)).body.points.length;
+
+    broken.insert = true;
+    expect((await h.report(key, body)).status).toBe(500);
+    broken.insert = false;
+    broken.ping = true;
+    expect((await h.report(key, body)).status).toBe(500);
+    const s = (await call("GET", "/servers")).body.servers[0];
+    expect((await call("GET", `/monitors/${s.monitorId}`)).body.lastCheckedAt).toBeNull();
+    // stored, but the ping is missing: the retry is not mistaken for a report that came too soon
+    broken.ping = false;
+    const retried = await h.report(key, body);
+    expect(await retried.json()).toEqual({ ok: true, interval: 60 });
+    const pinged = (await call("GET", `/monitors/${s.monitorId}`)).body.lastCheckedAt;
+    expect(pinged).not.toBeNull();
+    expect(await points(s.id)).toBe(1);
+
+    // only the answer was lost: nothing is counted twice
+    expect(await (await h.report(key, body)).json()).toEqual({ ok: true, interval: 60 });
+    expect((await call("GET", `/monitors/${s.monitorId}`)).body.lastCheckedAt).toBe(pinged);
+    expect(await points(s.id)).toBe(1);
+    // another report this soon is still left out
+    expect(await (await h.report(key, { ...body, reportId: "b".repeat(32) })).json()).toMatchObject({ skipped: true });
+  });
+
+  it("stores one of two tries that arrive together", async () => {
+    const call = await signUp();
+    const { key } = (await call("GET", "/servers/agent-key")).body;
+    await report(key, { ...sample("machine-race"), reportId: "a".repeat(32) });
+    vi.useFakeTimers({ toFake: ["Date"], now: Date.now() + 120_000 });
+    try {
+      const body = { ...sample("machine-race"), reportId: "b".repeat(32) };
+      const both = await Promise.all([report(key, body), report(key, body)]);
+      expect(both.map((r) => r.status)).toEqual([200, 200]);
+      const s = (await call("GET", "/servers")).body.servers[0];
+      expect((await call("GET", `/servers/${s.id}?range=1h`)).body.points).toHaveLength(2);
+    } finally { vi.useRealTimers(); }
   });
 
   it("names and tags a server from its install command, once", async () => {

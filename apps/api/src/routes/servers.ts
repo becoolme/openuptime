@@ -6,7 +6,7 @@ import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import type { Plan } from "../entitlements";
 import type { AppEnv } from "../env";
-import { acceptHeartbeat } from "../heartbeat";
+import { acceptHeartbeat, acceptHeartbeatOnce } from "../heartbeat";
 import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { allow } from "../ratelimit";
 import { nextAfter } from "../scheduler";
@@ -46,6 +46,8 @@ const startTags = z.unknown().optional().transform((v) =>
   Array.isArray(v) ? [...new Set(v.filter((t): t is string => typeof t === "string").map((t) => clean(t, 32)).filter(Boolean))].slice(0, 20) : []);
 export const reportSchema = z.object({
   version: str(32),
+  // the same on every try of one report; an odd one is dropped, and the report then counts as a new one
+  reportId: z.string().regex(/^[A-Za-z0-9-]{16,64}$/).optional().catch(undefined),
   machineId: z.string().trim().min(8).max(128).regex(/^[A-Za-z0-9._:-]+$/),
   hostname: z.string().trim().max(253).default(""),
   // set by the install command; used only when the machine registers, since the dashboard owns them afterwards
@@ -103,6 +105,13 @@ export const agent = new Hono<AppEnv>()
     const host = hostOf(r);
     let s = await repo.serverByMachine(owner.projectId, r.machineId);
     const entitlements = c.get("entitlements");
+    // the agent tries again when it got no answer: what an earlier try stored is kept, and what it missed is done now
+    const resumeReport = async (stored: Server) => {
+      const m = stored.monitorId && stored.lastSeenAt ? await repo.getMonitor(owner.orgId, stored.monitorId, null) : null;
+      if (m) await acceptHeartbeatOnce(repo, m, stored.lastSeenAt!, entitlements);
+      return c.json({ ok: true, interval: stored.intervalSec });
+    };
+    if (s && r.reportId && s.snapshot?.reportId === r.reportId) return resumeReport(s);
     if (!s) {
       if (!(await allow(repo, `server-register:${owner.projectId}`, REGISTRATIONS_PER_HOUR, 3600))) return c.json({ error: "Too many new servers, try again later" }, 429);
       const plan = await entitlements.plan(owner.orgId);
@@ -137,6 +146,7 @@ export const agent = new Hono<AppEnv>()
     }
     const snapshot: ServerSnapshot = {
       at: new Date().toISOString(),
+      reportId: r.reportId,
       platformVersion: r.host.platformVersion || undefined,
       uptimeSec: r.host.uptimeSec,
       metrics: r.metrics,
@@ -144,10 +154,14 @@ export const agent = new Hono<AppEnv>()
       interfaces: r.interfaces,
     };
     const totals = diskTotals(r.disks);
-    await repo.recordServerReport(s.id, host, snapshot, Math.round(totals.used), Math.round(totals.total));
+    if (!(await repo.recordServerReport(s.id, host, snapshot, Math.round(totals.used), Math.round(totals.total)))) {
+      // an earlier try of this report was still running and stored it first, or the server was deleted meanwhile
+      const stored = await repo.serverByMachine(owner.projectId, r.machineId);
+      return stored ? resumeReport(stored) : c.json({ ok: true, interval: s.intervalSec });
+    }
     if (s.monitorId) {
       const m = await repo.getMonitor(owner.orgId, s.monitorId, null);
-      if (m) await acceptHeartbeat(repo, m, c.get("entitlements"));
+      if (m) await acceptHeartbeat(repo, m, entitlements);
     }
     return c.json({ ok: true, interval: s.intervalSec });
   });

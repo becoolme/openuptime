@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { CheckMessage, CheckQueue } from "./scheduler";
 
 type Claim = { id: string; token: Date };
@@ -29,7 +30,7 @@ export function createInProcessQueue(o: {
   const waiting: CheckMessage[] = [];
   const timers = new Map<ReturnType<typeof setTimeout>, CheckMessage>();
   const idle: (() => void)[] = [];
-  const error = (e: unknown) => (o.onError ?? ((err) => console.error("check batch failed", err)))(e);
+  const error = (e: unknown) => (o.onError ?? ((err) => log.error("check batch failed", { err })))(e);
 
   const release = async (messages: CheckMessage[]) => {
     const claims = messages.flatMap(claimsOf);

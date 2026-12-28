@@ -5,7 +5,7 @@ import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { HTTPException } from "hono/http-exception";
 import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, turnstile } from "./auth";
-import { connectionString, type AppEnv } from "./env";
+import { connectionString, databaseOptions, type AppEnv } from "./env";
 import { lazy } from "./lazy";
 import { mountMcp } from "./mcp-route";
 import { apiBodyLimit, credentialRateLimit, rejectInAllProjects, requireOrg } from "./middleware";
@@ -119,7 +119,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     configureProbes(c.env);
     configureApns(c.env);
     configureWebPush(c.env);
-    const database = openDatabase(connectionString(c.env), { max: 1 });
+    const database = openDatabase(connectionString(c.env), databaseOptions(c.env, 1));
     c.set("repo", database.repo);
     c.set("database", database);
     // most requests (heartbeats, public status pages, API keys) never touch the session library: build it on first use
@@ -340,7 +340,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
           userId: principal?.userId ?? null, workspaceId: principal?.orgId ?? null, projectId: principal?.projectId ?? null, at: new Date(),
         });
       } catch (e) {
-        console.error("edition audit failed", e);
+        log.error("edition audit failed", { err: e });
       }
     });
   }

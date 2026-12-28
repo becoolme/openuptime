@@ -1,4 +1,4 @@
-import type { Database, Repo, Scope } from "@openuptime/repo";
+import type { Database, Repo, Scope, OpenDatabaseOptions } from "@openuptime/repo";
 import type { Logger } from "@openuptime/kit/logger";
 import type { createAuth } from "./auth";
 import type { Entitlements } from "./entitlements";
@@ -136,3 +136,6 @@ export function connectionString(env: Bindings): string {
   if (!cs) throw new Error("No database configured: bind HYPERDRIVE or set DATABASE_URL");
   return cs;
 }
+
+/** Named statements are for Hyperdrive, which requires them; a plain DATABASE_URL may lead to a pgbouncer without them. */
+export const databaseOptions = (env: Bindings, max: number): OpenDatabaseOptions => ({ max, prepare: Boolean(env.HYPERDRIVE?.connectionString) });

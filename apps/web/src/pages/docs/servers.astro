@@ -23,7 +23,7 @@ const machineId = `sudo rm /etc/machine-id
 sudo systemd-machine-id-setup
 sudo systemctl restart openuptime-agent`;
 ---
-<Doc titleZh="服务器监控：安装与卸载 agent" descriptionZh="用一条命令在 Linux 服务器上安装只上报数据的开源 agent，查看 CPU、内存、磁盘和网络，并在不需要时完整卸载。" description="Install the open-source, report-only agent on a Linux server with one command, see its CPU, memory, disks and network, and remove it cleanly when you are done." title="Server monitoring: install and uninstall the agent" updated="2026-11-18" toc>
+<Doc titleZh="服务器监控：安装与卸载 agent" descriptionZh="用一条命令在 Linux 服务器上安装只上报数据的开源 agent，查看 CPU、内存、磁盘和网络，并在不需要时完整卸载。" description="Install the open-source, report-only agent on a Linux server with one command, see its CPU, memory, disks and network, and remove it cleanly when you are done." title="Server monitoring: install and uninstall the agent" updated="2026-12-19" toc>
   <div lang="en">
     <h1>Server monitoring</h1>
     <p class="lede">A small open-source agent runs on each Linux server and reports its CPU, memory, swap, load, disks, disk I/O and network interfaces. The servers show up under <strong>Servers</strong> in the dashboard, and one that stops reporting raises an alert.</p>
@@ -130,6 +130,7 @@ sudo systemctl restart openuptime-agent`;
 
     <h2 id="interval">Report interval</h2>
     <p>Servers report every 60 seconds by default. Change it per server under <strong>Settings</strong> on the server's page: 30 seconds, 1, 2 or 5 minutes. The agent picks up a new interval at its next report. A report that arrives much sooner than the interval is acknowledged but not stored.</p>
+    <p>From agent 0.1.9, a report that gets no answer or a server error is sent again up to two times within a few seconds, so a short network or server problem does not leave a gap. A report that was already stored is not counted twice.</p>
     <p>On the hosted service, reporting every 30 seconds needs a paid plan, and each plan allows a number of servers per workspace, counted across its projects. Servers do not count toward the monitor limit. A self-hosted install allows every interval and any number of servers.</p>
 
     <h2 id="alerts">Offline alerts</h2>
@@ -283,6 +284,7 @@ sudo systemctl restart openuptime-agent`;
 
     <h2 id="interval-zh">上报间隔</h2>
     <p>服务器默认每 60 秒上报一次。可以在服务器详情页的<strong>设置</strong>里单独修改：30 秒、1 分钟、2 分钟或 5 分钟。agent 会在下一次上报时采用新的间隔。比间隔早很多到达的上报会被确认，但不会存储。</p>
+    <p>从 agent 0.1.9 起，上报没有得到响应或遇到服务端错误时，会在几秒内最多重试两次，短暂的网络或服务端故障不会造成数据缺口。已经存储的上报不会重复计算。</p>
     <p>在托管服务上，每 30 秒上报一次需要付费套餐；每个套餐对一个工作区（所有项目合计）的服务器数量也有上限。服务器不占用监控数量。自托管部署可以使用所有间隔，服务器数量也不受限制。</p>
 
     <h2 id="alerts-zh">离线告警</h2>

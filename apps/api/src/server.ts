@@ -171,8 +171,8 @@ const stop = () => {
   server.close();
   void (async () => {
     // Running batches get a short chance to finish; batches still waiting are handed back inside close().
-    await queue.close(3000).catch((e) => console.error("check queue shutdown failed", e));
-    await database.close(5).catch((e) => console.error("database shutdown failed", e));
+    await queue.close(3000).catch((e) => log.error("check queue shutdown failed", { err: e }));
+    await database.close(5).catch((e) => log.error("database shutdown failed", { err: e }));
     process.exit(0);
   })();
   setTimeout(() => process.exit(0), 8000).unref();

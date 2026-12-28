@@ -29,6 +29,36 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "compose-postgresql-19", date: "2026-12-27", edition: "community",
+    title: { en: "PostgreSQL 19 in Compose", zh: "Compose 使用 PostgreSQL 19" },
+    summary: { en: "New Docker Compose deployments start with PostgreSQL 19.", zh: "新部署的 Docker Compose 默认使用 PostgreSQL 19。" },
+    points: [
+      { en: "The database stays in a named volume across container restarts.", zh: "重启容器后，数据库仍保存在命名数据卷中。" },
+    ],
+    upgrade: { en: "Before switching from 18, stop the app, back up the database and restore into a fresh volume on 19. Keep the old volume for rollback.", zh: "从 18 升级前先停止应用并备份数据库，再将备份恢复到 19 的新数据卷。保留旧卷以便回退。" },
+    link: { href: "/docs/backup", label: { en: "Upgrade PostgreSQL", zh: "升级 PostgreSQL" } },
+  },
+  {
+    id: "server-report-retry", date: "2026-12-19", edition: "community",
+    title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
+    summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },
+    points: [
+      { en: "A report that gets no answer or a server error is tried up to two more times; one that is refused, such as for a wrong key, is not.", zh: "没有得到响应或遇到服务端错误的上报最多再试两次；被拒绝的上报（例如密钥错误）不会重试。" },
+      { en: "A report is stored in full or not at all, and a retry of a stored report is not counted twice.", zh: "一次上报要么完整存储，要么完全不存储；已存储的上报重试时不会重复计算。" },
+    ],
+    upgrade: { en: "Upgrade OpenUptime first, then run the install command again on each server to get agent 0.1.9. Older agents keep working without retries.", zh: "请先升级 OpenUptime，再在每台服务器上重新运行安装命令以更新到 agent 0.1.9。旧版 agent 可以继续使用，但不会重试。" },
+  },
+  {
+    id: "fewer-missed-server-reports", date: "2026-12-19", edition: "community",
+    title: { en: "Fewer false server offline alerts", zh: "减少服务器离线误报" },
+    summary: { en: "Server reports and heartbeats no longer wait for a free database connection when the API runs on Cloudflare Workers.", zh: "API 运行在 Cloudflare Workers 上时，服务器上报和心跳不再因等待空闲数据库连接而丢失。" },
+    points: [
+      { en: "Database connections are released as soon as a query ends, so a healthy server is less likely to be shown as offline.", zh: "查询结束后会立即释放数据库连接，正常运行的服务器更不容易被误判为离线。" },
+      { en: "Error logs no longer contain query values such as agent keys, and now include the underlying database error.", zh: "错误日志不再包含 Agent 密钥等查询参数，并会记录底层的数据库错误。" },
+    ],
+    upgrade: { en: "If you deploy to Cloudflare Workers with Hyperdrive, turn off query caching on its configuration before upgrading: queries become cacheable with this change, and cached results would be out of date.", zh: "如果你使用 Hyperdrive 部署到 Cloudflare Workers，请在升级前关闭该配置的查询缓存：此次改动后查询会变为可缓存，缓存结果可能过期。" },
+  },
+  {
     id: "accessible-app-controls", date: "2026-12-16", edition: "community",
     title: { en: "More accessible app controls", zh: "应用控件更易访问" },
     summary: { en: "Dialogs, switches, pickers and status-page uptime bars now work better with keyboards and screen readers.", zh: "对话框、开关、选择器和状态页可用率条现在更适合键盘和屏幕阅读器使用。" },

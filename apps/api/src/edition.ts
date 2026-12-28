@@ -1,3 +1,4 @@
+import { log } from "@openuptime/kit/logger";
 import type { Database } from "@openuptime/repo";
 import type { Tool } from "@openuptime/mcp-rest";
 import type { Hono, MiddlewareHandler } from "hono";
@@ -75,7 +76,7 @@ export async function runPeriodic(edition: Edition, ctx: { database: Database; e
   try {
     await edition.periodic?.(ctx);
   } catch (e) {
-    console.error("edition periodic work failed", e);
+    log.error("edition periodic work failed", { err: e });
   }
 }
 

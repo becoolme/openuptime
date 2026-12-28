@@ -18,7 +18,7 @@ describe("community edition hooks", () => {
     try {
       const edition: Edition = { entitlements: community.entitlements, periodic: async () => { throw new Error("billing sync down"); } };
       await expect(runPeriodic(edition, { database: undefined as never, env: undefined as never })).resolves.toBeUndefined();
-      expect(error).toHaveBeenCalledWith("edition periodic work failed", expect.any(Error));
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/"msg":"edition periodic work failed".*"err":\{/));
     } finally {
       error.mockRestore();
     }
@@ -76,7 +76,7 @@ describe.skipIf(!url)("edition periodic and audit hooks", () => {
       const cookie = await h.signup();
       const created = await h.raw("/api/monitors", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ name: "Kept", type: "heartbeat" }) });
       expect(created.status).toBe(201);
-      expect(error).toHaveBeenCalledWith("edition audit failed", expect.any(Error));
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/"msg":"edition audit failed".*"err":\{/));
     } finally {
       error.mockRestore();
     }
@@ -96,7 +96,7 @@ describe.skipIf(!url)("edition periodic and audit hooks", () => {
       const res = await failing.raw("/internal/run-checks", { method: "POST", headers: { "x-cron-secret": "cron" } });
       expect(res.status).toBe(200);
       expect(await res.json()).toMatchObject({ checked: expect.any(Number) });
-      expect(error).toHaveBeenCalledWith("edition periodic work failed", expect.any(Error));
+      expect(error).toHaveBeenCalledWith(expect.stringMatching(/"msg":"edition periodic work failed".*"err":\{/));
     } finally {
       error.mockRestore();
     }

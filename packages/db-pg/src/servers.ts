@@ -51,11 +51,20 @@ export function serverRepo(db: DbExecutor): ServerMethods {
     },
     async recordServerReport(serverId, host, snapshot, diskUsed, diskTotal) {
       const m = snapshot.metrics;
-      await db.update(S).set({ ...host, snapshot, lastSeenAt: new Date(snapshot.at) }).where(eq(S.id, serverId));
-      await db.insert(M).values({
-        serverId, ts: new Date(snapshot.at), cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
-        diskReadBps: m.diskReadBps, diskWriteBps: m.diskWriteBps, netRxBps: m.netRxBps, netTxBps: m.netTxBps, load1: m.load1, load5: m.load5, load15: m.load15,
-      });
+      const at = new Date(snapshot.at);
+      // one statement: a report cut off halfway leaves nothing behind, so a retry of it can still store it in full
+      const stored = db.update(S).set({ ...host, snapshot, lastSeenAt: at })
+        .where(and(eq(S.id, serverId), snapshot.reportId ? sql`${S.snapshot}->>'reportId' is distinct from ${snapshot.reportId}` : undefined))
+        .returning({ id: S.id });
+      const rows = await db.execute(sql`
+        with stored as ${stored}
+        insert into server_metric (server_id, ts, cpu, mem_used, mem_cached, swap_used, disk_used, disk_total,
+          disk_read_bps, disk_write_bps, net_rx_bps, net_tx_bps, load1, load5, load15)
+        select id, ${at.toISOString()}::timestamptz, ${m.cpu}::double precision, ${m.memUsed}::bigint, ${m.memCached}::bigint, ${m.swapUsed}::bigint,
+          ${diskUsed}::bigint, ${diskTotal}::bigint, ${m.diskReadBps}::double precision, ${m.diskWriteBps}::double precision,
+          ${m.netRxBps}::double precision, ${m.netTxBps}::double precision, ${m.load1}::double precision, ${m.load5}::double precision, ${m.load15}::double precision
+        from stored returning id`);
+      return rows.length > 0;
     },
     async listServers(orgId, projectId) {
       const ids = ([] as string[]).concat(projectId);
