@@ -6,6 +6,7 @@ import { useBusy } from "@openuptime/ui/use-busy";
 import { ago, api, type Incident } from "../lib/api";
 import { deliveryReason, deliveryState, stateClass } from "../lib/delivery";
 import IncidentDiagnosis from "./IncidentDiagnosis";
+import IncidentInvestigationCard from "./IncidentInvestigation";
 import Segmented from "@openuptime/ui/segmented";
 import { SkeletonPage } from "./Skeleton";
 import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
@@ -145,6 +146,8 @@ export default function IncidentDetail({ id }: { id: string }) {
           </div>
 
           {inc.diagnostics && <IncidentDiagnosis d={inc.diagnostics} />}
+
+          <IncidentInvestigationCard id={id} />
 
           <form className="card cc" onSubmit={(e) => {
             e.preventDefault();

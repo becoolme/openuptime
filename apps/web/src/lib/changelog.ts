@@ -42,6 +42,18 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     link: { href: "/docs/api#channels", label: { en: "Read about alert grouping in the API docs", zh: "在 API 文档中了解告警分组" } },
   },
   {
+    id: "incident-investigation-evidence", date: "2026-12-27", edition: "community",
+    title: { en: "Correlated incident evidence", zh: "关联事件证据" },
+    summary: { en: "The incident page and a new read-only MCP tool bring the evidence around the first failure together in one timestamp-ordered view.", zh: "事件页面和新的只读 MCP 工具把首次故障前后的证据汇总到同一时间线中。" },
+    points: [
+      { en: "A fixed window from 15 minutes before to 60 minutes after the first failure shows regional check results and diagnosis, field changes, MCP contract changes, related incidents and linked server readings with links; the sequence alone does not set a root cause.", zh: "固定时间窗口覆盖首次故障前 15 分钟到之后 60 分钟，按时间顺序展示各区域检测结果与诊断、字段变化、MCP 契约变化、相关事件和关联服务器读数并附链接；事件顺序本身不代表根因。" },
+      { en: "Opening the incident later uses the original window and marks evidence that is missing, expired or truncated instead of treating it as healthy; when there is too much to show, what happened closest to the first failure is kept.", zh: "稍后再打开事件仍使用原时间窗口，并对缺失、已过期或被截断的证据明确标注，而不是当作一切正常；内容过多时保留最接近首次故障的部分。" },
+      { en: "Each monitor keeps up to 500 field changes for 30 days, with sensitive fields redacted even inside nested objects, regardless of alert delivery.", zh: "无论是否发送通知，每个监控项最多保留最近 30 天的 500 条字段变化记录，嵌套对象中的敏感字段也会脱敏。" },
+      { en: "The investigate_incident MCP tool returns the same bounded evidence model to agents as the team incident view, without running checks, acknowledging the incident or sending alerts; MCP contract changes are shown to workspace owners and admins only.", zh: "investigate_incident MCP 工具向 Agent 返回与团队事件页面相同的有上限证据模型，不会执行检测、确认事件或发送告警；MCP 契约变化仅对工作区所有者和管理员可见。" },
+    ],
+    link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },
+  },
+  {
     id: "custom-chat-alert-messages", date: "2026-12-27", edition: "community",
     title: { en: "Custom Slack and Feishu alert messages", zh: "自定义 Slack 和飞书告警消息" },
     summary: { en: "Slack and Lark / Feishu channels can use their own opening and recovery wording, with a sample preview before saving.", zh: "Slack 和 Lark / 飞书渠道可以使用自定义的故障与恢复消息，并在保存前查看示例预览。" },

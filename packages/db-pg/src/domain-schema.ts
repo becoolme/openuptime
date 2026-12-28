@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, RedactedFieldChange } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = pgEnum("monitor_type", ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]);
@@ -116,6 +116,8 @@ export const monitor = pgTable(
     changePaths: jsonb("change_paths").$type<string[]>().notNull().default([]),
     changeBaseline: jsonb("change_baseline").$type<Record<string, import("@openuptime/repo").FieldValue>>(),
     changeGeneration: integer("change_generation").notNull().default(0),
+    /** When field-change history started for the current baseline; null until a baseline is recorded. */
+    changeHistorySince: timestamp("change_history_since", { withTimezone: true }),
     /** http: further requests made after the first one, using values read from earlier answers */
     apiFlow: jsonb("api_flow").$type<ApiFlow>(),
     /** http: extra request headers (also used for bearer / basic auth) */
@@ -175,6 +177,27 @@ export const monitorObservation = pgTable("monitor_observation", {
   graceSec: integer("grace_sec"),
   timeoutMs: integer("timeout_ms"),
 }, (t) => [index("monitor_observation_time_idx").on(t.monitorId, t.observedAt, t.id)]);
+
+/** Redacted, bounded history of watched HTTP field changes, recorded independently of notification delivery. */
+export const fieldChangeEvent = pgTable(
+  "field_change_event",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: requiredProjectRef(),
+    monitorId: uuid("monitor_id").notNull().references(() => monitor.id, { onDelete: "cascade" }),
+    changedAt: timestamp("changed_at", { withTimezone: true }).notNull().defaultNow(),
+    /** The monitor's change generation this event belongs to; makes concurrent records idempotent. */
+    generation: integer("generation").notNull(),
+    changes: jsonb("changes").$type<RedactedFieldChange[]>().notNull(),
+  },
+  (t) => [
+    uniqueIndex("field_change_event_monitor_generation_idx").on(t.monitorId, t.generation),
+    index("field_change_event_monitor_time_idx").on(t.monitorId, t.changedAt),
+    index("field_change_event_project_time_idx").on(t.organizationId, t.projectId, t.changedAt),
+    foreignKey({ name: "field_change_event_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
 
 export const rdapCache = pgTable("rdap_cache", { key: text("key").primaryKey(), value: jsonb("value").$type<unknown>().notNull(), expiresAt: timestamp("expires_at", { withTimezone: true }).notNull() }, (t) => [index("rdap_cache_expiry_idx").on(t.expiresAt)]);
 
