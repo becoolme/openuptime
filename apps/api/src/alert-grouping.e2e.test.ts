@@ -30,12 +30,12 @@ beforeAll(async () => {
     await migrate(db);
   }
   configureEmail({ WEB_ORIGIN: "https://app.example.test" } as never);
-});
+}, 120_000); // every migration runs here, which is slow while the other files keep the server busy
 afterAll(async () => {
   if (!url) return;
   await db.$client.end();
   await admin(`drop database if exists ${ownDatabase} with (force)`);
-});
+}, 60_000);
 beforeEach(() => {
   sent = [];
   vi.stubGlobal("fetch", vi.fn(async (requestUrl: string, init: RequestInit) => {
