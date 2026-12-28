@@ -235,7 +235,8 @@ export default function Monitors() {
     setTemplatesOpen(false);
     const url = new URL(window.location.href);
     if (!url.searchParams.has("template")) return;
-    for (const key of [...url.searchParams.keys()]) if (key === "template" || key.startsWith("input.")) url.searchParams.delete(key);
+    const used = [...url.searchParams.keys()].filter((key) => key === "template" || key.startsWith("input."));
+    for (const key of used) url.searchParams.delete(key);
     window.history.replaceState(window.history.state, "", url);
   };
   // ⌘K / Ctrl+K focuses the search box
