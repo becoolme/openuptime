@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "id": "spring-boot-actuator-health",
+  "name": {
+    "en": "Spring Boot Actuator health",
+    "zh": "Spring Boot Actuator 健康检查"
+  },
+  "description": {
+    "en": "Check a Spring Boot Actuator health endpoint and require status UP.",
+    "zh": "检查 Spring Boot Actuator 健康端点，并要求状态为 UP。"
+  },
+  "inputs": [
+    {
+      "key": "healthUrl",
+      "type": "url",
+      "label": {
+        "en": "Health endpoint",
+        "zh": "健康端点"
+      },
+      "description": {
+        "en": "For example https://api.example.com/actuator/health.",
+        "zh": "例如 https://api.example.com/actuator/health。"
+      },
+      "required": true
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Service name",
+        "zh": "服务名称"
+      },
+      "required": false,
+      "default": "Spring Boot service"
+    },
+    {
+      "key": "accessToken",
+      "type": "secret",
+      "label": {
+        "en": "Bearer token",
+        "zh": "Bearer 令牌"
+      },
+      "description": {
+        "en": "Optional token for a protected endpoint. It is never put in a shareable link.",
+        "zh": "受保护端点的可选令牌，绝不会放入可分享链接。"
+      },
+      "required": false
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "jsonAssertions",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} health",
+    "target": "{{healthUrl}}",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "jsonAssertions": [
+      {
+        "path": "$.status",
+        "op": "equals",
+        "value": "UP",
+        "type": "string"
+      }
+    ],
+    "tags": [
+      "spring-boot",
+      "actuator"
+    ]
+  }
+}

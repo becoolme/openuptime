@@ -1,4 +1,5 @@
-import ts from "typescript";
+// TypeScript 7 provides the tsc CLI. This guard still uses the classic compiler API.
+import ts from "typescript-compiler-api";
 import { describe, expect, it } from "vitest";
 import { read, walk } from "./helpers";
 
@@ -33,8 +34,13 @@ const MATRIX = [
   ["DELETE", "/monitors/:id", "manager"],
   ["POST", "/monitors/:id/check", "member"],
 
+  ["GET", "/monitor-templates", "member"],
+  ["GET", "/monitor-templates/:id", "member"],
+  ["POST", "/monitor-templates/:id/draft", "member"],
+
   ["GET", "/incidents", "member"],
   ["GET", "/incidents/:id", "member"],
+  ["GET", "/incidents/:id/investigation", "member"],
   ["POST", "/incidents", "member"],
   ["PATCH", "/incidents/:id", "member"],
   ["POST", "/incidents/:id/updates", "member"],
@@ -44,6 +50,8 @@ const MATRIX = [
 
   ["GET", "/channels", "member"],
   ["POST", "/channels", "manager"],
+  ["POST", "/channels/preview", "manager"],
+  ["POST", "/channels/:id/preview", "manager"],
   ["PATCH", "/channels/:id", "member"],
   ["POST", "/channels/:id/rotate-secret", "manager"],
   ["POST", "/channels/:id/test", "manager"],
@@ -101,6 +109,7 @@ type Found = { key: string; managerGuarded: boolean; memberGuarded: boolean; whe
 const APPS = [
   { file: "apps/api/src/routes/projects.ts", owner: "projects" },
   { file: "apps/api/src/routes/monitors.ts", owner: "monitors" },
+  { file: "apps/api/src/routes/monitor-templates.ts", owner: "monitorTemplates" },
   { file: "apps/api/src/routes/incidents.ts", owner: "incidents" },
   { file: "apps/api/src/routes/channels.ts", owner: "channels" },
   { file: "apps/api/src/routes/push.ts", owner: "push" },

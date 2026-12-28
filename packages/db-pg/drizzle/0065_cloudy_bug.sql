@@ -1,2 +1,0 @@
-ALTER TABLE "server_metric" ADD COLUMN "report_id" text;--> statement-breakpoint
-CREATE UNIQUE INDEX "server_metric_report_idx" ON "server_metric" USING btree ("server_id","report_id") WHERE "server_metric"."report_id" is not null;

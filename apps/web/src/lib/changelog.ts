@@ -42,6 +42,49 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     link: { href: "/docs/servers", label: { en: "Read the server monitoring docs", zh: "阅读服务器监控文档" } },
   },
   {
+    id: "incident-investigation-evidence", date: "2026-12-27", edition: "community",
+    title: { en: "Correlated incident evidence", zh: "关联事件证据" },
+    summary: { en: "The incident page and a new read-only MCP tool bring the evidence around the first failure together in one timestamp-ordered view.", zh: "事件页面和新的只读 MCP 工具把首次故障前后的证据汇总到同一时间线中。" },
+    points: [
+      { en: "A fixed window from 15 minutes before to 60 minutes after the first failure shows regional check results and diagnosis, field changes, MCP contract changes, related incidents and linked server readings with links; the sequence alone does not set a root cause.", zh: "固定时间窗口覆盖首次故障前 15 分钟到之后 60 分钟，按时间顺序展示各区域检测结果与诊断、字段变化、MCP 契约变化、相关事件和关联服务器读数并附链接；事件顺序本身不代表根因。" },
+      { en: "Opening the incident later uses the original window and marks evidence that is missing, expired or truncated instead of treating it as healthy; when there is too much to show, what happened closest to the first failure is kept.", zh: "稍后再打开事件仍使用原时间窗口，并对缺失、已过期或被截断的证据明确标注，而不是当作一切正常；内容过多时保留最接近首次故障的部分。" },
+      { en: "Each monitor keeps up to 500 field changes for 30 days, with sensitive fields redacted even inside nested objects, regardless of alert delivery.", zh: "无论是否发送通知，每个监控项最多保留最近 30 天的 500 条字段变化记录，嵌套对象中的敏感字段也会脱敏。" },
+      { en: "The investigate_incident MCP tool returns the same bounded evidence model to agents as the team incident view, without running checks, acknowledging the incident or sending alerts; MCP contract changes are shown to workspace owners and admins only.", zh: "investigate_incident MCP 工具向 Agent 返回与团队事件页面相同的有上限证据模型，不会执行检测、确认事件或发送告警；MCP 契约变化仅对工作区所有者和管理员可见。" },
+    ],
+    link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },
+  },
+  {
+    id: "custom-chat-alert-messages", date: "2026-12-27", edition: "community",
+    title: { en: "Custom Slack and Feishu alert messages", zh: "自定义 Slack 和飞书告警消息" },
+    summary: { en: "Slack and Lark / Feishu channels can use their own opening and recovery wording, with a sample preview before saving.", zh: "Slack 和 Lark / 飞书渠道可以使用自定义的故障与恢复消息，并在保存前查看示例预览。" },
+    points: [
+      { en: "Managers can set separate opening and recovery templates with placeholders for project, monitor, state, time, duration and the incident link; unknown placeholders are refused before saving.", zh: "管理员可为故障和恢复消息分别设置模板，支持项目、监控项、状态、时间、时长和事件链接占位符；未知占位符会在保存前被拒绝。" },
+      { en: "Previews, deliveries and retries use the workspace language for status and duration.", zh: "预览、发送和重试都按工作区语言显示状态和时长。" },
+      { en: "The preview sends nothing, and a separate test action sends the built-in test message.", zh: "预览不会发送通知，点击测试才会发送内置测试消息。" },
+      { en: "Long text is shortened to fit the channel while the incident link stays whole, and substituted names cannot trigger mentions; reminders, escalations and other alerts keep their built-in wording.", zh: "过长文本会按渠道限制截断并保留完整事件链接，替换进来的名称不会触发提及；提醒、升级和其他告警继续使用内置文案。" },
+      { en: "Without a template, channels keep the default wording, now with names from your monitors shown as plain text and very long messages shortened.", zh: "未设置模板的渠道仍使用默认文案，但监控名称等内容会按纯文本显示，过长的消息会被截断。" },
+    ],
+  },
+  {
+    id: "workspace-retry-scope", date: "2026-12-27", edition: "community",
+    title: { en: "Consistent workspace retries", zh: "工作区创建重试" },
+    summary: { en: "Retrying a workspace creation with the same idempotency key no longer creates a duplicate when no workspace is selected.", zh: "未选择工作区时，使用同一幂等键重试创建请求不会再重复创建工作区。" },
+    points: [
+      { en: "When no workspace is selected, requests consistently use the workspace you joined first.", zh: "未选择工作区时，请求默认使用你最早加入的工作区。" },
+    ],
+  },
+  {
+    id: "monitor-templates", date: "2026-12-27", edition: "community",
+    title: { en: "Monitor templates", zh: "监控模板" },
+    summary: { en: "Start common health checks from reusable templates, then review and edit the finished monitor before creating it.", zh: "从可复用模板开始常见健康检查，创建前可审阅并修改完整监控配置。" },
+    points: [
+      { en: "The dashboard has a Templates picker with OpenUptime readiness and Spring Boot Actuator health examples.", zh: "控制台新增模板选择器，内置 OpenUptime 就绪检查和 Spring Boot Actuator 健康检查示例。" },
+      { en: "REST and MCP expose the same read-only catalog and draft preparation; saving still uses the normal monitor creation permissions, limits and target validation.", zh: "REST 和 MCP 使用同一套只读目录与草稿准备接口；保存仍沿用正常的监控创建权限、套餐限制和目标校验。" },
+      { en: "Share links omit secret inputs and require URLs without credentials, queries or fragments.", zh: "分享链接不包含密钥输入，网址也不能包含凭据、查询参数或片段。" },
+    ],
+    link: { href: "/docs/monitor-templates", label: { en: "Read the monitor template guide", zh: "阅读监控模板指南" } },
+  },
+  {
     id: "compose-postgresql-19", date: "2026-12-27", edition: "community",
     title: { en: "PostgreSQL 19 in Compose", zh: "Compose 使用 PostgreSQL 19" },
     summary: { en: "New Docker Compose deployments start with PostgreSQL 19.", zh: "新部署的 Docker Compose 默认使用 PostgreSQL 19。" },

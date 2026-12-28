@@ -66,9 +66,43 @@ describe.skipIf(!url)("alert channels: auto-enable and in-use deletion", () => {
     const slack = await call("POST", "/channels", { type: "slack", name: "Slack", config: { url: "https://hooks.slack.com/services/x" } });
     expect((await call("POST", `/channels/${slack.body.id}/rotate-secret`)).status).toBe(400);
     expect((await call("DELETE", `/channels/${slack.body.id}`)).status).toBe(204);
+    // Slack and Lark / Feishu accept custom opening and recovery messages, validated on save and previewed without sending
+    const customSlack = await call("POST", "/channels", { type: "slack", name: "Custom Slack", config: { url: "https://hooks.slack.com/services/x", templates: { opened: "{{project}} {{monitor}} is {{state}}", resolved: "{{monitor}} back in {{duration}}" } } });
+    expect(customSlack.status).toBe(201);
+    expect(customSlack.body.config.templates).toEqual({ opened: "{{project}} {{monitor}} is {{state}}", resolved: "{{monitor}} back in {{duration}}" });
+    const customLark = await call("POST", "/channels", { type: "lark", name: "Custom Lark", config: { url: "https://open.larksuite.com/open-apis/bot/v2/hook/x", templates: { opened: "{{incident.url}} {{monitor}}" } } });
+    expect(customLark.status).toBe(201);
+    expect((await call("POST", "/channels", { type: "slack", name: "Bad template", config: { url: "https://hooks.slack.com/services/x", templates: { opened: "{{secret}}" } } })).status).toBe(400);
+    expect((await call("PATCH", `/channels/${customSlack.body.id}`, { config: { ...customSlack.body.config, templates: { resolved: "{{nope}}" } } })).status).toBe(400);
+    const previewDraft = await call("POST", "/channels/preview", { type: "slack", templates: { opened: "{{project}}: {{monitor}} {{state}}", resolved: "{{monitor}} {{state}} {{duration}} {{incident.url}}" } });
+    expect(previewDraft.status).toBe(200);
+    expect(previewDraft.body.opened).toContain("Acme: API Down");
+    expect(previewDraft.body.resolved).toContain("API Recovered 15 min http");
+    expect(previewDraft.body.resolved).toContain("/app/incidents/00000000-0000-0000-0000-000000000000");
+    expect((await call("POST", "/channels/preview", { type: "lark", templates: { opened: "{{unknown}}" } })).status).toBe(400);
+    // previewing a saved channel uses its stored templates and changes nothing
+    const beforePreview = (await call("GET", "/channels")).body;
+    const previewSaved = await call("POST", `/channels/${customSlack.body.id}/preview`, {});
+    expect(previewSaved.status).toBe(200);
+    expect(previewSaved.body.opened).toContain("Acme API is Down");
+    expect(previewSaved.body.resolved).toContain("API back in 15 min");
+    expect((await call("GET", "/channels")).body).toEqual(beforePreview);
+    expect((await call("POST", `/channels/${customLark.body.id}/preview`, { templates: { opened: "{{nope}}" } })).status).toBe(400);
+    expect((await call("PATCH", "/me/locale", { locale: "zh-CN" })).status).toBe(200);
+    const localized = await call("POST", "/channels/preview", { type: "lark", templates: { resolved: "{{state}} {{duration}}" } });
+    expect(localized.body.resolved).toContain("已恢复 15分钟");
+    expect((await call("POST", `/channels/${customSlack.body.id}/preview`, {})).body.opened).toContain("Acme API is 宕机");
+    expect((await call("PATCH", "/me/locale", { locale: "en" })).status).toBe(200);
+    // clearing the templates restores the built-in default
+    const reset = await call("PATCH", `/channels/${customSlack.body.id}`, { config: { url: "https://hooks.slack.com/services/x", templates: {} } });
+    expect(reset.status).toBe(200);
+    expect(reset.body.config).toEqual({ url: "https://hooks.slack.com/services/x" });
+    expect((await call("DELETE", `/channels/${customSlack.body.id}`)).status).toBe(204);
+    expect((await call("DELETE", `/channels/${customLark.body.id}`)).status).toBe(204);
     expect((await call("DELETE", `/channels/${hook.body.id}`)).status).toBe(204);
     const ntfy = await call("POST", "/channels", { type: "ntfy", name: "ntfy", config: { url: "https://ntfy.sh", topic: "ops", token: "test-token" } });
     expect(ntfy.status).toBe(201);
+    expect((await call("POST", `/channels/${ntfy.body.id}/preview`, {})).status).toBe(400);
     expect(ntfy.body.config).toEqual({ url: "https://ntfy.sh", topic: "ops", token: "test-token", priority: "3" });
     expect((await call("GET", "/channels")).body).toContainEqual(expect.objectContaining({ id: ntfy.body.id, type: "ntfy" }));
     expect((await call("PATCH", `/channels/${ntfy.body.id}`, { config: { url: "https://ntfy.sh", topic: "ops", priority: "5" } })).status).toBe(200);
@@ -187,6 +221,17 @@ describe.skipIf(!url)("alert channels: auto-enable and in-use deletion", () => {
       expect(created.status).toBe(201);
       expect((await call(memberCookie, "POST", `/channels/${created.body.id}/test`)).status).toBe(403);
       expect((await call(owner.cookie, "POST", `/channels/${created.body.id}/test`)).status).toBe(200);
+      // a member cannot preview or customize chat messages either
+      expect((await call(memberCookie, "POST", "/channels/preview", { type: "slack", templates: { opened: "{{monitor}}" } })).status).toBe(403);
+      const chat = await call(owner.cookie, "POST", "/channels", { type: "slack", name: "Chat", config: { url: "https://hooks.slack.com/services/x" } });
+      expect(chat.status).toBe(201);
+      expect((await call(memberCookie, "POST", `/channels/${chat.body.id}/preview`, {})).status).toBe(403);
+      expect((await call(memberCookie, "PATCH", `/channels/${chat.body.id}`, { name: "Renamed by member" })).status).toBe(200);
+      expect((await call(memberCookie, "PATCH", `/channels/${chat.body.id}`, { config: { url: "https://hooks.slack.com/services/x", templates: { opened: "{{monitor}}" } } })).status).toBe(403);
+      const ownerPreview = await call(owner.cookie, "POST", `/channels/${chat.body.id}/preview`, { templates: { opened: "{{monitor}} {{state}}" } });
+      expect(ownerPreview.status).toBe(200);
+      expect(ownerPreview.body.opened).toContain("API Down");
+      await call(owner.cookie, "DELETE", `/channels/${chat.body.id}`);
 
       // a project-limited key does not widen a member's role either
       const key = await call(memberCookie, "POST", "/auth/api-key/create", { name: "member project key", metadata: { organizationId: orgId, projectIds: [me.projectId] } });

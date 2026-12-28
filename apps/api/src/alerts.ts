@@ -10,6 +10,7 @@ import { guardedFetch, readCapped } from "./netguard";
 import { webhookExtraHeaders, webhookRequest, webhookWants, type WebhookAlert } from "./webhook-config";
 import { webhookHeaders } from "./webhook-signing";
 import { ttlCache } from "@openuptime/kit/ttlcache";
+import { duration, readChatTemplates, renderChatAlert, utc, type ChatChannelType, type ChatTemplates } from "./chat-messages";
 
 type Event = {
   /** a reminder or escalation repeats the down alert for an incident nobody has acknowledged */
@@ -73,14 +74,6 @@ export async function withProject<E extends Event>(repo: Repo, orgId: string, ev
 
 /** `[name] ` when the alert should say which project it is from, else nothing. */
 const tag = (ev: Pick<Event, "project" | "multiProject">) => (ev.project && ev.multiProject ? `[${ev.project.name}] ` : "");
-
-const utc = (d: Date) => d.toISOString().slice(0, 16).replace("T", " ") + " UTC";
-const duration = (ms: number, lang: Lang = "en") => {
-  const m = Math.max(1, Math.round(ms / 60000));
-  const [h, min] = lang === "zh-CN" ? ["小时", "分钟"] : ["h", "min"];
-  const sp = lang === "zh-CN" ? "" : " ";
-  return m < 60 ? `${m}${sp}${min}` : `${Math.floor(m / 60)}${sp}${h}${m % 60 ? ` ${m % 60}${sp}${min}` : ""}`;
-};
 
 const reason = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 500);
 
@@ -181,6 +174,30 @@ const alertText = (ev: Event) => ev.schemaDrift
         ? `🚨 ${tag(ev)}${ev.monitor.name} ${ev.slow ? "is still responding slowly" : "is still down"} and nobody has acknowledged it — escalated to you`
         : `🟢 ${tag(ev)}${ev.monitor.name} has recovered`;
 
+/**
+ * Renders the sample opening and recovery messages for a Slack or Lark channel. Uses the same renderer as delivery and
+ * never sends or changes anything. An empty template previews the built-in default.
+ */
+export function previewChatMessages(type: ChatChannelType, templates: ChatTemplates, lang: Lang = "en", origin: string | undefined = appUrl()) {
+  const id = "00000000-0000-0000-0000-000000000000";
+  const startedAt = new Date("2026-01-01T10:00:00.000Z");
+  const resolvedAt = new Date("2026-01-01T10:15:00.000Z");
+  const link = origin ? `${origin.replace(/\/+$/, "")}/app/incidents/${id}` : "";
+  const base = {
+    incident: { id, title: "API is down", startedAt },
+    monitor: { id: "monitor-1", projectId: "project-1", name: "API", target: "https://api.example.com" },
+    project: { id: "project-1", name: "Acme" },
+    workspace: { name: "Acme" },
+    multiProject: true as const,
+  };
+  const opened: Event = { kind: "incident.opened", ...base };
+  const resolved: Event = { kind: "incident.resolved", incident: { ...base.incident, resolvedAt }, monitor: base.monitor, project: base.project, workspace: base.workspace, multiProject: true };
+  return {
+    opened: renderChatAlert({ type, template: templates.opened, builtin: alertText(opened), ev: opened, lang, link }),
+    resolved: renderChatAlert({ type, template: templates.resolved, builtin: alertText(resolved), ev: resolved, lang, link }),
+  };
+}
+
 /** The alert is not sent, on purpose, and that is final (an allowance used up, a channel switched off); never retried. The message is the reason shown to people. */
 export class Skipped extends Error {}
 const SKIPPED = "skipped: email allowance used up for this period";
@@ -234,7 +251,14 @@ const eventOf = (kind: string, incident: DeliveryRetry["incident"], monitor: Del
   ...(reopened ? { reopened: true as const } : {}),
 });
 
+const hasChatTemplate = (channel: AlertChannel) => {
+  if (channel.type !== "slack" && channel.type !== "lark") return false;
+  const templates = readChatTemplates(channel.config);
+  return !!(templates.opened || templates.resolved);
+};
+
 const languageFor = async (repo: Repo, channel: AlertChannel, fallback?: Lang) => {
+  if (hasChatTemplate(channel)) return fallback ?? orgLang(repo, channel.organizationId);
   const to = (channel.config as { to?: string }).to;
   return channel.type === "email" && to ? userLang(repo, to, fallback ?? (await orgLang(repo, channel.organizationId))) : (fallback ?? "en");
 };
@@ -373,7 +397,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
 async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertChannel[], entitlements: Entitlements, extra: Partial<NewDelivery> = {}) {
   const ev = await withProject(repo, orgId, event);
   // every lookup below may fail while the alert itself is still deliverable: keep the alert, lose only the decoration
-  const fallback = channels.some((c) => c.type === "email")
+  const fallback = channels.some((c) => c.type === "email" || hasChatTemplate(c))
     ? await orgLang(repo, orgId).catch((e) => (log.error("owner language lookup failed; alerting in English", e), "en" as const))
     : "en";
   const base = { organizationId: orgId, projectId: ev.monitor.projectId ?? null, kind: ev.kind, incidentId: ev.incident.id, monitorName: ev.monitor.name, ...extra };
@@ -713,6 +737,10 @@ export async function deliver(c: { type: string; name?: string; config: unknown;
   const room = (limit: number) => limit - (link ? link.length + 1 : 0);
   // slow responses and schema drift are warnings, not outages
   const warning = !!(ev.slow || ev.schemaDrift);
+  // Custom wording applies to opening and recovery incident messages only; tests and every other event use the built-in renderer.
+  const chatTemplates = c.type === "slack" || c.type === "lark" ? readChatTemplates(c.config) : {};
+  const chatTemplate = !ev.test && ev.kind === "incident.opened" ? chatTemplates.opened : !ev.test && ev.kind === "incident.resolved" ? chatTemplates.resolved : undefined;
+  const chatText = (type: ChatChannelType) => renderChatAlert({ type, template: chatTemplate, builtin: text, ev, lang, link });
   /** POSTs to a user-chosen server without following redirects; errors name the host only, never the response. */
   const postGuarded = async (url: string, init: RequestInit & { headers?: Record<string, string> }, token?: string) => {
     let res: Response;
@@ -727,7 +755,7 @@ export async function deliver(c: { type: string; name?: string; config: unknown;
   switch (c.type) {
     case "slack":
       need(cfg.url, "webhook URL");
-      await post(cfg.url!, { text: linked(text) });
+      await post(cfg.url!, { text: chatText("slack") });
       break;
     case "discord": {
       need(cfg.url, "webhook URL");
@@ -786,7 +814,7 @@ export async function deliver(c: { type: string; name?: string; config: unknown;
     }
     case "lark":
       need(cfg.url, "webhook URL");
-      await postLark(cfg.url!, linked(text), cfg.secret || undefined);
+      await postLark(cfg.url!, chatText("lark"), cfg.secret || undefined);
       break;
     case "webhook": {
       need(cfg.url, "webhook URL");

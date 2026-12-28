@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { runCheck, type CheckInput } from "./checker";
-import { bodyExcerpt, classifyError, keptHeaders, redactText, safeUrl, sanitizeDiagnosis, secretsOf } from "./diagnosis";
+import { bodyExcerpt, classifyError, isSecretFieldPath, keptHeaders, redactFieldText, redactText, safeUrl, sanitizeDiagnosis, secretsOf } from "./diagnosis";
 import { configureNetGuard } from "./netguard";
 
 const withCause = (code: string, message = "fetch failed") => Object.assign(new TypeError(message), { cause: Object.assign(new Error(code), { code }) });
@@ -101,5 +101,14 @@ describe("diagnosis of a failed http check", () => {
     const r = await runCheck({ type: "http", method: "GET", expectedStatus: 200, timeoutMs: 3000, target: `http://127.0.0.1:${port}/` });
     expect(r.diagnosis?.kind).toBe("connect");
     expect((await check({ path: "/" })).diagnosis).toBeUndefined();
+  });
+
+  it("keeps ordinary JSON fields in field-change history and removes credentials", () => {
+    const text = JSON.stringify({ state: "degraded", code: 42, key: "eu-1", hash: "abc123", otp: "991122", authorization: "x", session: { id: "s" } });
+    expect(JSON.parse(redactFieldText(text, []))).toEqual({
+      state: "degraded", code: 42, key: "eu-1", hash: "abc123", otp: "[redacted]", authorization: "[redacted]", session: "[redacted]",
+    });
+    expect(["$.state", "$.error.code", "$.items[0].key"].map(isSecretFieldPath)).toEqual([false, false, false]);
+    expect(["$.access_token", "$.auth.value", "$['api-key']"].map(isSecretFieldPath)).toEqual([true, true, true]);
   });
 });

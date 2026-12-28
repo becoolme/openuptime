@@ -15,6 +15,8 @@ CREATE TABLE "server_alert_rule" (
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL
 );
 --> statement-breakpoint
+ALTER TABLE "server_metric" ADD COLUMN "report_id" text;--> statement-breakpoint
 ALTER TABLE "server_alert_rule" ADD CONSTRAINT "server_alert_rule_server_id_server_id_fk" FOREIGN KEY ("server_id") REFERENCES "public"."server"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "server_alert_rule_target_idx" ON "server_alert_rule" USING btree ("server_id","metric","mount");--> statement-breakpoint
-CREATE INDEX "server_alert_rule_server_idx" ON "server_alert_rule" USING btree ("server_id");
+CREATE INDEX "server_alert_rule_server_idx" ON "server_alert_rule" USING btree ("server_id");--> statement-breakpoint
+CREATE UNIQUE INDEX "server_metric_report_idx" ON "server_metric" USING btree ("server_id","report_id") WHERE "server_metric"."report_id" is not null;
