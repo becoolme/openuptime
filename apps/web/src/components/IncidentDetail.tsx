@@ -107,7 +107,7 @@ export default function IncidentDetail({ id }: { id: string }) {
       <p className="crumb-back"><a href="/app/incidents" className="muted" onClick={backToAll}>{t("← Incidents")}</a></p>
       <div className="dh">
         <h1 className="serif">{inc.title}</h1>
-        <span className={`pill ${resolved ? "resolved" : "down"}`}>{t(inc.status)}</span>
+        <span className={`pill cap ${resolved ? "resolved" : "down"}`}>{t(inc.status)}</span>
         <div className="dh-acts">
           {!inc.acknowledgedAt && !resolved && <button className="btn" disabled={acking} onClick={() => ack(() => api.ack(id).then(() => load(true)).catch((e: unknown) => setErr(errorMessage(e))))}>{acking ? t("Acknowledging…") : t("Acknowledge")}</button>}
           {!resolved && <button className="btn primary" disabled={busy} onClick={() => post("resolved", body.trim() || t("This incident has been resolved."))}>{t("Resolve")}</button>}
@@ -187,7 +187,7 @@ export default function IncidentDetail({ id }: { id: string }) {
           {!!inc.checks?.length && (
             <div className="card cc">
               <div className="cc-h"><h3>{t("Failing checks")}</h3></div>
-              <div className="rr res th"><span>{t("Time (UTC)")}</span><span>{t("Result")}</span><span>{t("Code")}</span><span>{t("Latency")}</span><span>{t("Error")}</span></div>
+              <div className="rr res th"><span>{t("Time")}</span><span>{t("Result")}</span><span>{t("Code")}</span><span>{t("Latency")}</span><span>{t("Error")}</span></div>
               {inc.checks.map((r) => (
                 <div className="rr res" key={r.id}>
                   <span className="mono muted">{fmtTime(r.checkedAt, { utc: true, seconds: true })}</span>
@@ -243,7 +243,7 @@ export default function IncidentDetail({ id }: { id: string }) {
               <a className="route" href={`/app/monitors/${inc.monitor.id}`}>
                 <span className={`dot ${inc.monitor.status === "up" ? "up" : inc.monitor.status === "down" ? "down" : "warn"}`} />
                 <div style={{ minWidth: 0, flex: 1 }}>{inc.monitor.name}<small className="mono">{inc.monitor.target || inc.monitor.type}</small></div>
-                <span className={`pill ${inc.monitor.status}`}>{t(inc.monitor.status)}</span>
+                <span className={`pill cap ${inc.monitor.status}`}>{t(inc.monitor.status)}</span>
               </a>
             </div>
           )}

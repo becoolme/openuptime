@@ -16,6 +16,8 @@ h1,h2,h3{font-family:var(--serif);font-weight:400;letter-spacing:-.01em}
 .card{background:var(--surface);border:1px solid var(--line);border-radius:var(--radius);box-shadow:0 1px 2px rgba(0,0,0,.03)}
 .fld{display:grid;gap:7px;font-size:13.5px;font-weight:500}
 .in{height:44px;border:1px solid var(--line-2);border-radius:10px;padding:0 14px;background:var(--surface);color:var(--ink);font:15px var(--sans);width:100%}
+textarea.in{height:auto;min-height:88px;padding:10px 14px;line-height:1.5;resize:vertical}
+select.in{appearance:none;padding-right:36px;text-overflow:ellipsis;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' fill='none' stroke='%23888' stroke-width='1.75' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m4 6 4 4 4-4'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 12px center}
 .in:focus{outline:2px solid color-mix(in srgb,var(--accent) 40%,transparent);border-color:var(--accent)}
 .pill{display:inline-flex;align-items:center;gap:6px;height:24px;padding:0 10px;border-radius:99px;font-size:12.5px;font-weight:500;border:1px solid var(--line);background:var(--surface-2);color:var(--muted)}
 .pill::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
@@ -55,11 +57,13 @@ h1,h2,h3{font-family:var(--serif);font-weight:400;letter-spacing:-.01em}
 
 /* dialog (Modal.tsx) */
 .modal{position:fixed;inset:0;background:rgba(0,0,0,.35);display:grid;place-items:center;z-index:10}
-.modal .card{width:min(520px,92vw);max-height:calc(100vh - 40px);overflow:auto;padding:28px;display:grid;gap:16px}
+.modal>.card{width:min(520px,92vw);max-height:calc(100vh - 40px);overflow:auto;padding:28px;display:grid;gap:16px}
+.modal>.card.wide{width:min(760px,92vw)}
+.modal>.card.xwide{width:min(920px,92vw)}
 .modal-t{font-size:30px}
 .modal-form{display:grid;gap:16px}
 .modal-form.mform-inner{display:flex;flex-direction:column;gap:0;flex:1;min-height:0}
-.modal .card.mform{display:flex;flex-direction:column;gap:0;padding:0;overflow:hidden}
+.modal>.card.mform{display:flex;flex-direction:column;gap:0;padding:0;overflow:hidden}
 .mform .mhead{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:20px 24px 14px;border-bottom:1px solid var(--line);flex:none}
 .mform .mhead h2{margin:0}
 .mform .mclose{width:40px;height:40px;flex:none;display:grid;place-items:center;border:1px solid var(--line-2);border-radius:9px;background:var(--surface);color:var(--muted);font-size:22px;line-height:1;cursor:pointer}
@@ -68,8 +72,8 @@ h1,h2,h3{font-family:var(--serif);font-weight:400;letter-spacing:-.01em}
 .mform .mfoot{display:grid;gap:10px;padding:14px 24px;border-top:1px solid var(--line);flex:none;background:var(--surface)}
 @media (max-width:1024px){
 .modal{place-items:end center;z-index:25}
-.modal .card{width:100%;border-radius:18px 18px 0 0;padding:22px 18px calc(22px + env(safe-area-inset-bottom))}
-.modal .card.mform{padding:0}
+.modal>.card,.modal>.card.wide,.modal>.card.xwide{width:100%;border-radius:18px 18px 0 0;padding:22px 18px calc(22px + env(safe-area-inset-bottom))}
+.modal>.card.mform{padding:0}
 }
 @media (max-width:640px){.mform .mhead,.mform .mbody,.mform .mfoot{padding-left:18px;padding-right:18px}.mform .mfoot{padding-bottom:calc(14px + env(safe-area-inset-bottom))}}
 

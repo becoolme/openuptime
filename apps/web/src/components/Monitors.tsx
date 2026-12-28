@@ -1,4 +1,5 @@
 import { SkeletonRows } from "@openuptime/ui/skeleton";
+import ActionMenu from "./ActionMenu";
 import MonitorImport from "./MonitorImport";
 import MonitorInventory from "./MonitorInventory";
 import MonitorTemplates from "./MonitorTemplates";
@@ -296,10 +297,12 @@ export default function Monitors() {
         description={items === null ? <i className="sk" style={{ width: 180, height: 14, marginTop: 4 }} aria-label={t("Loading…")} /> : down.length ? `${down.length} ${t(down.some((m) => m.type === "domain") ? "checks need attention" : "down right now")}` : all.length ? t("Everything is up.") : t("Nothing is being watched yet.")}
         actions={!everything && <>
           <input id="mon-import" type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
-          <button className="btn" onClick={() => setInventoryOpen(true)}>{t("Inventories")}</button>
-          <button className="btn" onClick={() => document.getElementById("mon-import")?.click()}>{t("Import")}</button>
+          <ActionMenu label={t("Import and export")} items={[
+            { label: t("Import a file"), run: () => document.getElementById("mon-import")?.click() },
+            { label: t("Sync from a JSON inventory"), run: () => setInventoryOpen(true) },
+            ...(all.length > 0 ? [{ label: t("Export monitors"), href: "/api/monitors/export", download: "openuptime-monitors.json" }] : []),
+          ]} />
           <button className="btn" onClick={() => setTemplatesOpen(true)}>{t("Templates")}</button>
-          {all.length > 0 && <a className="btn" href="/api/monitors/export" download="openuptime-monitors.json">{t("Export")}</a>}
           <button className="btn primary" onClick={() => setOpen(true)}>{t("+ New monitor")}</button>
         </>} />
       {importText !== null && <MonitorImport raw={importText} onClose={() => setImportText(null)} onImported={() => { load(); window.dispatchEvent(new Event("ou:changed")); }} />}
