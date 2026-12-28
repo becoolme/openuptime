@@ -11,6 +11,9 @@ const COLORS = ["c1", "c2", "c3", "c4", "c5"];
 const number = (value: number) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
 const shown = (value: number, unit?: string) => `${number(value)}${unit ? (/^[%‰°]/.test(unit) ? unit : ` ${unit}`) : ""}`;
 
+/** The ends of the scale are padded, so their exact digits mean nothing. */
+const scale = (value: number) => Number(value.toPrecision(3));
+
 /** Hours for a day or less; longer ranges need the date to mean anything. */
 const axisTime = (time: number, span: number) => span > 86_400_000 ? new Date(time).toLocaleDateString([], { month: "short", day: "numeric" }) : fmtTime(time);
 
@@ -83,8 +86,8 @@ function MetricChart({ metric, history, from, to, intervalSec, regionName }: { m
       </div>
       {(metric.above || metric.below) && (
         <div className="srv-chart-notes">
-          {metric.above && <span>{t("At or above {threshold} for {n} readings; recovers after {m} below").replace("{threshold}", shown(metric.above.threshold, metric.unit)).replace("{n}", String(metric.above.consecutive)).replace("{m}", String(metric.above.recovery))}</span>}
-          {metric.below && <span>{t("At or below {threshold} for {n} readings; recovers after {m} above").replace("{threshold}", shown(metric.below.threshold, metric.unit)).replace("{n}", String(metric.below.consecutive)).replace("{m}", String(metric.below.recovery))}</span>}
+          {metric.above && <span>{t("Warns at or above {threshold} ({n} in a row), recovers below it ({m} in a row)").replace("{threshold}", shown(metric.above.threshold, metric.unit)).replace("{n}", String(metric.above.consecutive)).replace("{m}", String(metric.above.recovery))}</span>}
+          {metric.below && <span>{t("Warns at or below {threshold} ({n} in a row), recovers above it ({m} in a row)").replace("{threshold}", shown(metric.below.threshold, metric.unit)).replace("{n}", String(metric.below.consecutive)).replace("{m}", String(metric.below.recovery))}</span>}
         </div>
       )}
       {numbers.length === 0 ? <div className="srv-chart-empty faint">{t("No numeric readings in this range")}</div> : (
@@ -104,8 +107,8 @@ function MetricChart({ metric, history, from, to, intervalSec, regionName }: { m
             })}
             {at != null && <line x1={x(at)} x2={x(at)} y1={0} y2={H} className="cursor" vectorEffect="non-scaling-stroke" />}
           </svg>
-          <span className="srv-top faint mono">{shown(top, metric.unit)}</span>
-          <span className="srv-bot faint mono">{shown(bottom, metric.unit)}</span>
+          <span className="srv-top faint mono">{shown(scale(top), metric.unit)}</span>
+          <span className="srv-bot faint mono">{shown(scale(bottom), metric.unit)}</span>
           {at != null && <span className="srv-at faint mono">{fmtDateTime(new Date(at).toISOString())}</span>}
         </div>
       )}
@@ -117,20 +120,21 @@ function MetricChart({ metric, history, from, to, intervalSec, regionName }: { m
 /** Per-region history of the numeric fields an HTTP monitor reads from its check response. */
 export default function MonitorMetrics({ id, metrics, intervalSec, regionName }: { id: string; metrics: MonitorMetric[]; intervalSec: number; regionName: (id: string) => string }) {
   const [range, setRange] = useState<1 | 7 | 30>(1);
-  const [history, setHistory] = useState<MonitorMetricHistory | null>(null);
+  // Kept with the monitor and range it was loaded for, so the old charts stay in place while another range loads.
+  const [loaded, setLoaded] = useState<{ id: string; range: number; history: MonitorMetricHistory } | null>(null);
   const [err, setErr] = useState("");
   useEffect(() => {
     let live = true;
-    setHistory(null);
-    const load = () => api.metricHistory(id, range).then(value => { if (live) { setHistory(value); setErr(""); } })
+    const load = () => api.metricHistory(id, range).then(value => { if (live) { setLoaded({ id, range, history: value }); setErr(""); } })
       .catch(error => { if (live) setErr((error as Error).message); });
     load();
     const stop = pollWhileVisible(load, 60_000);
     return () => { live = false; stop(); };
   }, [id, range]);
   if (!metrics.length) return null;
+  const history = loaded?.id === id ? loaded.history : null;
   const to = Date.now();
-  const start = to - range * 86_400_000;
+  const start = to - (loaded?.range ?? range) * 86_400_000;
   // The API returns the newest readings when a range holds too many; the axis then starts at the first one it sent.
   const first = history?.truncated ? history.points[0]?.checkedAt : undefined;
   const from = first ? Math.max(start, new Date(first).getTime()) : start;
@@ -141,7 +145,7 @@ export default function MonitorMetrics({ id, metrics, intervalSec, regionName }:
         <Segmented label={t("Time range")} value={range} onChange={setRange} options={RANGES.map(item => ({ value: item.value, label: item.label }))} />
       </div>
       {err && <p className="err" role="alert">{err}</p>}
-      {first && <p className="muted">{t("There are too many readings to show them all. Showing the ones since {time}.").replace("{time}", fmtDateTime(first))}</p>}
+      {first && <p className="muted" style={{ marginBottom: 10 }}>{t("There are too many readings to show them all. Showing the ones since {time}.").replace("{time}", fmtDateTime(first))}</p>}
       {!history && !err && <p className="muted">{t("Loading…")}</p>}
       {history && <div className="srv-charts">
         {metrics.map(metric => <MetricChart key={metric.path} metric={metric} history={history} from={from} to={to} intervalSec={intervalSec} regionName={regionName} />)}

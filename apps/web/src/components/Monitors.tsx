@@ -789,9 +789,9 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, projectName 
             {metrics.map((metric, i) => (
               <div key={i} className="card" style={{ padding: 12, marginTop: 8, background: "var(--surface-2)" }}>
                 <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                  <input className="in mono" style={{ flex: "2 1 160px", minWidth: 0 }} value={metric.path} placeholder="$.queue.depth" aria-label={t("JSON path")} maxLength={256} onChange={e => setMetric(i, { path: e.target.value })} />
-                  <input className="in" style={{ flex: "1 1 120px", minWidth: 0 }} value={metric.name} placeholder={metricNameFor(metric.path) || t("Name")} aria-label={t("Name")} maxLength={80} onChange={e => setMetric(i, { name: e.target.value })} />
-                  <input className="in" style={{ flex: "0 1 90px", minWidth: 0 }} value={metric.unit} placeholder={t("Unit")} aria-label={t("Unit")} maxLength={20} onChange={e => setMetric(i, { unit: e.target.value })} />
+                  <input className="in mono" style={{ flex: "2 1 130px", minWidth: 0 }} value={metric.path} placeholder="$.queue.depth" aria-label={t("JSON path")} maxLength={256} onChange={e => setMetric(i, { path: e.target.value })} />
+                  <input className="in" style={{ flex: "1 1 100px", minWidth: 0 }} value={metric.name} placeholder={metricNameFor(metric.path) || t("Name")} aria-label={t("Name")} maxLength={80} onChange={e => setMetric(i, { name: e.target.value })} />
+                  <input className="in" style={{ flex: "0 1 70px", minWidth: 0 }} value={metric.unit} placeholder={t("Unit")} aria-label={t("Unit")} maxLength={20} onChange={e => setMetric(i, { unit: e.target.value })} />
                   <button type="button" className="btn" onClick={() => setMetrics(items => items.filter((_, j) => j !== i))}>{t("Remove")}</button>
                 </div>
                 {(["above", "below"] as const).map(direction => {
