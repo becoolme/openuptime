@@ -9,6 +9,7 @@ import {
 } from "../lib/api";
 import { t } from "../lib/i18n";
 import { fmtDateTime, fmtTime } from "../lib/time";
+import { SkeletonLines } from "./Skeleton";
 
 const SOURCE_LABEL: Record<InvestigationSourceName, string> = {
   diagnostics: "Opening diagnosis",
@@ -40,7 +41,7 @@ const DIAGNOSIS_KIND: Record<string, string> = {
 const LEVEL_LABEL: Record<string, string> = { operational: "Operational", degraded: "Degraded", outage: "Outage", maintenance: "Maintenance" };
 
 const availabilityLabel = (status: InvestigationSourceState["status"]) =>
-  status === "available" ? t("Available") : status === "empty" ? t("No events") : status === "expired" ? t("Expired") : t("Missing");
+  status === "available" ? t("Available") : status === "empty" ? t("No events") : status === "expired" ? t("Expired") : t("No data");
 const availabilityTone = (status: InvestigationSourceState["status"]) =>
   status === "available" ? "up" : status === "empty" ? "resolved" : status === "expired" ? "warn" : "";
 const fmtBytes = (n: number) => {
@@ -50,10 +51,12 @@ const fmtBytes = (n: number) => {
 const fieldText = (v: { found: boolean; text?: string }) => (v.found ? v.text ?? "" : t("Missing"));
 
 function Links({ item }: { item: InvestigationItem }) {
-  if (!item.links.length) return null;
+  // a related incident's title is already in the item, as the link itself
+  const links = item.source === "relatedIncidents" ? item.links.filter((l) => l.label !== item.incident.title) : item.links;
+  if (!links.length) return null;
   return (
     <div style={{ display: "flex", gap: 10, flexWrap: "wrap", marginTop: 4, fontSize: 13 }}>
-      {item.links.map((link, i) => (
+      {links.map((link, i) => (
         link.kind === "external"
           ? <a key={i} href={link.href} target="_blank" rel="noopener noreferrer">{link.label}</a>
           : <a key={i} href={link.href}>{link.label}</a>
@@ -83,9 +86,7 @@ function ItemBody({ item }: { item: InvestigationItem }) {
       return (
         <p style={{ fontSize: 13 }}>
           <span className={`pill ${item.ok ? "up" : "down"}`}>{t(item.ok ? "Passed" : "Failed")}</span>{" "}
-          <span className="mono">{item.region}</span>
-          {item.statusCode != null && <span className="mono"> · {item.statusCode}</span>}
-          {item.latencyMs != null && <span className="mono"> · {item.latencyMs} ms</span>}
+          <span className="mono">{[item.statusCode, item.latencyMs != null ? `${item.latencyMs} ms` : null].filter((x) => x != null).join(" · ")}</span>
           {item.error && <span className="faint mono"> · {item.error}</span>}
         </p>
       );
@@ -111,8 +112,8 @@ function ItemBody({ item }: { item: InvestigationItem }) {
     case "relatedIncidents":
       return (
         <p style={{ fontSize: 13 }}>
-          <span className={`pill ${item.incident.status === "resolved" ? "resolved" : "down"}`}>{t(item.incident.status)}</span>{" "}
-          <b style={{ fontWeight: 500 }}>{item.incident.title}</b>
+          <span className={`pill cap ${item.incident.status === "resolved" ? "resolved" : "down"}`}>{t(item.incident.status)}</span>{" "}
+          <a href={`/app/incidents/${item.incident.id}`}>{item.incident.title}</a>
           {item.incident.number ? <span className="muted"> · INC-{item.incident.number}</span> : null}
           <span className="faint"> · {t(item.incident.severity === "minor" ? "Minor" : "Major outage")}</span>
         </p>
@@ -137,10 +138,10 @@ function ItemBody({ item }: { item: InvestigationItem }) {
   }
 }
 
-function itemTitle(item: InvestigationItem): string {
+function itemTitle(item: InvestigationItem, affectedId?: string): string {
   switch (item.source) {
     case "diagnostics": return t("Opening check diagnosis");
-    case "checks": return item.monitor.name;
+    case "checks": return item.monitor.id === affectedId ? t("Check from {region}").replace("{region}", item.region) : `${item.monitor.name} · ${item.region}`;
     case "fieldChanges": return t("Field change");
     case "mcpContract": return t("MCP contract change");
     case "relatedIncidents": return t("Related incident");
@@ -148,6 +149,11 @@ function itemTitle(item: InvestigationItem): string {
     case "providerStatus": return t("Provider status");
   }
 }
+
+/** The day once, then the two times: the window is almost always within one UTC day. */
+const windowText = (from: string, to: string) => new Date(from).toISOString().slice(0, 10) === new Date(to).toISOString().slice(0, 10)
+  ? `${fmtDateTime(from, { timeZone: "UTC" })} – ${fmtTime(to, { utc: true })}`
+  : `${fmtDateTime(from, { timeZone: "UTC" })} – ${fmtDateTime(to, { timeZone: "UTC" })} UTC`;
 
 export default function IncidentInvestigationCard({ id }: { id: string }) {
   const [data, setData] = useState<IncidentInvestigation | null>(null);
@@ -170,11 +176,11 @@ export default function IncidentInvestigationCard({ id }: { id: string }) {
     <div className="card cc">
       <div className="cc-h">
         <h3>{t("Investigation")}</h3>
-        {data && <span className="faint" style={{ fontSize: 13 }}>{fmtDateTime(data.window.from, { timeZone: "UTC" })} – {fmtDateTime(data.window.to, { timeZone: "UTC" })} UTC</span>}
+        {data && <span className="faint" style={{ fontSize: 13 }}>{windowText(data.window.from, data.window.to)}</span>}
         <button className="btn sm" type="button" disabled={busy} onClick={() => setReload((n) => n + 1)}>{t("Refresh")}</button>
       </div>
-      <small className="faint">{t("Evidence in the fixed window around the first failure, in timestamp order. The order alone does not set a root cause.")}</small>
-      {busy && !data && <p className="muted">{t("Loading…")}</p>}
+      <small className="faint">{t("What was recorded around the first failure, oldest first. The order alone does not prove the cause.")}</small>
+      {busy && !data && <SkeletonLines widths={["72%", "54%", "64%"]} />}
       {error && (
         <p className="err" role="alert">
           {error}{" "}
@@ -186,26 +192,26 @@ export default function IncidentInvestigationCard({ id }: { id: string }) {
           <div style={{ display: "flex", flexWrap: "wrap", gap: 8, margin: "10px 0" }}>
             {data.scope.monitor && (
               <span className="chip">
-                {t("Affected")}: <a href={`/app/monitors/${data.scope.monitor.id}`}>{data.scope.monitor.name}</a>
+                <span>{t("Affected")}:&nbsp;</span><a href={`/app/monitors/${data.scope.monitor.id}`}>{data.scope.monitor.name}</a>
               </span>
             )}
             {data.scope.upstreamMonitors.map((m) => (
               <span className="chip" key={m.id}>
-                {t("Upstream")}: <a href={`/app/monitors/${m.id}`}>{m.name}</a>
+                <span>{t("Upstream")}:&nbsp;</span><a href={`/app/monitors/${m.id}`}>{m.name}</a>
               </span>
             ))}
             {data.scope.servers.map((s) => (
               <span className="chip" key={s.id}>
-                {t("Server")}: <a href={`/app/servers/${s.id}`}>{s.name}</a>
+                <span>{t("Server")}:&nbsp;</span><a href={`/app/servers/${s.id}`}>{s.name}</a>
               </span>
             ))}
           </div>
 
           {data.items.length ? (
-            <ol className="tl" style={{ listStyle: "none", margin: 0 }}>
+            <ol className="tl plain" style={{ listStyle: "none", margin: 0 }}>
               {data.items.map((item) => (
                 <li className={`ev ${item.source === "checks" && !(item.kind === "check" && item.ok) ? "now" : ""}`} key={item.id}>
-                  <b>{itemTitle(item)}</b>{" "}
+                  <b>{itemTitle(item, data.scope.monitor?.id)}</b>{" "}
                   <span className="chip">{t(SOURCE_LABEL[item.source])}</span>
                   <time>{fmtTime(item.at, { utc: true, seconds: true })}</time>
                   <ItemBody item={item} />
@@ -217,8 +223,8 @@ export default function IncidentInvestigationCard({ id }: { id: string }) {
             <p className="muted">{t("No evidence items are available in this window.")}</p>
           )}
 
-          <h4 style={{ marginTop: 16 }}>{t("Evidence sources")}</h4>
-          <div>
+          <details className="ev-src">
+            <summary>{t("Where we looked")} <span className="faint">{t("{n} of {total} sources have evidence").replace("{n}", String(SOURCE_ORDER.filter((n) => data.sources[n].status === "available").length)).replace("{total}", String(SOURCE_ORDER.length))}</span></summary>
             {SOURCE_ORDER.map((name) => {
               const source = data.sources[name];
               const detail = !source.complete && source.reason ? t(REASON_TEXT[source.reason]) : source.reason && source.status !== "available" ? t(REASON_TEXT[source.reason]) : source.status === "empty" ? t("Checked; no events in this window.") : "";
@@ -227,14 +233,14 @@ export default function IncidentInvestigationCard({ id }: { id: string }) {
                   <div style={{ minWidth: 0, flex: 1 }}>
                     <b style={{ fontWeight: 500 }}>{t(SOURCE_LABEL[name])}</b>
                     {detail && <small>{detail}</small>}
-                    {source.truncated && <small>{t("Results were truncated; more evidence exists than shown.")}</small>}
+                    {source.truncated && <small>{t("There is more than shown here.")}</small>}
                   </div>
                   <span className={`pill ${availabilityTone(source.status)}`}>{availabilityLabel(source.status)}</span>
                 </div>
               );
             })}
-          </div>
-          {data.truncated && <small className="faint" style={{ display: "block", marginTop: 8 }}>{t("Some sources were truncated to keep the result bounded.")}</small>}
+          </details>
+          {data.truncated && <small className="faint" style={{ display: "block", marginTop: 8 }}>{t("There is more evidence than fits here. Only part of it is shown.")}</small>}
         </>
       )}
     </div>

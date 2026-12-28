@@ -27,7 +27,7 @@ import Doc from "../../layouts/Doc.astro";
       <li>Create the integration with <code>POST /api/inbound</code> and the <code>source</code> you need: <code>generic</code>, <code>alertmanager</code> or <code>grafana</code>.</li>
       <li>Copy the returned <code>token</code>. It is shown only in the create or rotate response; the stored hash and the short <code>tokenHint</code> are never enough to call the endpoint.</li>
       <li>Give the sender the matching URL: <code>/api/inbound/webhook/&lt;source&gt;/&lt;token&gt;</code>. Treat this URL as a secret because the token is part of it.</li>
-      <li>Send a test alert and check the result under <strong>Alerting</strong> or with <code>GET /api/inbound/:id</code>. Rotate with <code>POST /api/inbound/:id/rotate-token</code>, or revoke with <code>POST /api/inbound/:id/revoke</code>.</li>
+      <li>Send a test alert and check the result with <strong>View alerts</strong> next to the source on the Alerting page, or with <code>GET /api/inbound/:id</code>. Rotate with <code>POST /api/inbound/:id/rotate-token</code>, or revoke with <code>POST /api/inbound/:id/revoke</code>.</li>
     </ol>
     <p>An integration can be paused with <code>PATCH /api/inbound/:id &#123;"enabled":false&#125;</code>, renamed, or given a different channel list. A revoked credential stays refused and cannot be rotated back; delete the integration and create a new one if you need a fresh credential.</p>
     <p>Pausing leaves open alerts open: they are not sent or listed in grouped summaries while the source is paused, and a recovery the sender posts meanwhile is refused, so send it again after resuming. Revoking or deleting a source closes the incidents it left open, without sending a recovery. A channel cannot be removed while a source that is not revoked still selects it.</p>
@@ -112,7 +112,7 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
       <li>调用 <code>POST /api/inbound</code> 创建集成，<code>source</code> 可以是 <code>generic</code>、<code>alertmanager</code> 或 <code>grafana</code>。</li>
       <li>复制返回的 <code>token</code>。它只在创建或轮换的响应中出现；数据库中保存的哈希和短前缀 <code>tokenHint</code> 无法用于调用接口。</li>
       <li>把对应地址交给发送方：<code>/api/inbound/webhook/&lt;source&gt;/&lt;token&gt;</code>。令牌在路径中，请把整个地址当作密钥保管。</li>
-      <li>发送一条测试告警，在「告警」页面或通过 <code>GET /api/inbound/:id</code> 查看结果。用 <code>POST /api/inbound/:id/rotate-token</code> 轮换，或用 <code>POST /api/inbound/:id/revoke</code> 撤销。</li>
+      <li>发送一条测试告警，在「告警」页面点击该来源的「查看告警」，或通过 <code>GET /api/inbound/:id</code> 查看结果。用 <code>POST /api/inbound/:id/rotate-token</code> 轮换，或用 <code>POST /api/inbound/:id/revoke</code> 撤销。</li>
     </ol>
     <p>可以用 <code>PATCH /api/inbound/:id &#123;"enabled":false&#125;</code> 暂停集成，也可以改名或更换渠道列表。已撤销的凭证会一直拒绝请求，并且不能通过轮换恢复；需要新凭证时请删除集成并重新创建。</p>
     <p>暂停不会关闭未恢复的告警：暂停期间它们不会发送，也不会出现在分组汇总中；发送方此时提交的恢复会被拒绝，恢复来源后需要重新提交。撤销或删除来源会关闭它留下的未恢复事件，不发送恢复通知。未撤销的来源仍选用某个渠道时，该渠道不能删除。</p>

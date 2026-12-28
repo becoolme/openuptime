@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "clearer-setup-screens", date: "2026-12-28", edition: "community",
+    title: { en: "Clearer setup screens", zh: "更清楚的设置界面" },
+    summary: { en: "Monitor templates, inventories, private probes, alert sources, usage rules and incident investigations are easier to read and use, on phones too.", zh: "监控模板、JSON 清单、私有探针、告警来源、用量规则和事件调查更易读、更好操作，手机上也一样。" },
+    points: [
+      { en: "Enrolling a private probe gives you the full command to start it, and its capabilities are listed by name.", zh: "登记私有探针后会给出完整的启动命令，探针能力也以名称列出。" },
+      { en: "Import, inventory sync and export share one menu on the Monitors page, and applying an inventory asks before it deletes monitors.", zh: "监控页的导入、清单同步和导出合并到一个菜单，应用清单前会先确认是否删除监控项。" },
+      { en: "A new alert source shows where to paste its webhook URL, and channels are listed by their proper names.", zh: "新建告警来源后会说明 Webhook 地址填在哪里，渠道类型显示正式名称。" },
+      { en: "Usage rules explain when they warn and recover, and say why a rule cannot be added or saved.", zh: "用量规则会说明何时告警、何时恢复，以及规则无法添加或保存的原因。" },
+      { en: "Incident investigations no longer repeat titles or the UTC label, and list the sources searched in a collapsed section.", zh: "事件调查不再重复标题和 UTC 标记，查找过的来源收进可展开的区域。" },
+    ],
+  },
+  {
     id: "d1-storage-provider", date: "2026-12-27", edition: "community",
     title: { en: "Cloudflare D1 storage", zh: "Cloudflare D1 存储" },
     summary: { en: "Self-hosted Workers can choose D1 or PostgreSQL when deploying OpenUptime.", zh: "自托管 Worker 部署时可选择 D1 或 PostgreSQL 作为数据库。" },

@@ -73,7 +73,7 @@ curl -s -X POST https://openuptime.app/api/monitors/import \\
     <p>Keep these files private. If any monitor uses basic auth or secret headers, the file holds those credentials.</p>
 
     <h2 id="preview">2. Preview the import</h2>
-    <p>Open <strong>Monitors</strong>, press <strong>Import</strong> and choose the file. The dialog shows <em>File format: UptimeRobot (getMonitors API answer)</em> and the source namespace <code>uptimerobot</code>. Press <strong>Preview import</strong>: each monitor is listed as ready or skipped, with what did not carry over. Nothing is created yet.</p>
+    <p>Open <strong>Monitors</strong>, open <strong>Import and export → Import a file</strong> and choose the file. The dialog shows <em>File format: UptimeRobot (getMonitors API answer)</em> and the source namespace <code>uptimerobot</code>. Press <strong>Preview import</strong>: each monitor is listed as ready or skipped, with what did not carry over. Nothing is created yet.</p>
     <p>The same works over the API, with the whole answer as the body. Add <code>"format": "uptimerobot"</code> if you trimmed the file so it can no longer be recognised.</p>
     <pre><code set:text={importCmd} /></pre>
     <p>Here is one monitor from the redacted sample file the importer is tested with, and what the preview reports for it. UptimeRobot's keyword type 1 alerts when the text <em>exists</em>, so the monitor is healthy while it is absent:</p>
@@ -121,7 +121,7 @@ curl -s -X POST https://openuptime.app/api/monitors/import \\
     <p>请妥善保管这些文件。如果有监控使用了 Basic 认证或带密钥的请求头，文件里就包含这些凭据。</p>
 
     <h2 id="preview-zh">2. 预览导入</h2>
-    <p>打开<strong>监控</strong>页，点击<strong>导入</strong>并选择文件。对话框会显示<em>文件格式：UptimeRobot（getMonitors API 返回结果）</em>，来源命名空间为 <code>uptimerobot</code>。点击<strong>预览导入</strong>：每个监控都会标为就绪或跳过，并列出没能迁过来的设置。此时还不会创建任何监控。</p>
+    <p>打开<strong>监控</strong>页，打开<strong>导入与导出 → 导入文件</strong>并选择文件。对话框会显示<em>文件格式：UptimeRobot（getMonitors API 返回结果）</em>，来源命名空间为 <code>uptimerobot</code>。点击<strong>预览导入</strong>：每个监控都会标为就绪或跳过，并列出没能迁过来的设置。此时还不会创建任何监控。</p>
     <p>也可以通过 API 完成，把整个返回结果作为请求体。如果文件被裁剪到无法识别，请加上 <code>"format": "uptimerobot"</code>。</p>
     <pre><code set:text={importCmd} /></pre>
     <p>下面是导入器测试所用的脱敏样例文件中的一个监控，以及预览对它的报告。UptimeRobot 的关键词类型 1 表示文本<em>出现</em>时告警，所以文本不出现时监控才算正常：</p>
