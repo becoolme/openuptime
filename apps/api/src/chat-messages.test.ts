@@ -18,9 +18,10 @@ describe("chat message templates", () => {
   it("accepts the documented placeholders and their dotted aliases, and refuses unknown or malformed ones", () => {
     expect(chatTemplateProblem("{{project}} {{monitor}} {{state}} {{time}} {{duration}} {{incident.url}}")).toBeNull();
     expect(chatTemplateProblem("{{project.name}} / {{monitor.name}}")).toBeNull();
-    for (const bad of ["{{secret}}", "{{monitor_name}}", "{{ }}", "{{headers.authorization}}"]) {
+    for (const bad of ["{{secret}}", "{{monitor_name}}", "{{ }}", "{{headers.authorization}}", "{{constructor}}", "{{toString}}", "{{__proto__}}"]) {
       expect(chatTemplateProblem(bad), bad).toMatch(/Unknown placeholder/);
     }
+    expect(chatTemplatesSchema.safeParse({ opened: "{{{monitor}}}" }).success).toBe(false);
     expect(chatTemplateProblem("{{monitor is down")).toMatch(/double braces/);
     expect(chatTemplateProblem("monitor}}")).toMatch(/double braces/);
   });

@@ -88,6 +88,11 @@ describe.skipIf(!url)("alert channels: auto-enable and in-use deletion", () => {
     expect(previewSaved.body.resolved).toContain("API back in 15 min");
     expect((await call("GET", "/channels")).body).toEqual(beforePreview);
     expect((await call("POST", `/channels/${customLark.body.id}/preview`, { templates: { opened: "{{nope}}" } })).status).toBe(400);
+    expect((await call("PATCH", "/me/locale", { locale: "zh-CN" })).status).toBe(200);
+    const localized = await call("POST", "/channels/preview", { type: "lark", templates: { resolved: "{{state}} {{duration}}" } });
+    expect(localized.body.resolved).toContain("已恢复 15分钟");
+    expect((await call("POST", `/channels/${customSlack.body.id}/preview`, {})).body.opened).toContain("Acme API is 宕机");
+    expect((await call("PATCH", "/me/locale", { locale: "en" })).status).toBe(200);
     // clearing the templates restores the built-in default
     const reset = await call("PATCH", `/channels/${customSlack.body.id}`, { config: { url: "https://hooks.slack.com/services/x", templates: {} } });
     expect(reset.status).toBe(200);

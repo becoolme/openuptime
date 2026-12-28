@@ -34,7 +34,8 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     summary: { en: "Slack and Lark / Feishu channels can use their own opening and recovery wording, with a sample preview before saving.", zh: "Slack 和 Lark / 飞书渠道可以使用自定义的故障与恢复消息，并在保存前查看示例预览。" },
     points: [
       { en: "Managers can set separate opening and recovery templates with placeholders for project, monitor, state, time, duration and the incident link; unknown placeholders are refused before saving.", zh: "管理员可为故障和恢复消息分别设置模板，支持项目、监控项、状态、时间、时长和事件链接占位符；未知占位符会在保存前被拒绝。" },
-      { en: "A live sample preview never sends or saves anything, and a separate test action sends the built-in test message.", zh: "实时示例预览不会发送或保存任何内容，另有独立的测试操作发送内置测试消息。" },
+      { en: "Previews, deliveries and retries use the workspace language for status and duration.", zh: "预览、发送和重试都按工作区语言显示状态和时长。" },
+      { en: "The preview sends nothing, and a separate test action sends the built-in test message.", zh: "预览不会发送通知，点击测试才会发送内置测试消息。" },
       { en: "Long text is shortened to fit the channel while the incident link stays whole, and substituted names cannot trigger mentions; reminders, escalations and other alerts keep their built-in wording.", zh: "过长文本会按渠道限制截断并保留完整事件链接，替换进来的名称不会触发提及；提醒、升级和其他告警继续使用内置文案。" },
       { en: "Existing channels keep their messages, and resetting a template restores the default.", zh: "已有渠道保留原有消息，重置模板即可恢复默认文案。" },
     ],

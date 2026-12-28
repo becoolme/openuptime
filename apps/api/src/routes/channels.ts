@@ -3,6 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import { deliver, previewChatMessages } from "../alerts";
 import { chatTemplatesSchema, readChatTemplates } from "../chat-messages";
+import { orgLang } from "../mail-i18n";
 import { apnsConfigured } from "../apns";
 import { webPushConfigured } from "../webpush";
 import type { AppEnv } from "../env";
@@ -87,7 +88,7 @@ export const channels = new Hono<AppEnv>()
     const v = c.req.valid("json");
     const parsed = parsePreviewTemplates(v.templates);
     if ("error" in parsed) return c.json({ error: parsed.error }, 400);
-    return c.json(previewChatMessages(v.type, parsed.templates));
+    return c.json(previewChatMessages(v.type, parsed.templates, await orgLang(c.get("repo"), c.get("orgId"))));
   })
   .post("/:id/preview", uuidParams, requireManager, zValidator("json", previewTemplates), async (c) => {
     const repo = c.get("repo");
@@ -97,7 +98,7 @@ export const channels = new Hono<AppEnv>()
     const v = c.req.valid("json");
     const parsed = parsePreviewTemplates(v.templates !== undefined ? v.templates : readChatTemplates(ch.config));
     if ("error" in parsed) return c.json({ error: parsed.error }, 400);
-    return c.json(previewChatMessages(ch.type, parsed.templates));
+    return c.json(previewChatMessages(ch.type, parsed.templates, await orgLang(repo, c.get("orgId"))));
   })
   .post("/", requireManager, zValidator("json", body), async (c) => {
     const v = c.req.valid("json");

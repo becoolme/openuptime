@@ -57,10 +57,10 @@ export const chatTemplatesSchema = z.object({
 /** Why a template cannot be saved: an unknown or malformed placeholder. */
 export function chatTemplateProblem(template: string): string | null {
   const rest = template.replace(PLACEHOLDER, "");
-  if (rest.includes("{{") || rest.includes("}}")) return `Placeholders use double braces, such as {{monitor}}. Supported placeholders: ${PLACEHOLDER_HINT}`;
+  if (template.includes("{{{") || template.includes("}}}") || rest.includes("{{") || rest.includes("}}")) return `Placeholders use double braces, such as {{monitor}}. Supported placeholders: ${PLACEHOLDER_HINT}`;
   for (const match of template.matchAll(PLACEHOLDER)) {
     const name = match[1]!.trim();
-    if (!(name in VALUE_KEYS)) return `Unknown placeholder {{${name}}}. Supported placeholders: ${PLACEHOLDER_HINT}`;
+    if (!Object.hasOwn(VALUE_KEYS, name)) return `Unknown placeholder {{${name}}}. Supported placeholders: ${PLACEHOLDER_HINT}`;
   }
   return null;
 }
@@ -183,8 +183,9 @@ export function renderChatAlert(opts: { type: ChatChannelType; template?: string
   const values = chatTemplateValues(ev, lang, link);
   let hasLinkPlaceholder = false;
   let body = template.replace(PLACEHOLDER, (whole, rawName: string) => {
-    const key = VALUE_KEYS[rawName.trim()];
-    if (!key) return whole;
+    const name = rawName.trim();
+    if (!Object.hasOwn(VALUE_KEYS, name)) return whole;
+    const key = VALUE_KEYS[name];
     if (key === "incident.url") hasLinkPlaceholder = true;
     return escape(values[key] ?? "");
   });

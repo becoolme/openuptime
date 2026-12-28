@@ -251,7 +251,14 @@ const eventOf = (kind: string, incident: DeliveryRetry["incident"], monitor: Del
   ...(reopened ? { reopened: true as const } : {}),
 });
 
+const hasChatTemplate = (channel: AlertChannel) => {
+  if (channel.type !== "slack" && channel.type !== "lark") return false;
+  const templates = readChatTemplates(channel.config);
+  return !!(templates.opened || templates.resolved);
+};
+
 const languageFor = async (repo: Repo, channel: AlertChannel, fallback?: Lang) => {
+  if (hasChatTemplate(channel)) return fallback ?? orgLang(repo, channel.organizationId);
   const to = (channel.config as { to?: string }).to;
   return channel.type === "email" && to ? userLang(repo, to, fallback ?? (await orgLang(repo, channel.organizationId))) : (fallback ?? "en");
 };
@@ -390,7 +397,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
 async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertChannel[], entitlements: Entitlements, extra: Partial<NewDelivery> = {}) {
   const ev = await withProject(repo, orgId, event);
   // every lookup below may fail while the alert itself is still deliverable: keep the alert, lose only the decoration
-  const fallback = channels.some((c) => c.type === "email")
+  const fallback = channels.some((c) => c.type === "email" || hasChatTemplate(c))
     ? await orgLang(repo, orgId).catch((e) => (log.error("owner language lookup failed; alerting in English", e), "en" as const))
     : "en";
   const base = { organizationId: orgId, projectId: ev.monitor.projectId ?? null, kind: ev.kind, incidentId: ev.incident.id, monitorName: ev.monitor.name, ...extra };

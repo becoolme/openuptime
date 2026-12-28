@@ -418,6 +418,24 @@ describe("project name in alerts", () => {
     return { bodies, repo };
   }
 
+  it("uses the workspace language for chat placeholders on first delivery and retry without an email channel", async () => {
+    const channel = {
+      id: "c1", organizationId: "o", type: "slack", name: "ops", enabled: true,
+      config: { url: "https://hooks.example/s", templates: { opened: "{{state}}" } },
+    };
+    const { bodies, repo } = await sent(opened, two, "slack", {
+      ownerLocale: async () => "zh-CN",
+      channelsToAlert: async () => [channel],
+      claimRetries: async () => [{
+        delivery: { id: "d1", kind: "incident.opened", attempts: 1, organizationId: "o" },
+        incident: { ...opened.incident, organizationId: "o", startedAt: new Date(), resolvedAt: null, auto: true, severity: "major" },
+        monitor: mon, channel,
+      }],
+    });
+    await retryDeliveries(repo as never);
+    expect(bodies.map((b) => String(b.text).split("\n")[0])).toEqual(["宕机", "宕机"]);
+  });
+
   it("names the project after the status emoji when the workspace has several projects", async () => {
     expect((await sent(opened, two)).bodies[0]).toEqual({ text: "🔴 [favicon.im] WWW homepage is down — WWW homepage is down" });
     expect((await sent({ ...opened, slow: true } as never, two)).bodies[0]).toEqual({ text: "🟡 [favicon.im] WWW homepage is responding slowly — WWW homepage is down" });
