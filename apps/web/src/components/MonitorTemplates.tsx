@@ -13,17 +13,22 @@ function defaults(inputs: MonitorTemplateInput[]): Values {
   return Object.fromEntries(inputs.filter((input) => input.default !== undefined && input.type !== "secret").map((input) => [input.key, input.default]));
 }
 
-function InputField({ input, value, disabled, onChange }: { input: MonitorTemplateInput; value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
+export function InputField({ input, value, disabled, onChange }: { input: MonitorTemplateInput; value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
   const id = `mt-${input.key}`;
   const label = <label htmlFor={id}>{text(input.label)}{input.required && <b aria-label={t("required")}> *</b>}</label>;
   const meta = <small className="faint mono" style={{ display: "block" }}>
-    {input.type}{input.default !== undefined && <> · {t("Default")}: {String(input.default)}</>}{input.docsUrl && <> · <a href={input.docsUrl} target="_blank" rel="noreferrer">{t("Docs")}</a></>}
+    {input.type}{input.default !== undefined && <> · {t("Default")}: {String(input.default)}</>}
   </small>;
   const description = input.description && <small className="muted">{text(input.description)}</small>;
   if (input.type === "boolean") {
-    return <div className="fld" style={{ gridTemplateColumns: "auto 1fr", alignItems: "center" }}>
-      <input id={id} type="checkbox" checked={value === true} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-      <span>{label}{meta}{description}</span>
+    return <div className="fld">{label}
+      {meta}
+      <select id={id} className="in" disabled={disabled} value={value === true ? "true" : value === false ? "false" : ""} onChange={(e) => onChange(e.target.value === "" ? undefined : e.target.value === "true")}>
+        <option value="">—</option>
+        <option value="true">true</option>
+        <option value="false">false</option>
+      </select>
+      {description}
     </div>;
   }
   return <div className="fld">{label}
@@ -129,7 +134,6 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
       <div>
         <h3 style={{ marginBottom: 4 }}>{text(detail.name)}</h3>
         <p className="muted" style={{ margin: 0 }}>{text(detail.description)}</p>
-        {detail.docsUrl && <a href={detail.docsUrl} target="_blank" rel="noreferrer">{t("Docs")}</a>}
       </div>
       {detail.inputs.map((input) => <InputField key={input.key} input={input} value={values[input.key]} disabled={busy} onChange={(value) => { setValues((current) => ({ ...current, [input.key]: value })); setCopied(false); }} />)}
       {detail.inputs.length === 0 && <p className="muted">{t("This template has no inputs.")}</p>}
