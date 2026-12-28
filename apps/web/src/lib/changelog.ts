@@ -42,6 +42,20 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     link: { href: "/docs/api#channels", label: { en: "Read about alert grouping in the API docs", zh: "在 API 文档中了解告警分组" } },
   },
   {
+    id: "json-monitor-inventories", date: "2026-12-27", edition: "community",
+    title: { en: "Sync monitors from JSON inventories", zh: "从 JSON 清单同步监控项" },
+    summary: { en: "Preview changes to HTTP monitors from a JSON inventory over HTTPS.", zh: "通过 HTTPS 读取 JSON 清单，预览并应用 HTTP 监控项变更。" },
+    points: [
+      { en: "The preview lists additions, edits, missing targets, conflicts and skipped rows and expires when the connection or proposed changes differ.", zh: "预览列出新增、修改、缺失目标、冲突和跳过的行，连接或待应用的变更有调整时需重新预览。" },
+      { en: "Stable service IDs preserve monitor history across renames, local fields and manually created monitors stay untouched, removals are explicit and applying the same inventory twice changes nothing.", zh: "稳定的服务 ID 在重命名后仍保留监控历史，本地字段和手动创建的监控项不受影响，移除需要明确确认，重复应用同一清单不会产生变化。" },
+      { en: "Opt-in periodic refresh applies valid additions and managed fields only; a timeout, empty list or invalid document shows a readable reason, keeps the last successful sync and never pauses or deletes a monitor.", zh: "可选的定期刷新只应用有效的新增条目和清单管理的字段；超时、空列表或无效文档会显示可读原因、保留上次成功同步时间，且绝不会暂停或删除监控项。" },
+      { en: "A workspace can have up to 20 connections, and each one's name, URL and headers can be edited later.", zh: "每个工作区最多 20 个连接，名称、地址和请求头均可在创建后修改。" },
+      { en: "Incomplete downloads and unsafe redirects are rejected, and changing origins requires clearing or replacing stored credentials.", zh: "系统会拒绝不完整的下载和不安全的重定向，跨源更换地址需清除或替换已保存的凭据。" },
+    ],
+    cloud: { en: "On the hosted service, plan limits for active monitors and check intervals are checked again when an inventory is applied and on periodic refresh.", zh: "在托管服务上，应用清单和定期刷新时会再次检查套餐的活跃监控项和检测间隔限制。" },
+    link: { href: "/docs/inventories", label: { en: "Read the inventory docs", zh: "阅读清单同步文档" } },
+  },
+  {
     id: "outbound-private-probes", date: "2026-12-27", edition: "community",
     title: { en: "Monitor private networks with outbound probes", zh: "用出站探针监控私有网络" },
     summary: { en: "Enroll a probe that connects out to OpenUptime and checks internal HTTP and TCP services without an inbound port.", zh: "登记一个主动连接 OpenUptime 的探针，无需开放入站端口即可检测内网的 HTTP 和 TCP 服务。" },

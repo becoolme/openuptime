@@ -25,6 +25,7 @@ import {
   type PushDevice,
   type Repo,
   type ImportResult,
+  type InventoryApplyResult,
   type Scope,
   type DurableAlertTask,
   type NewMcpAlertTask,
@@ -110,6 +111,11 @@ async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldA
   });
 }
 
+class InventoryApplyAbort extends Error {
+  constructor(readonly result: InventoryApplyResult) {
+    super("inventory apply aborted");
+  }
+}
 const enrolledProbeOf = (row: typeof schema.enrolledProbe.$inferSelect): EnrolledProbe => {
   const { tokenHash: _tokenHash, ...probe } = row;
   return probe;
@@ -729,7 +735,13 @@ export function createRepo(db: DbExecutor): Repo {
         // A read-only preview never writes or reserves ids. Executions take the same per-workspace cap lock as
         // single creates and resumes, so no path can raise the count past the cap under another; the unique index
         // remains a second safeguard against duplicate source identities.
-        if (!options.preview) await monitorCapLock(tx, orgId);
+        if (!options.preview) {
+          await monitorCapLock(tx, orgId);
+          const sources = [...new Set(inputs.map((r) => r.source))];
+          const [reserved] = await tx.select({ id: schema.monitorInventory.id }).from(schema.monitorInventory)
+            .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId), inArray(schema.monitorInventory.source, sources))).limit(1);
+          if (reserved) return { reservedSource: true, rows: [], limit: null };
+        }
         const existing = await tx.select({ id: schema.monitor.id, source: schema.monitor.importSource, sourceId: schema.monitor.importSourceId, name: schema.monitor.name, target: schema.monitor.target })
           .from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId)));
         const seen = new Map(existing.map((r) => [r.id as string, { name: r.name, target: r.target }]));
@@ -768,6 +780,197 @@ export function createRepo(db: DbExecutor): Repo {
         }
         return { rows: results, limit: null };
       });
+    },
+
+    // ── JSON inventories ────────────────────────────────────────────────────────
+    async listInventories(orgId, projectId, scope) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      return db
+        .select()
+        .from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.organizationId, orgId), inArray(schema.monitorInventory.projectId, ids), inScope(scope, schema.monitorInventory.projectId)))
+        .orderBy(asc(schema.monitorInventory.name), asc(schema.monitorInventory.createdAt));
+    },
+    async getInventory(orgId, id, scope) {
+      const [row] = await db
+        .select()
+        .from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId), inScope(scope, schema.monitorInventory.projectId)));
+      return row ?? null;
+    },
+    async inventoryBySource(orgId, projectId, source) {
+      const [row] = await db
+        .select()
+        .from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId), eq(schema.monitorInventory.source, source)));
+      return row ?? null;
+    },
+    async monitorSourceExists(orgId, projectId, source) {
+      const [row] = await db
+        .select({ id: schema.monitor.id })
+        .from(schema.monitor)
+        .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, source)))
+        .limit(1);
+      return Boolean(row);
+    },
+    async reservedInventorySources(orgId, projectId) {
+      const [inventories, monitors] = await Promise.all([
+        db.select({ source: schema.monitorInventory.source }).from(schema.monitorInventory)
+          .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId))),
+        db.select({ source: schema.monitor.importSource }).from(schema.monitor)
+          .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), isNotNull(schema.monitor.importSource))),
+      ]);
+      return [...new Set([...inventories.map((r) => r.source), ...monitors.map((r) => r.source!).filter(Boolean)])];
+    },
+    async inventorySources(orgId, projectId) {
+      const rows = await db.select({ source: schema.monitorInventory.source }).from(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId)));
+      return rows.map((r) => r.source);
+    },
+    async createInventory(orgId, projectId, input, maxPerWorkspace) {
+      return db.transaction(async (tx) => {
+        // Imports and inventory creation must reserve a source under the same lock.
+        await monitorCapLock(tx, orgId);
+        const [used] = await tx.select({ id: schema.monitor.id }).from(schema.monitor)
+          .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source))).limit(1);
+        if (used) return null;
+        const existing = await tx.$count(schema.monitorInventory, eq(schema.monitorInventory.organizationId, orgId));
+        if (existing >= maxPerWorkspace) return { limit: maxPerWorkspace };
+        const [row] = await tx.insert(schema.monitorInventory)
+          .values({ ...input, organizationId: orgId, projectId })
+          .onConflictDoNothing({ target: [schema.monitorInventory.organizationId, schema.monitorInventory.projectId, schema.monitorInventory.source] })
+          .returning();
+        return row ?? null;
+      });
+    },
+    async updateInventory(orgId, id, scope, patch, expectedUpdatedAt) {
+      const t = schema.monitorInventory;
+      const [row] = await db.update(t)
+        .set({ ...patch, updatedAt: new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1)) })
+        .where(and(eq(t.id, id), eq(t.organizationId, orgId), inScope(scope, t.projectId),
+          sql`date_trunc('milliseconds', ${t.updatedAt}) = ${expectedUpdatedAt.toISOString()}::timestamptz`))
+        .returning();
+      return row ?? null;
+    },
+    async deleteInventory(orgId, id, scope) {
+      const rows = await db
+        .delete(schema.monitorInventory)
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId), inScope(scope, schema.monitorInventory.projectId)))
+        .returning({ id: schema.monitorInventory.id });
+      return rows.length > 0;
+    },
+    async recordInventoryAttempt(orgId, id, attempt) {
+      const set: Partial<typeof schema.monitorInventory.$inferInsert> = { lastAttemptAt: attempt.at };
+      if (attempt.fetched) set.lastFetchedAt = attempt.at;
+      if (attempt.synced) set.lastSyncedAt = attempt.at;
+      if (attempt.error !== undefined) {
+        if (attempt.error) {
+          set.lastError = attempt.error.slice(0, 500);
+          set.lastErrorAt = attempt.at;
+        } else {
+          set.lastError = null;
+          set.lastErrorAt = null;
+        }
+      }
+      const [row] = await db
+        .update(schema.monitorInventory)
+        .set(set)
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId),
+          sql`date_trunc('milliseconds', ${schema.monitorInventory.updatedAt}) = ${attempt.expectedUpdatedAt.toISOString()}::timestamptz`,
+          or(isNull(schema.monitorInventory.lastAttemptAt), lte(schema.monitorInventory.lastAttemptAt, attempt.at))))
+        .returning();
+      return row ?? null;
+    },
+    async claimDueInventories(limit) {
+      const t = schema.monitorInventory;
+      return db
+        .update(t)
+        .set({ nextRefreshAt: sql`now() + make_interval(secs => ${t.refreshIntervalSec})` })
+        .where(inArray(t.id, sql`(select id from monitor_inventory where refresh_enabled = true and (next_refresh_at is null or next_refresh_at <= now()) order by next_refresh_at nulls first limit ${limit} for update skip locked)`))
+        .returning();
+    },
+    async applyInventory(orgId, projectId, inventoryId, input) {
+      try {
+        return await db.transaction(async (tx) => {
+          // Every path that can raise the workspace active-monitor count shares this lock.
+          await monitorCapLock(tx, orgId);
+          const [inventory] = await tx.select().from(schema.monitorInventory)
+            .where(and(eq(schema.monitorInventory.id, inventoryId), eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId)))
+            .for("update");
+          if (!inventory) return { status: "not_found" } as InventoryApplyResult;
+          // Serialize overlapping syncs of this inventory's source namespace before comparing state.
+          const current = await tx.select().from(schema.monitor)
+            .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source)))
+            .for("update");
+          const actualState = await input.stateHash(current);
+          const claim = input.refreshClaim;
+          if (inventory.source !== input.source || inventory.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()
+            || (claim && (!inventory.refreshEnabled || inventory.nextRefreshAt?.getTime() !== claim.nextRefreshAt?.getTime()
+              || inventory.lastSyncedAt?.getTime() !== claim.lastSyncedAt?.getTime()))
+            || actualState !== input.expectedStateHash) return { status: "stale", stateHash: actualState } as InventoryApplyResult;
+          const bySourceId = new Map(current.map((m) => [(m.importSourceId ?? "").trim(), m] as const));
+          const byId = new Map(current.map((m) => [m.id, m] as const));
+          for (const u of input.update) {
+            const hit = bySourceId.get(u.sourceId.trim());
+            if (!hit || hit.id !== u.id) throw new InventoryApplyAbort({ status: "stale", stateHash: actualState });
+          }
+          for (const r of input.remove) {
+            const hit = byId.get(r.id);
+            if (!hit || (hit.importSourceId ?? "").trim() !== r.sourceId.trim()) throw new InventoryApplyAbort({ status: "stale", stateHash: actualState });
+          }
+          for (const c of input.create) {
+            if (bySourceId.has(c.sourceId.trim())) throw new InventoryApplyAbort({ status: "conflict", sourceId: c.sourceId });
+          }
+          if (input.maxActive !== null && input.create.length) {
+            const active = await countedMonitors(tx, orgId);
+            const removalIds = input.remove.map((r) => r.id);
+            const servers = removalIds.length
+              ? await tx.select({ monitorId: schema.server.monitorId }).from(schema.server)
+                .where(and(eq(schema.server.organizationId, orgId), inArray(schema.server.monitorId, removalIds)))
+              : [];
+            const serverIds = new Set(servers.map((r) => r.monitorId));
+            const removedActive = input.remove.filter((r) => {
+              const m = byId.get(r.id);
+              return m && m.status !== "paused" && !serverIds.has(m.id);
+            }).length;
+            if (active - removedActive + input.create.length > input.maxActive) {
+              return { status: "limit", limit: { active, max: input.maxActive }, requested: input.create.length } as InventoryApplyResult;
+            }
+          }
+          const at = new Date();
+          for (const r of input.remove) {
+            const closed = await tx.update(schema.incident).set({ status: "resolved", resolvedAt: at })
+              .where(and(eq(schema.incident.monitorId, r.id), isNull(schema.incident.resolvedAt)))
+              .returning({ id: schema.incident.id });
+            if (closed.length) await tx.insert(schema.incidentUpdate).values(closed.map((inc) => ({ incidentId: inc.id, status: "resolved" as const, body: "The monitor was deleted." })));
+            await tx.delete(schema.server).where(eq(schema.server.monitorId, r.id));
+            await tx.delete(schema.monitor).where(eq(schema.monitor.id, r.id));
+          }
+          for (const u of input.update) {
+            const updated = await applyMonitorPatch(tx, orgId, u.id, null, u.patch);
+            if (!updated) throw new InventoryApplyAbort({ status: "stale", stateHash: actualState });
+          }
+          if (input.create.length) {
+            const inserted = await tx.insert(schema.monitor)
+              .values(input.create.map((c) => ({ ...c.input, organizationId: orgId, projectId, importSource: input.source, importSourceId: c.sourceId })))
+              .onConflictDoNothing({ target: [schema.monitor.organizationId, schema.monitor.projectId, schema.monitor.importSource, schema.monitor.importSourceId] })
+              .returning({ id: schema.monitor.id, sourceId: schema.monitor.importSourceId });
+            if (inserted.length !== input.create.length) {
+              const made = new Set(inserted.map((r) => (r.sourceId ?? "").trim()));
+              const missing = input.create.find((c) => !made.has(c.sourceId.trim()));
+              throw new InventoryApplyAbort({ status: "conflict", sourceId: missing?.sourceId ?? input.create[0].sourceId });
+            }
+          }
+          await tx.update(schema.monitorInventory).set({
+            lastAttemptAt: at, lastFetchedAt: at, lastSyncedAt: at, lastError: null, lastErrorAt: null,
+          }).where(eq(schema.monitorInventory.id, inventoryId));
+          return { status: "applied", created: input.create.length, updated: input.update.length, removed: input.remove.length } as InventoryApplyResult;
+        });
+      } catch (e) {
+        if (e instanceof InventoryApplyAbort) return e.result;
+        throw e;
+      }
     },
     async updateMonitor(orgId, id, scope, patch) {
       const row = await db.transaction(async (tx) => applyMonitorPatch(tx, orgId, id, scope, patch));
@@ -2027,15 +2230,17 @@ export function createRepo(db: DbExecutor): Repo {
     },
     async pendingHousekeeping() {
       // Supersets of what the claim queries below select, each answered from an index, so an idle tick costs one round trip.
-      const [row] = await db.execute<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; alert_groups: boolean }>(sql`select
+      const [row] = await db.execute<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; alert_groups: boolean; inventories: boolean }>(sql`select
         exists (select 1 from mcp_alert_outbox where status in ('pending', 'leased')) as mcp_alerts,
         exists (select 1 from alert_delivery where status in ('pending', 'sending'))
           or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= now()) as deliveries,
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
           and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups,
         exists (select 1 from alert_group where status = 'active'
-          and (next_update_at <= now() or next_repeat_at <= now() or ${groupOutOfStep})) as alert_groups`);
-      return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, alertGroups: row.alert_groups };
+          and (next_update_at <= now() or next_repeat_at <= now() or ${groupOutOfStep})) as alert_groups,
+        exists (select 1 from monitor_inventory where refresh_enabled = true
+          and (next_refresh_at is null or next_refresh_at <= now())) as inventories`);
+      return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, alertGroups: row.alert_groups, inventories: row.inventories };
     },
     async endStuckWork(o) {
       // Only sessions of this role, database and application name; pg_terminate_backend runs on the filtered rows alone.

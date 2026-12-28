@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { configureProbes } from "./probes";
 import { resetSelfCheck } from "@openuptime/kit/selfcheck";
 import { unmetered, type Entitlements } from "./entitlements";
-import { MESSAGE_SIZE, checkOne, diagnosticsOf, resolveIncident, nextAfter, processCheckMessage, runDueChecks, slotOf, type CheckMessage } from "./scheduler";
+import { MESSAGE_SIZE, checkOne, diagnosticsOf, resolveIncident, nextAfter, oneAtATime, processCheckMessage, runDueChecks, slotOf, type CheckMessage } from "./scheduler";
 import { setPingRunner } from "./ping";
 
 describe("runDueChecks", () => {
@@ -35,7 +35,7 @@ describe("runDueChecks", () => {
 
 describe("housekeeping", () => {
   /** A repo with nothing due to check, recording which housekeeping claims the tick made. */
-  function idleRepo(pending: (() => Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean }>) | undefined) {
+  function idleRepo(pending: (() => Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; inventories?: boolean }>) | undefined) {
     const called: string[] = [];
     const record = <T,>(name: string, value: T) => async () => (called.push(name), value);
     const repo = {
@@ -65,6 +65,35 @@ describe("housekeeping", () => {
     const deliveries = idleRepo(async () => ({ mcpAlerts: false, deliveries: true, followUps: false }));
     await runDueChecks(deliveries.repo);
     expect(deliveries.called).toEqual(["sweep", "retry"]);
+  });
+
+  it("finishes the tick while an inventory refresh beside it is still running, and never runs two", async () => {
+    const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false, inventories: true }));
+    let release: (rows: never[]) => void = () => {};
+    const claim = vi.fn(() => new Promise<never[]>((resolve) => { release = resolve; }));
+    (repo as unknown as { claimDueInventories: typeof claim }).claimDueInventories = claim;
+    const background = oneAtATime();
+    await runDueChecks(repo, undefined, unmetered, { background });
+    await runDueChecks(repo, undefined, unmetered, { background });
+    expect(claim).toHaveBeenCalledTimes(1);
+    release([]);
+    await vi.waitFor(async () => {
+      await runDueChecks(repo, undefined, unmetered, { background });
+      expect(claim).toHaveBeenCalledTimes(2);
+    });
+    release([]);
+  });
+
+  it("waits for the inventory refresh when the tick is all that keeps the process alive", async () => {
+    const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false, inventories: true }));
+    let finished = false;
+    (repo as unknown as { claimDueInventories: () => Promise<never[]> }).claimDueInventories = async () => {
+      await new Promise((r) => setTimeout(r, 20));
+      finished = true;
+      return [];
+    };
+    await runDueChecks(repo);
+    expect(finished).toBe(true);
   });
 
   it("runs every step when the check is missing or fails", async () => {

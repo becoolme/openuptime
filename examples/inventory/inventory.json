@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "services": [
+    {
+      "id": "checkout",
+      "name": "Checkout",
+      "target": "https://checkout.example.com/health",
+      "intervalSec": 60,
+      "expectedStatus": 200,
+      "keyword": "ok",
+      "tags": ["production"]
+    },
+    {
+      "id": "catalog",
+      "name": "Catalog",
+      "target": "https://catalog.example.com/health",
+      "intervalSec": 120,
+      "headers": { "Authorization": "Bearer YOUR_CATALOG_TOKEN" }
+    }
+  ]
+}

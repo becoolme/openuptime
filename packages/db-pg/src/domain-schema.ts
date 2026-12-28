@@ -154,6 +154,39 @@ export const monitor = pgTable(
 );
 
 /**
+ * A bounded HTTPS JSON inventory of HTTP monitors. Each connection owns a dedicated source namespace in its project;
+ * its monitors keep their usual import source/id identity. Periodic refresh only adds rows or edits fields the
+ * inventory supplies, never removes anything.
+ */
+export const monitorInventory = pgTable(
+  "monitor_inventory",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: requiredProjectRef(),
+    source: text("source").notNull(),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    headers: jsonb("headers").$type<Record<string, string>>().notNull().default({}),
+    refreshEnabled: boolean("refresh_enabled").notNull().default(false),
+    refreshIntervalSec: integer("refresh_interval_sec").notNull().default(3600),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    lastFetchedAt: timestamp("last_fetched_at", { withTimezone: true }),
+    lastSyncedAt: timestamp("last_synced_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    lastErrorAt: timestamp("last_error_at", { withTimezone: true }),
+    nextRefreshAt: timestamp("next_refresh_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("monitor_inventory_source_unique").on(t.organizationId, t.projectId, t.source),
+    index("monitor_inventory_refresh_idx").on(t.nextRefreshAt).where(sql`${t.refreshEnabled} = true`),
+    foreignKey({ name: "monitor_inventory_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/**
  * One OAuth refresh at a time per MCP monitor, without holding a database connection during the token request.
  * A row is a lease: whoever inserted it (or replaced an expired one) may refresh until `leaseUntil`.
  */

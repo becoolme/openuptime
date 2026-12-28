@@ -15,7 +15,7 @@ import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
 import { community, runPeriodic, type Edition } from "./edition";
 import type { Bindings } from "./env";
-import { processCheckMessage, runDueChecks } from "./scheduler";
+import { oneAtATime, processCheckMessage, runDueChecks } from "./scheduler";
 import { createInProcessQueue } from "./node-queue";
 
 /**
@@ -142,11 +142,12 @@ server.listen(port, () => log.info("listening", { port, origin: env.WEB_ORIGIN }
 expectSchedulerTicks();
 const TICK_STUCK_MS = 5 * 60_000;
 let tickStartedAt = 0; // 0 = no tick running
+const background = oneAtATime(); // slow work beside the tick, so it neither delays checks nor trips the watchdog
 const tick = setInterval(async () => {
   if (tickStartedAt) return; // a long tick must not overlap the next one
   tickStartedAt = Date.now();
   try {
-    await runDueChecks(database.repo, queue, entitlements);
+    await runDueChecks(database.repo, queue, entitlements, { background });
     await runPeriodic(edition, { database, env: env as never });
   } catch (e) {
     log.error("scheduler tick failed", { err: e });
