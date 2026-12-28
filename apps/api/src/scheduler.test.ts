@@ -207,6 +207,23 @@ describe("housekeeping", () => {
     expect(claims).toEqual({ retry: 3, reminders: 3, escalations: 3 });
   });
 
+  it("leaves a failed purge leased instead of making it due on the next tick", async () => {
+    const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false }));
+    const finished: boolean[] = [];
+    Object.assign(repo, {
+      claimPeriodicWork: async () => true,
+      finishPeriodicWork: async (_key: string, ok: boolean) => void finished.push(ok),
+      purgeExpired: async () => { throw new Error("canceling statement due to statement timeout"); },
+    });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      await runDueChecks(repo);
+      expect(finished).toEqual([]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("leases the purge on any minute and finishes the lease with its result", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {

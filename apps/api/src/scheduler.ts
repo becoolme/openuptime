@@ -139,12 +139,9 @@ async function drainBatch(run: (limit: number) => Promise<number>, limit: number
 }
 
 async function runPurge(repo: Repo) {
-  try {
-    await repo.purgeExpired();
-  } catch (e) {
-    await repo.finishPeriodicWork(PURGE_WORK, false).catch((finishError) => log.error("could not make housekeeping purge due again", { err: finishError }));
-    throw e;
-  }
+  // A failed purge keeps its lease, so it runs again when that ends. Making it due at once would repeat a purge that
+  // cannot finish, such as one that hits the statement timeout, on every tick.
+  await repo.purgeExpired();
   await repo.finishPeriodicWork(PURGE_WORK, true);
 }
 
