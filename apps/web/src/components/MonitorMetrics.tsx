@@ -1,0 +1,127 @@
+import { useEffect, useRef, useState } from "react";
+import { api, type MonitorMetric, type MonitorMetricHistory, type MonitorMetricPoint } from "../lib/api";
+import { t } from "../lib/i18n";
+import { pollWhileVisible } from "../lib/poll";
+import { fmtDateTime, fmtTime } from "../lib/time";
+import Segmented from "@openuptime/ui/segmented";
+
+const RANGES: { value: 1 | 7 | 30; label: string }[] = [{ value: 1, label: "24h" }, { value: 7, label: "7d" }, { value: 30, label: "30d" }];
+const COLORS = ["c1", "c2", "c3", "c4", "c5"];
+
+const number = (value: number) => Number.isInteger(value) ? String(value) : String(Number(value.toFixed(4)));
+const shown = (value: number, unit?: string) => `${number(value)}${unit ? (/^[%‰°]/.test(unit) ? unit : ` ${unit}`) : ""}`;
+
+type RegionPoints = { region: string; points: MonitorMetricPoint[]; color: string };
+
+function MetricChart({ metric, history, from, to, intervalSec, regionName }: { metric: MonitorMetric; history: MonitorMetricHistory; from: number; to: number; intervalSec: number; regionName: (id: string) => string }) {
+  const W = 600, H = 150;
+  const ref = useRef<SVGSVGElement>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const byRegion = new Map<string, MonitorMetricPoint[]>();
+  for (const point of history.points) byRegion.set(point.region, [...(byRegion.get(point.region) ?? []), point]);
+  const series: RegionPoints[] = [...byRegion.entries()].sort(([a], [b]) => a.localeCompare(b))
+    .map(([region, points], i) => ({ region, points, color: COLORS[i % COLORS.length] }));
+  const numbers = history.points.flatMap(point => {
+    const value = point.values?.[metric.path];
+    return typeof value === "number" && Number.isFinite(value) ? [value] : [];
+  });
+  const limits = [metric.above?.threshold, metric.below?.threshold].filter((value): value is number => typeof value === "number");
+  const all = [...numbers, ...limits];
+  let bottom = all.length ? Math.min(...all) : 0;
+  let top = all.length ? Math.max(...all) : 1;
+  if (top === bottom) { const pad = Math.abs(top) * 0.1 || 1; top += pad; bottom -= pad; }
+  else { const pad = (top - bottom) * 0.08; top += pad; bottom -= pad; }
+  const x = (time: number) => ((time - from) / Math.max(1, to - from)) * W;
+  const y = (value: number) => H - ((Math.min(top, Math.max(bottom, value)) - bottom) / (top - bottom)) * (H - 4) - 2;
+  const path = (region: RegionPoints) => {
+    let d = "";
+    let previous = 0;
+    for (const point of region.points) {
+      const value = point.values?.[metric.path];
+      const time = new Date(point.checkedAt).getTime();
+      if (typeof value !== "number" || !Number.isFinite(value)) { previous = 0; continue; }
+      const gap = !previous || time - previous > Math.max(1, intervalSec) * 2500;
+      d += `${gap ? "M" : "L"}${x(time).toFixed(1)},${y(value).toFixed(1)}`;
+      previous = time;
+    }
+    return d;
+  };
+  const times = [...new Set(history.points.map(point => new Date(point.checkedAt).getTime()))].sort((a, b) => a - b);
+  const onMove = (event: React.MouseEvent) => {
+    const box = ref.current?.getBoundingClientRect();
+    if (!box || !times.length) return;
+    const at = from + ((event.clientX - box.left) / box.width) * (to - from);
+    let best = 0;
+    times.forEach((time, i) => { if (Math.abs(time - at) < Math.abs(times[best] - at)) best = i; });
+    setHover(best);
+  };
+  const at = hover == null ? null : times[hover];
+  const near = (region: RegionPoints) => at == null ? null : region.points.find(point => new Date(point.checkedAt).getTime() === at) ?? null;
+  const latest = (region: RegionPoints) => region.points[region.points.length - 1];
+  const reading = (region: RegionPoints) => {
+    const point = at != null ? near(region) : latest(region);
+    const value = point?.values?.[metric.path];
+    return typeof value === "number" ? shown(value, metric.unit) : "—";
+  };
+  return (
+    <div className="card cc srv-chart">
+      <div className="srv-chart-h">
+        <h4 style={{ textTransform: "none" }}>{metric.name}</h4>
+        <div className="srv-legend">
+          {series.map(region => <span key={region.region}><i className={region.color} />{regionName(region.region)} <b className="mono">{reading(region)}</b></span>)}
+        </div>
+      </div>
+      {(metric.above || metric.below) && (
+        <div className="srv-chart-notes">
+          {metric.above && <span>{t("At or above {threshold} for {n} readings; recovers after {m} below").replace("{threshold}", shown(metric.above.threshold, metric.unit)).replace("{n}", String(metric.above.consecutive)).replace("{m}", String(metric.above.recovery))}</span>}
+          {metric.below && <span>{t("At or below {threshold} for {n} readings; recovers after {m} above").replace("{threshold}", shown(metric.below.threshold, metric.unit)).replace("{n}", String(metric.below.consecutive)).replace("{m}", String(metric.below.recovery))}</span>}
+        </div>
+      )}
+      {numbers.length === 0 ? <div className="srv-chart-empty faint">{t("No numeric readings in this range")}</div> : (
+        <div className="srv-plot">
+          <svg ref={ref} viewBox={`0 0 ${W} ${H}`} preserveAspectRatio="none" onMouseMove={onMove} onMouseLeave={() => setHover(null)} role="img" aria-label={metric.name}>
+            {[0.25, 0.5, 0.75].map(f => <line key={f} x1={0} x2={W} y1={H * f} y2={H * f} className="grid" vectorEffect="non-scaling-stroke" />)}
+            {metric.above && <line x1={0} x2={W} y1={y(metric.above.threshold)} y2={y(metric.above.threshold)} className="cursor" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />}
+            {metric.below && <line x1={0} x2={W} y1={y(metric.below.threshold)} y2={y(metric.below.threshold)} className="cursor" strokeDasharray="5 4" vectorEffect="non-scaling-stroke" />}
+            {series.map(region => <path key={region.region} d={path(region)} className={`ln ${region.color}`} vectorEffect="non-scaling-stroke" />)}
+            {at != null && <line x1={x(at)} x2={x(at)} y1={0} y2={H} className="cursor" vectorEffect="non-scaling-stroke" />}
+          </svg>
+          <span className="srv-top faint mono">{shown(top, metric.unit)}</span>
+          {at != null && <span className="srv-at faint mono">{fmtDateTime(new Date(at).toISOString())}</span>}
+        </div>
+      )}
+      <div className="ax"><span>{fmtTime(from)}</span><span>{fmtTime(to)}</span></div>
+    </div>
+  );
+}
+
+/** Per-region history of the numeric fields an HTTP monitor reads from its check response. */
+export default function MonitorMetrics({ id, metrics, intervalSec, regionName }: { id: string; metrics: MonitorMetric[]; intervalSec: number; regionName: (id: string) => string }) {
+  const [range, setRange] = useState<1 | 7 | 30>(1);
+  const [history, setHistory] = useState<MonitorMetricHistory | null>(null);
+  const [err, setErr] = useState("");
+  useEffect(() => {
+    let live = true;
+    const load = () => api.metricHistory(id, range).then(value => { if (live) { setHistory(value); setErr(""); } })
+      .catch(error => { if (live) setErr((error as Error).message); });
+    load();
+    const stop = pollWhileVisible(load, 60_000);
+    return () => { live = false; stop(); };
+  }, [id, range]);
+  if (!metrics.length) return null;
+  const to = Date.now();
+  const from = to - range * 86_400_000;
+  return (
+    <>
+      <div className="tool" style={{ marginTop: 18 }}>
+        <h3 style={{ margin: 0 }}>{t("Metric readings")}</h3>
+        <Segmented label={t("Time range")} value={range} onChange={setRange} options={RANGES.map(item => ({ value: item.value, label: item.label }))} />
+      </div>
+      {err && <p className="err" role="alert">{err}</p>}
+      {history?.truncated && <p className="muted">{t("Showing the most recent readings in this range.")}</p>}
+      <div className="srv-charts">
+        {metrics.map(metric => <MetricChart key={metric.path} metric={metric} history={history ?? { points: [], truncated: false }} from={from} to={to} intervalSec={intervalSec} regionName={regionName} />)}
+      </div>
+    </>
+  );
+}

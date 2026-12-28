@@ -1,6 +1,6 @@
 import { log } from "@openuptime/kit/logger";
 import { inc } from "./metrics";
-import { INBOUND_SOURCES, type InboundAlertState, type InboundSource, MAX_REMINDERS, type AlertChannel, type AlertDelivery, type AlertGroupClaim, type AlertGroupFlushPlan, type GroupedIncident, type ProjectAlerting, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
+import { INBOUND_SOURCES, type InboundAlertState, type InboundSource, MAX_REMINDERS, type AlertChannel, type AlertDelivery, type AlertGroupClaim, type AlertGroupFlushPlan, type GroupedIncident, type ProjectAlerting, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask, type McpAlertEvent } from "@openuptime/repo";
 import { sendNoticePush, sendPush } from "./apns";
 import { isWebDevice, sendWebNotice, sendWebPush } from "./webpush";
 import { actionEmail, appUrl, sendEmail } from "./email";
@@ -1018,6 +1018,14 @@ export async function deliverNotice(c: { type: string; name?: string; config: un
           kind: n.kind, status: "up", message: text, incident: null, monitor: n.monitor,
           url: n.url, payload: { kind: n.kind, monitor: n.monitor, ...n.data },
         }, n.deliveryId ?? crypto.randomUUID());
+      } else if (n.kind === "monitor.metric" || n.kind === "monitor.metric.recovered") {
+        if (!cfg.url) throw new Skipped("skipped: the channel has no webhook URL");
+        if (!webhookWants(c.config as Record<string, unknown>, n.kind)) throw new Skipped(`skipped: the channel does not take ${n.kind} alerts`);
+        const monitor = { name: n.monitor.name, target: n.monitor.target };
+        await postWebhook(c.config as Record<string, unknown>, {
+          kind: n.kind, status: n.resolves ? "up" : "degraded", message: text, incident: null, monitor,
+          url: n.url, payload: { kind: n.kind, monitor, ...n.data },
+        }, n.deliveryId ?? crypto.randomUUID());
       } else if (n.kind === "server.resource" || n.kind === "server.resource.recovered") {
         if (!cfg.url) throw new Skipped("skipped: the channel has no webhook URL");
         if (!webhookWants(c.config as Record<string, unknown>, n.kind)) throw new Skipped(`skipped: the channel does not take ${n.kind} alerts`);
@@ -1480,6 +1488,30 @@ export async function mcpSubscriberRecipient(token: string): Promise<string> {
 
 /** One already-leased durable task. Throws on transient errors so the task remains retriable. */
 export async function deliverMcpAlertTask(repo: Repo, task: DurableAlertTask, entitlements: Entitlements, pushed: PushedDevices = new Map()) {
+  if (task.event.kind === "monitor.metric" || task.event.kind === "monitor.metric.recovered") {
+    if (!task.channelId) throw new Skipped("skipped: metric alerts only notify workspace channels");
+    const channels = await repo.channelsToAlert(task.organizationId, { channelIds: [task.channelId], projectId: task.event.monitor.projectId, withDisabled: true });
+    const channel = channels.find(channel => channel.id === task.channelId);
+    if (!channel?.enabled) throw new Skipped("skipped: channel removed or disabled");
+    if (entitlements.allowAlertChannel && await entitlements.allowAlertChannel(task.organizationId, {
+      projectId: task.event.monitor.projectId, monitorId: task.monitorId, incidentId: null,
+      kind: task.event.kind, at: task.createdAt, channelId: channel.id,
+    }) !== true) throw new Skipped("skipped: not selected by alert routing policy");
+    if (channel.type === "email") {
+      if (task.quotaDecision === "denied") throw new Skipped(SKIPPED);
+      if (task.quotaDecision !== "granted") {
+        if (!(await repo.markMcpAlertQuota(task.id, task.leaseToken))) throw new Error("Alert lease lost");
+        const decision = (await withinEmails(entitlements, task.organizationId, [task])).skipped ? "denied" : "granted";
+        if (!(await repo.settleMcpAlertQuota(task.id, task.leaseToken, decision))) throw new Error("Quota decision not persisted");
+        if (decision === "denied") throw new Skipped(SKIPPED);
+      }
+    }
+    if (!(await repo.renewMcpAlertLease(task.id, task.leaseToken))) throw new Error("Alert lease lost");
+    const { metricAlertNotice } = await import("./monitor-metrics");
+    const lang = await languageFor(repo, channel);
+    await deliverNotice(channel, metricAlertNotice(task.event, task.id), lang, repo, pushed);
+    return;
+  }
   if (task.event.kind === "monitor.changed") {
     if (!task.channelId) throw new Skipped("skipped: field changes only notify workspace channels");
     const channels = await repo.channelsToAlert(task.organizationId, { channelIds: [task.channelId], projectId: task.event.monitor.projectId, withDisabled: true });
@@ -1504,13 +1536,14 @@ export async function deliverMcpAlertTask(repo: Repo, task: DurableAlertTask, en
     await deliverNotice(channel, fieldChangeNotice(task.event, task.id, lang), lang, repo, pushed);
     return;
   }
-  const current = await repo.incidentDetail(task.organizationId, task.event.incident.id, null);
+  const incidentEvent = task.event as McpAlertEvent;
+  const current = await repo.incidentDetail(task.organizationId, incidentEvent.incident.id, null);
   if (!current) throw new Skipped("skipped: incident removed");
-  if ((task.event.kind === "incident.opened" && current.incident.resolvedAt) || (task.event.kind === "incident.resolved" && !current.incident.resolvedAt)) throw new Skipped("skipped: incident changed before delivery");
-  const ev = await withProject(repo, task.organizationId, { ...task.event, incident: {
-    ...task.event.incident,
-    startedAt: task.event.incident.startedAt ? new Date(task.event.incident.startedAt) : undefined,
-    resolvedAt: task.event.incident.resolvedAt ? new Date(task.event.incident.resolvedAt) : null,
+  if ((incidentEvent.kind === "incident.opened" && current.incident.resolvedAt) || (incidentEvent.kind === "incident.resolved" && !current.incident.resolvedAt)) throw new Skipped("skipped: incident changed before delivery");
+  const ev = await withProject(repo, task.organizationId, { ...incidentEvent, incident: {
+    ...incidentEvent.incident,
+    startedAt: incidentEvent.incident.startedAt ? new Date(incidentEvent.incident.startedAt) : undefined,
+    resolvedAt: incidentEvent.incident.resolvedAt ? new Date(incidentEvent.incident.resolvedAt) : null,
   } });
   const meter = async () => {
     if (task.quotaDecision === "denied") throw new Skipped(SKIPPED);

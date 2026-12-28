@@ -324,5 +324,13 @@ export const migrations = [
       "ALTER TABLE `workspace_setting` ADD `grouping_update_min` integer DEFAULT 5 NOT NULL;",
       "ALTER TABLE `workspace_setting` ADD `grouping_repeat_min` integer;"
     ]
+  },
+  {
+    "tag": "0004_polite_gressill",
+    "statements": [
+      "ALTER TABLE `check_result` ADD `metrics` text;",
+      "ALTER TABLE `monitor` ADD `metrics` text DEFAULT '[]' NOT NULL;",
+      "ALTER TABLE `monitor` ADD `metric_states` text;"
+    ]
   }
 ] as const;

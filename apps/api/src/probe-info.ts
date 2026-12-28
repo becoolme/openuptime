@@ -6,6 +6,7 @@ import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, needsAssertV2 } from
 import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
 import { ICMP_PING_CAPABILITY } from "./ping";
 import { MCP_MONITOR_CAPABILITY } from "./probe-protocol";
+import { MONITOR_METRICS_CAPABILITY } from "./monitor-metric-schema";
 import { STATUS_SPEC_CAPABILITY } from "./status-spec";
 
 /** What a probe says about itself, and what a check needs of it. Shared by the scheduler and the health view. */
@@ -27,7 +28,7 @@ export function parseProbeAdvertisement(value: unknown): ProbeAdvertisement | nu
 
 export type CapabilityNeed = { capability: string; reason: string };
 
-export type CapabilityInput = Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "apiFlow">;
+export type CapabilityInput = Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "metrics" | "apiFlow">;
 
 /** What a probe must advertise before it can run this check, with the concise reason an operator sees when it cannot. */
 export function capabilityNeeds(input: CapabilityInput): CapabilityNeed[] {
@@ -36,6 +37,7 @@ export function capabilityNeeds(input: CapabilityInput): CapabilityNeed[] {
   if (input.type === "http" && (input.requestBody || !["GET", "HEAD", "POST"].includes(input.method))) needs.push({ capability: HTTP_REQUEST_CAPABILITY, reason: "Probe upgrade required for HTTP request bodies and methods" });
   if (input.type === "http" && input.changePaths?.includes("$")) needs.push({ capability: BODY_CHANGES_CAPABILITY, reason: "Probe upgrade required for whole-response change alerts" });
   if (input.type === "http" && input.changePaths?.length) needs.push({ capability: FIELD_CHANGES_CAPABILITY, reason: "Probe upgrade required for field change alerts" });
+  if (input.type === "http" && input.metrics?.length) needs.push({ capability: MONITOR_METRICS_CAPABILITY, reason: "Probe upgrade required for numeric metric readings" });
   if (input.type === "http" && input.jsonAssertions?.length) needs.push({ capability: JSON_ASSERT_CAPABILITY, reason: "Probe upgrade required for JSON assertions" });
   if (input.type === "http" && input.jsonAssertions?.some(needsAssertV2)) needs.push({ capability: JSON_ASSERT_V2_CAPABILITY, reason: "Probe upgrade required for typed JSON assertions and assertions limited to a status" });
   if (input.type === "http" && input.acceptedStatuses) needs.push({ capability: STATUS_SPEC_CAPABILITY, reason: "Probe upgrade required for status lists and ranges" });

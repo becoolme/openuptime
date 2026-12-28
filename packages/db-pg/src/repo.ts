@@ -7,6 +7,7 @@ import {
   FIELD_CHANGE_HISTORY_RETENTION_DAYS,
   MAX_REMINDERS,
   NO_FOLLOW_UPS,
+  pruneMetricStates,
   type ProjectAlerting,
   type AlertGroup,
   type AlertGroupClaim,
@@ -34,6 +35,7 @@ import {
   type DurableAlertTask,
   type NewMcpAlertTask,
   type NewFieldAlertTask,
+  type NewMetricAlertTask,
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
@@ -90,7 +92,7 @@ const notMcpOutbox = sql`not exists (select 1 from mcp_alert_outbox q where q.id
 const phaseSec = sql`mod(('x' || substr(md5(${schema.monitor.id}::text), 1, 8))::bit(32)::bigint, ${schema.monitor.intervalSec})`;
 
 /** Legacy MCP and independent HTTP notifications share recipient leases, quotas and retry history. */
-async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldAlertTask)[]) {
+async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldAlertTask | NewMetricAlertTask)[]) {
   if (!tasks.length) return;
   // Deterministic IDs make retries idempotent without serializing thousands of subscriber inserts.
   const pending = await Promise.all(tasks.map(async task => ({ ...task, id: await mcpTaskId(task.eventKey, task.recipient) })));
@@ -107,7 +109,7 @@ async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldA
         const channel = found?.orgId === task.organizationId ? found : undefined;
         return { id: task.id, organizationId: task.organizationId, projectId: task.event.monitor.projectId, channelId: task.channelId,
           channelName: channel?.name ?? (task.channelId ? "Removed channel" : "Status page subscriber"), channelType: channel?.type ?? "email",
-          kind: task.event.kind, incidentId: task.event.kind === "monitor.changed" ? null : task.event.incident.id, monitorName: task.event.monitor.name, ok: false, status: "pending" as const, attempts: 0 };
+          kind: task.event.kind, incidentId: "incident" in task.event ? task.event.incident.id : null, monitorName: task.event.monitor.name, ok: false, status: "pending" as const, attempts: 0 };
       })).onConflictDoNothing({ target: schema.alertDelivery.id });
       await tx.insert(schema.mcpAlertOutbox).values(batch.map(task => ({ ...task, deliveryId: task.id })))
         .onConflictDoNothing({ target: [schema.mcpAlertOutbox.eventKey, schema.mcpAlertOutbox.recipient] });
@@ -359,7 +361,7 @@ export function createRepo(db: DbExecutor): Repo {
       delete effective.status;
       delete effective.nextCheckAt;
     }
-    const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
+    const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "metrics", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
     const comparable = (key: string, value: unknown) => JSON.stringify(
       key === "regions" && Array.isArray(value) ? [...value].sort()
         : key === "mcpConfig" ? comparableMcpConfig(value as import("@openuptime/repo").McpConfig | null | undefined) : value,
@@ -379,7 +381,11 @@ export function createRepo(db: DbExecutor): Repo {
     // baseline, so a change made while paused is still reported on the first check after resuming.
     const resetFieldBaseline = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key)
       && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
-    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null, changeHistorySince: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+    const resetMetricStates = Object.entries(effective).some(([key, value]) => ["type", "target", "method", "requestBody", "headers", "apiFlow"].includes(key)
+      && comparable(key, value) !== comparable(key, current[key as keyof typeof current]));
+    const metricStates = resetMetricStates ? null : effective.metrics !== undefined || effective.regions !== undefined
+      ? pruneMetricStates(current.metricStates, effective.metrics ?? current.metrics, effective.regions ?? current.regions) : undefined;
+    const [row] = await tx.update(schema.monitor).set({ ...effective, ...(metricStates !== undefined ? { metricStates } : {}), ...(resetMcpBaseline ? { mcpBaseline: null } : {}), ...(resetMcpObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(resetFieldBaseline ? { changeBaseline: null, changeHistorySince: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
       .where(eq(schema.monitor.id, id)).returning();
     if (changed) {
       const at = await coverageTime(tx, id);
@@ -1146,8 +1152,8 @@ export function createRepo(db: DbExecutor): Repo {
       const latency = r.latencyMs ?? null;
       await db.execute(sql`
         with result as (
-          insert into check_result (monitor_id, region, ok, status_code, latency_ms, error, mcp)
-          values (${r.monitorId}, ${r.region ?? "auto"}, ${r.ok}, ${r.statusCode ?? null}, ${latency}, ${r.error ?? null}, ${r.mcp == null ? null : JSON.stringify(r.mcp)}::jsonb)
+          insert into check_result (monitor_id, region, ok, status_code, latency_ms, error, mcp, metrics)
+          values (${r.monitorId}, ${r.region ?? "auto"}, ${r.ok}, ${r.statusCode ?? null}, ${latency}, ${r.error ?? null}, ${r.mcp == null ? null : JSON.stringify(r.mcp)}::jsonb, ${r.metrics == null ? null : JSON.stringify(r.metrics)}::jsonb)
         )
         insert into check_rollup (monitor_id, bucket, total, ok, latency_sum, latency_n)
         values (${r.monitorId}, date_trunc('hour', now()), 1, ${r.ok ? 1 : 0}, ${latency ?? 0}, ${latency == null ? 0 : 1})
@@ -1219,7 +1225,7 @@ export function createRepo(db: DbExecutor): Repo {
     async recordRegionResults(monitorId, results, summary) {
       if (!results.length) return;
       await db.insert(schema.checkResult).values(
-        results.map((r) => ({ monitorId, region: r.region, ok: r.ok, statusCode: r.statusCode, latencyMs: r.latencyMs, error: r.error })),
+        results.map((r) => ({ monitorId, region: r.region, ok: r.ok, statusCode: r.statusCode, latencyMs: r.latencyMs, error: r.error, metrics: r.metricValues ?? null })),
       );
       await foldIntoRollup(monitorId, summary.ok, summary.latencyMs ?? null);
     },
@@ -1402,6 +1408,23 @@ export function createRepo(db: DbExecutor): Repo {
       return { results: results as McpCheckHistory[], metrics, changes: changed.map(row => ({ id: row.id, checkedAt: row.checkedAt,
         severity: row.mcp?.changes.length || row.mcp?.drift?.some(d => d.severity === "breaking") ? "breaking" : row.mcp?.drift?.some(d => d.severity === "warning") ? "warning" : "info",
         changes: row.mcp?.changes ?? [], drift: row.mcp?.drift ?? [] })) } satisfies McpHistory;
+    },
+    async metricHistory(orgId, id, scope, options = {}) {
+      const [owned] = await db.select({ id: schema.monitor.id, type: schema.monitor.type }).from(schema.monitor).where(and(eq(schema.monitor.id, id),
+        eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId)));
+      if (!owned || owned.type !== "http") return null;
+      const days = options.days === 30 ? 30 : options.days === 7 ? 7 : 1;
+      const [setting] = await db.select({ days: schema.workspaceSetting.checkRetentionDays }).from(schema.workspaceSetting)
+        .where(eq(schema.workspaceSetting.organizationId, orgId));
+      const retentionDays = setting?.days ?? DEFAULT_CHECK_RETENTION_DAYS;
+      const limit = Math.min(5000, Math.max(1, options.limit ?? 2000));
+      const since = new Date(Date.now() - Math.min(days, retentionDays) * 86400000);
+      const rows = await db.select({ region: schema.checkResult.region, checkedAt: schema.checkResult.checkedAt, ok: schema.checkResult.ok, values: schema.checkResult.metrics })
+        .from(schema.checkResult).where(and(eq(schema.checkResult.monitorId, id), gte(schema.checkResult.checkedAt, since),
+          options.before ? lt(schema.checkResult.checkedAt, options.before) : undefined))
+        .orderBy(desc(schema.checkResult.checkedAt), desc(schema.checkResult.id)).limit(limit + 1);
+      const truncated = rows.length > limit;
+      return { points: rows.slice(0, limit).reverse().map(row => ({ region: row.region, checkedAt: row.checkedAt, ok: row.ok, values: row.values ?? null })), truncated };
     },
     enqueueMcpAlerts: tasks => enqueueAlerts(db, tasks),
     enqueueFieldAlerts: tasks => enqueueAlerts(db, tasks),

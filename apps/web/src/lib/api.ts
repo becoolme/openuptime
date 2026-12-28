@@ -31,7 +31,7 @@ export type Monitor = {
   lastCheckedAt: string | null; heartbeatToken: string | null;
   uptime24h?: number | null; avgLatency24h?: number | null; spark?: (number | null)[];
   dnsRecordType?: "A" | "AAAA" | "CNAME" | "MX" | "TXT" | "NS"; dnsExpectedValue?: string | null; dnsMatchMode?: "exact" | "contains";
-  keyword?: string | null; keywordMode?: KeywordMode; expectedLocation?: string | null; jsonAssertions?: JsonAssertion[]; changePaths?: string[]; apiFlow?: ApiFlow | null; wsMessage?: string | null; graceSec?: number; channelIds?: string[]; headers?: Record<string, string>;
+  keyword?: string | null; keywordMode?: KeywordMode; expectedLocation?: string | null; jsonAssertions?: JsonAssertion[]; changePaths?: string[]; metrics?: MonitorMetric[]; apiFlow?: ApiFlow | null; wsMessage?: string | null; graceSec?: number; channelIds?: string[]; headers?: Record<string, string>;
   /** the project the monitor belongs to (the lists of the "All projects" view mix several) */
   projectId?: string | null;
   tags?: string[]; slowThresholdMs?: number; slowAlertAfter?: number;
@@ -397,6 +397,11 @@ export type Server = {
   online: boolean;
 };
 /** `maxServers` is the plan's cap across the workspace (null: none) and `serverCount` the servers counted against it. */
+export type MonitorMetricThreshold = { threshold: number; consecutive: number; recovery: number };
+export type MonitorMetric = { path: string; name: string; unit?: string; above?: MonitorMetricThreshold; below?: MonitorMetricThreshold };
+export type MonitorMetricPoint = { region: string; checkedAt: string; ok: boolean; values: Record<string, number | null> | null };
+export type MonitorMetricHistory = { points: MonitorMetricPoint[]; truncated: boolean };
+
 export type ServerList = { servers: (Server & { cpuSeries: number[] })[]; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null; maxServers: number | null; serverCount: number | null };
 export type ServerMetricPoint = { t: string; cpu: number; memUsed: number; swapUsed: number; diskUsed: number; diskTotal: number; diskReadBps: number; diskWriteBps: number; netRxBps: number; netTxBps: number; load1: number };
 export type ServerRange = "1h" | "6h" | "24h" | "7d";
@@ -437,6 +442,7 @@ export const api = {
     req<{ action: string; done: string[]; failed: { id: string; error: string }[] }>("/monitors/bulk", { method: "POST", body: JSON.stringify(b) }),
   previewMcp: (body: { region?: string; monitorId?: string; target: string; headers: Record<string, string>; timeoutMs: number; mcpConfig: McpConfig }) => req<McpPreview>("/monitors/mcp/preview", { method: "POST", body: JSON.stringify(body) }),
   mcpHistory: (id: string, days: 7 | 30) => req<McpHistory>(`/monitors/${id}/mcp-history?days=${days}&limit=120`),
+  metricHistory: (id: string, days: 1 | 7 | 30) => req<MonitorMetricHistory>(`/monitors/${id}/metric-history?days=${days}&limit=2000`),
   acceptMcpBaseline: (id: string, observationId: string, schemaHash: string) => req<{ ok: true }>(`/monitors/${id}/mcp-baseline/accept`, { method: "POST", body: JSON.stringify({ observationId, schemaHash }) }),
   /** Without `region` the monitor's own check runs and is recorded; with it one request is sent from there and only returned. */
   checkNow: (id: string, region?: string) => req<SpotCheck>(`/monitors/${id}/check`, { method: "POST", ...(region ? { body: JSON.stringify({ region }) } : {}) }),

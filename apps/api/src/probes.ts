@@ -389,6 +389,7 @@ function checkPayload(input: CheckInput): string {
     keyword: input.keyword ?? null, keywordMode: input.keywordMode ?? "contains", expectedLocation: input.expectedLocation ?? null, headers: input.headers ?? {},
     wsMessage: input.wsMessage ?? null, requestBody: input.requestBody ?? null,
     ...(input.type === "http" && input.changePaths?.length ? { changePaths: input.changePaths } : {}),
+    ...(input.type === "http" && input.metrics?.length ? { metrics: input.metrics } : {}),
     ...(input.type === "http" && input.jsonAssertions?.length ? { jsonAssertions: input.jsonAssertions } : {}),
     ...(input.type === "http" && input.acceptedStatuses ? { acceptedStatuses: input.acceptedStatuses } : {}),
     ...(input.type === "http" && input.apiFlow?.steps.length ? { apiFlow: input.apiFlow } : {}),
@@ -684,7 +685,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
 }
 
 /** One region's line of a run; a failure keeps its diagnosis, for the incident it may open. */
-const regionResult = (a: CheckOutcome & { region: string }): RegionResult => ({ region: a.region, ok: a.ok, statusCode: a.statusCode, latencyMs: a.latencyMs, error: a.error, ...(!a.ok && a.diagnosis ? { diagnosis: a.diagnosis } : {}) });
+const regionResult = (a: CheckOutcome & { region: string }): RegionResult => ({ region: a.region, ok: a.ok, statusCode: a.statusCode, latencyMs: a.latencyMs, error: a.error, ...(!a.ok && a.diagnosis ? { diagnosis: a.diagnosis } : {}), ...(a.metricValues ? { metricValues: a.metricValues } : {}) });
 
 /** One run of a monitor: what each answering region saw, and the single outcome the state machine works with. */
 export type Measured = { out: CheckOutcome; results: RegionResult[]; note?: string };
@@ -789,6 +790,8 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
   if (out.inconclusive) return inconclusive(out);
   // A fallback location must not replace the configured regions' field baseline.
   delete out.fieldValues;
+  // A fallback location is not a configured region: its reading must not move a region rule.
+  delete out.metricValues;
   return { out, results: [regionResult({ region: AUTO, ...out })] };
 }
 

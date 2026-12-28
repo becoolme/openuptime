@@ -1,4 +1,4 @@
-import type { Repo, ImportResult, Monitor, MonitorPatch } from "@openuptime/repo";
+import { pruneMetricStates, type Repo, type ImportResult, type Monitor, type MonitorPatch } from "@openuptime/repo";
 import { and, asc, eq, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import { type Db, inArray, batch, clock, uuidFromHex, insertWhere, decode, assertion, clearAssertion, isConflict } from "./client";
 import * as s from "./schema";
@@ -28,15 +28,18 @@ export function patchPlan(db: Db, orgId: string, current: typeof s.monitor.$infe
   }
   const changedPause = patch.paused !== undefined && patch.paused !== current.paused;
   if (patch.paused !== undefined && !changedPause) { delete effective.status; delete effective.nextCheckAt; }
-  const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
+  const measured = ["paused", "target", "method", "expectedStatus", "acceptedStatuses", "intervalSec", "timeoutMs", "graceSec", "slowThresholdMs", "regions", "minRegionsFailing", "keyword", "keywordMode", "expectedLocation", "jsonAssertions", "changePaths", "metrics", "requestBody", "apiFlow", "headers", "wsMessage", "mcpConfig"];
   const normalize = (key: string, value: unknown) => comparable(key === "regions" && Array.isArray(value) ? [...value].sort() : key === "mcpConfig" ? comparableMcpConfig(value as Monitor["mcpConfig"]) : value);
   const changedKeys = Object.entries(effective).filter(([key, value]) => normalize(key, value) !== normalize(key, current[key as keyof typeof current])).map(([key]) => key);
   const changed = changedKeys.some(key => measured.includes(key));
   const resetFields = changedKeys.some(key => ["type", "target", "method", "requestBody", "headers", "apiFlow", "changePaths"].includes(key));
+  const resetMetrics = changedKeys.some(key => ["type", "target", "method", "requestBody", "headers", "apiFlow"].includes(key));
+  const metricStates = resetMetrics ? null : effective.metrics !== undefined || effective.regions !== undefined
+    ? pruneMetricStates(current.metricStates, effective.metrics ?? current.metrics, effective.regions ?? current.regions) : undefined;
   const resetExpiry = changedKeys.some(key => ["target", "domainExpiryWarnDays"].includes(key));
   const resetBaseline = current.type === "mcp" && changedKeys.some(key => ["target", "headers"].includes(key));
   const resetObservation = resetBaseline || (current.type === "mcp" && changedKeys.includes("mcpConfig"));
-  const update = db.update(s.monitor).set({ ...effective, ...(resetFields ? { changeBaseline: null, changeHistorySince: null } : {}), ...(resetBaseline ? { mcpBaseline: null } : {}), ...(resetObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
+  const update = db.update(s.monitor).set({ ...effective, ...(metricStates !== undefined ? { metricStates } : {}), ...(resetFields ? { changeBaseline: null, changeHistorySince: null } : {}), ...(resetBaseline ? { mcpBaseline: null } : {}), ...(resetObservation ? { mcpObservation: null } : {}), ...(resetExpiry ? { domainExpiry: null } : {}), ...(changedPause ? { consecutiveSuccesses: 0 } : {}), ...(changed ? { coverageRevision: current.coverageRevision + 1 } : {}) })
     .where(and(eq(s.monitor.id, id), eq(s.monitor.coverageRevision, current.coverageRevision), sql`${s.monitor.mcpConfig} is ${current.mcpConfig == null ? null : JSON.stringify(current.mcpConfig)}`)).returning();
   const guard = sql`exists (select 1 from monitor where id = ${id} and organization_id = ${orgId}
     and coverage_revision = ${current.coverageRevision} and mcp_config is ${current.mcpConfig == null ? null : JSON.stringify(current.mcpConfig)})`;

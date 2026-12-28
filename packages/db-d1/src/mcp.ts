@@ -1,11 +1,11 @@
-import type { Repo, NewMcpAlertTask, NewFieldAlertTask, DurableAlertTask, McpHistory, McpCheckDiagnostics } from "@openuptime/repo";
+import { DEFAULT_CHECK_RETENTION_DAYS, type Repo, type NewMcpAlertTask, type NewFieldAlertTask, type NewMetricAlertTask, type DurableAlertTask, type McpHistory, type McpCheckDiagnostics } from "@openuptime/repo";
 import { and, desc, eq, gt, gte, isNotNull, lt, sql, type SQL } from "drizzle-orm";
 import { type Db, inArray, batch, clock, insertWhere, decode, assertion, clearAssertion, isConflict } from "./client";
 import * as s from "./schema";
 import { completeMcpDiscovery, mcpTaskId } from "./mcp-data";
 import { resultWriter } from "./mcp-result";
 
-export async function outboxQueries(db: Db, tasks: (NewMcpAlertTask | NewFieldAlertTask)[]): Promise<SQL[]> {
+export async function outboxQueries(db: Db, tasks: (NewMcpAlertTask | NewFieldAlertTask | NewMetricAlertTask)[]): Promise<SQL[]> {
   const ids = [...new Set(tasks.flatMap(t => t.channelId ? [t.channelId] : []))];
   const channels = ids.length ? await db.select().from(s.alertChannel).where(inArray(s.alertChannel.id, ids)) : [];
   const byId = new Map(channels.map(c => [c.id, c]));
@@ -19,7 +19,7 @@ export async function outboxQueries(db: Db, tasks: (NewMcpAlertTask | NewFieldAl
   }))).flat();
 }
 export function mcpRepo(db: Db, repo: () => Repo): Pick<Repo,
-  "withMonitorResult" | "withFieldResult" | "enqueueFieldAlerts" | "setFieldBaseline" | "withMcpOAuth" | "withMcpResult" | "acceptMcpObservation" | "acceptMcpBaseline" | "resetMcpBaseline" | "mcpHistory" | "enqueueMcpAlerts" | "claimMcpAlerts" | "finishMcpAlert"> {
+  "withMonitorResult" | "withFieldResult" | "enqueueFieldAlerts" | "setFieldBaseline" | "withMcpOAuth" | "withMcpResult" | "acceptMcpObservation" | "acceptMcpBaseline" | "resetMcpBaseline" | "mcpHistory" | "metricHistory" | "enqueueMcpAlerts" | "claimMcpAlerts" | "finishMcpAlert"> {
   const commitResult = resultWriter(db, repo);
   return {
     async withMcpOAuth(snapshot, apply) {
@@ -96,6 +96,21 @@ export function mcpRepo(db: Db, repo: () => Repo): Pick<Repo,
         changes: changes.map(row => { const mcp = JSON.parse(row.mcp) as McpCheckDiagnostics;
           return { id: row.id, checkedAt: new Date(row.checked_at), severity: mcp.changes.length || mcp.drift?.some(d => d.severity === "breaking") ? "breaking" : mcp.drift?.some(d => d.severity === "warning") ? "warning" : "info",
             changes: mcp.changes, drift: mcp.drift ?? [] }; }) };
+    },
+    async metricHistory(orgId, id, scope, options = {}) {
+      const owned = await repo().getMonitor(orgId, id, scope);
+      if (!owned || owned.type !== "http") return null;
+      const days = options.days === 30 ? 30 : options.days === 7 ? 7 : 1;
+      const [setting] = await db.select({ days: s.workspaceSetting.checkRetentionDays }).from(s.workspaceSetting)
+        .where(eq(s.workspaceSetting.organizationId, orgId));
+      const retentionDays = setting?.days ?? DEFAULT_CHECK_RETENTION_DAYS;
+      const limit = Math.min(5000, Math.max(1, options.limit ?? 2000));
+      const since = new Date(Date.now() - Math.min(days, retentionDays) * 86400000);
+      const rows = await db.select({ region: s.checkResult.region, checkedAt: s.checkResult.checkedAt, ok: s.checkResult.ok, values: s.checkResult.metrics })
+        .from(s.checkResult).where(and(eq(s.checkResult.monitorId, id), gte(s.checkResult.checkedAt, since), options.before ? lt(s.checkResult.checkedAt, options.before) : undefined))
+        .orderBy(desc(s.checkResult.checkedAt), desc(s.checkResult.id)).limit(limit + 1);
+      const truncated = rows.length > limit;
+      return { points: rows.slice(0, limit).reverse().map(row => ({ region: row.region, checkedAt: row.checkedAt, ok: row.ok, values: row.values ?? null })), truncated };
     },
     async enqueueMcpAlerts(tasks) { await batch(db, await outboxQueries(db, tasks)); },
     async claimMcpAlerts(limit, monitorId, options) {

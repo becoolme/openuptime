@@ -19,6 +19,7 @@ import { IMPORT_FORMATS, convertRecord, detectFormat, monitorsOf, type ImportFor
 
 import { mcpConfigPatchSchema } from "../mcp-config";
 import { fieldConfigProblem } from "../field-changes";
+import { metricConfigProblem } from "../monitor-metric-schema";
 import { fillBlank, flowHasSecrets, maskFlow, restoreFlow } from "../api-flow";
 import { mcpCheck } from "../mcp-monitor";
 import { prepareMcpOAuth, addOAuthTiming, mcpRefreshPreviewChanged } from "../mcp-oauth";
@@ -243,7 +244,7 @@ const shown = async <T extends { headers?: Record<string, string> | null; reques
   const manager = await isManager(c);
   return rows.map(row => {
     // Response values are runtime state, not public monitor configuration.
-    const { changeBaseline: _baseline, changeGeneration: _generation, changeHistorySince: _historySince, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number; changeHistorySince?: unknown };
+    const { changeBaseline: _baseline, changeGeneration: _generation, changeHistorySince: _historySince, metricStates: _metricStates, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number; changeHistorySince?: unknown; metricStates?: unknown };
     if (manager) return (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) as T;
     return { ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}),
       ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}),
@@ -578,10 +579,10 @@ export const monitors = new Hono<AppEnv>()
       if (!current) return c.json({ error: "Not found" }, 404);
       if (current.type !== "dns") Object.assign(v, DNS_DEFAULTS);
     }
-    if (v.changePaths !== undefined || v.method !== undefined) {
+    if (v.changePaths !== undefined || v.method !== undefined || v.metrics !== undefined || v.regions !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (!current) return c.json({ error: "Not found" }, 404);
-      const invalid = fieldConfigProblem({ ...current, ...v });
+      const invalid = fieldConfigProblem({ ...current, ...v }) ?? metricConfigProblem({ ...current, ...v });
       if (invalid) return c.json({ error: invalid }, 400);
     }
     // Retaining stored headers or a body also retains their access rights: only managers may change the request around them.
@@ -603,8 +604,9 @@ export const monitors = new Hono<AppEnv>()
         || (v.method !== undefined && v.method !== current.method)
         || (v.wsMessage !== undefined && v.wsMessage !== current.wsMessage)
         || (v.requestBody !== undefined && v.requestBody !== (current.requestBody ?? null))
-        // watched paths send parts of the authenticated response to the alert channels
+        // watched paths and metric readings send parts of the authenticated response to the alert channels
         || (v.changePaths !== undefined && !sameJson(v.changePaths, current.changePaths ?? []))
+        || (v.metrics !== undefined && !sameJson(v.metrics, current.metrics ?? []))
         || !sameJson(nextHeaders, current.headers)
         || !sameJson(nextFlow, current.apiFlow ?? null);
       if (retainsStored && changesRequest && !(await isManager(c))) {
@@ -678,6 +680,16 @@ export const monitors = new Hono<AppEnv>()
       return c.json(again ? (await shown(c, [again]))[0] : again);
     }
     return c.json((await shown(c, [row]))[0]);
+  })
+  .get("/:id/metric-history", uuidParams, async (c) => {
+    const days = c.req.query("days") ?? "1";
+    if (days !== "1" && days !== "7" && days !== "30") return c.json({ error: "days must be 1, 7 or 30" }, 400);
+    const limit = Math.min(5000, Math.max(1, Number(c.req.query("limit") ?? 2000)));
+    if (!Number.isInteger(limit)) return c.json({ error: "limit must be an integer" }, 400);
+    const history = await c.get("repo").metricHistory(c.get("orgId"), c.req.param("id"), c.get("projectScope"), { days: days === "30" ? 30 : days === "7" ? 7 : 1, limit });
+    if (!history) return c.json({ error: "HTTP monitor not found" }, 404);
+    c.header("cache-control", "no-store");
+    return c.json(history);
   })
   .get("/:id/mcp-history", uuidParams, requireManager, async (c) => {
     const days = c.req.query("days") ?? "7";

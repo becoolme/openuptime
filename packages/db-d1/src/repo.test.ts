@@ -74,6 +74,19 @@ describe("D1 storage", () => {
     expect(detail.results).toHaveLength(3); expect(detail.stats.p95).toBe(190);
     expect(detail.regionStats.find(r => r.region === "west")?.avgLatency24h).toBeNull();
   });
+  it("stores numeric metric readings per region and drops state when the configuration changes", async () => {
+    const m = await monitor("metrics");
+    await test.repo.updateMonitor(org, m.id, null, { metrics: [{ path: "$.depth", name: "Depth", above: { threshold: 10, consecutive: 1, recovery: 1 } }] });
+    await test.repo.recordCheck({ monitorId: m.id, ok: true, metrics: { "$.depth": 0 } });
+    await test.repo.recordRegionResults(m.id, [{ region: "east", ok: true, metricValues: { "$.depth": 12 } }, { region: "west", ok: true, metricValues: { "$.depth": null } }], { ok: true });
+    const history = (await test.repo.metricHistory(org, m.id, null, { days: 1 }))!;
+    expect(history.points.map(point => ({ region: point.region, value: point.values?.["$.depth"] })).sort((a, b) => a.region.localeCompare(b.region))).toEqual([
+      { region: "auto", value: 0 }, { region: "east", value: 12 }, { region: "west", value: null },
+    ]);
+    const key = JSON.stringify(["$.depth", "east", "above"]);
+    await test.db.update(s.monitor).set({ metricStates: { [key]: { breached: 1, clear: 0, active: true, rule: { threshold: 10, consecutive: 1, recovery: 1 } } } }).where(eq(s.monitor.id, m.id));
+    expect((await test.repo.updateMonitor(org, m.id, null, { metrics: [{ path: "$.other", name: "Other" }] }))?.metricStates).toBeNull();
+  });
   it("numbers incidents uniquely and commits first updates with them", async () => {
     const m = await monitor("incidents");
     const input = { organizationId: org, monitorId: m.id, title: "Down", auto: true };

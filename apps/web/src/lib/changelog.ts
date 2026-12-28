@@ -29,6 +29,19 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "http-metric-readings", date: "2026-12-28", edition: "community",
+    title: { en: "Chart numeric response fields", zh: "绘制响应中的数字字段" },
+    summary: { en: "HTTP monitors can chart numeric JSON fields per region and warn when a reading crosses a threshold.", zh: "HTTP 监控项可以按区域绘制数字 JSON 字段，并在读数越过阈值时提醒。" },
+    points: [
+      { en: "Read up to five numeric fields from the response the check already downloads, with no extra request.", zh: "从检测已经下载的响应中读取最多 5 个数字字段，不会额外发起请求。" },
+      { en: "History follows the workspace raw-check retention and keeps each region separate.", zh: "历史数据遵循工作区的原始检测保留期，各区域分别显示。" },
+      { en: "Optional above or below rules wait for consecutive readings, then recover after readings on the safe side.", zh: "可选的「高于」或「低于」规则会等待连续读数，再在连续回到正常范围后恢复。" },
+      { en: "Threshold warnings use the monitor's channels and never change uptime, incidents or status-page subscribers.", zh: "阈值提醒使用监控项自己的渠道，不影响可用率、事件或状态页订阅者。" },
+    ],
+    upgrade: { en: "Update remote probes before enabling metric readings on a monitor checked from a probe region.", zh: "在探针区域启用指标读数前，请先更新远程探针。" },
+    link: { href: "/docs/troubleshoot-200-but-broken#metrics", label: { en: "Read about metric readings", zh: "了解指标读数" } },
+  },
+  {
     id: "d1-storage-provider", date: "2026-12-27", edition: "community",
     title: { en: "Cloudflare D1 storage", zh: "Cloudflare D1 存储" },
     summary: { en: "Self-hosted Workers can choose D1 or PostgreSQL when deploying OpenUptime.", zh: "自托管 Worker 部署时可选择 D1 或 PostgreSQL 作为数据库。" },

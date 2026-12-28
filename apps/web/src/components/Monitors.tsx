@@ -7,7 +7,7 @@ import Select from "@openuptime/ui/select";
 import { McpFields, initialMcpForm, mcpConfigForSave, mcpDiscoveryConfig, McpConnectionFields, McpToolCatalog, mcpConnectionKey } from "./McpFields";
 import { t } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
+import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorMetric, type MonitorMetricThreshold, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
 import { pollWhileVisible } from "../lib/poll";
 import { toast } from "@openuptime/ui/toast";
 import { regionLocked, toggleRegion } from "../lib/regions";
@@ -468,6 +468,18 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
   const [hdrs, setHdrs] = useState<{ k: string; v: string }[]>(Object.entries(source?.headers ?? {}).map(([k, v]) => ({ k, v })));
   const setHdr = (i: number, p: Partial<{ k: string; v: string }>) => setHdrs((h) => h.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const [changePaths, setChangePaths] = useState<string[]>(source?.changePaths ?? []);
+  const [metrics, setMetrics] = useState<MonitorMetric[]>(source?.metrics ?? []);
+  const setMetric = (i: number, patch: Partial<MonitorMetric>) => setMetrics(items => items.map((item, j) => j === i ? { ...item, ...patch } : item));
+  const setMetricRule = (i: number, direction: "above" | "below", enabled: boolean) => setMetrics(items => items.map((item, j) => {
+    if (j !== i) return item;
+    const rule = item[direction];
+    return { ...item, [direction]: enabled ? rule ?? { threshold: 0, consecutive: 2, recovery: 1 } : undefined };
+  }));
+  const setMetricThreshold = (i: number, direction: "above" | "below", patch: Partial<MonitorMetricThreshold>) => setMetrics(items => items.map((item, j) => {
+    if (j !== i) return item;
+    const rule = item[direction];
+    return rule ? { ...item, [direction]: { ...rule, ...patch } } : item;
+  }));
   const [asserts, setAsserts] = useState<JsonAssertion[]>(source?.jsonAssertions ?? []);
   const setAssert = (i: number, p: Partial<JsonAssertion>) => setAsserts((a) => a.map((r, j) => (j === i ? { ...r, ...p } : r)));
   const [initialFlow] = useState(() => (source?.apiFlow ? JSON.stringify(source.apiFlow, null, 2) : ""));
@@ -548,7 +560,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
       const mcpConfig = f.type === "mcp" && !monitor?.mcpConfigRedacted ? mcpConfigForSave(mcp, monitor ? initialMcp : undefined) : undefined;
       // only http, tcp and websocket checks can run from a region; leaving the field out keeps the stored value
       const probed = PROBED.includes(f.type) && places.length > 1;
-      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" || (!monitor && draft?.timeoutMs !== undefined) ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
+      const payload = { ...rest, ...(mcpConfig === undefined ? {} : { mcpConfig }), ...(f.type === "mcp" || (!monitor && draft?.timeoutMs !== undefined) ? { timeoutMs } : {}), requestBody: f.type === "http" && !["GET", "HEAD"].includes(f.method) && f.requestBody ? f.requestBody : null, ...(f.type === "dns" ? { dnsRecordType, dnsExpectedValue, dnsMatchMode } : {}), ...(probed ? { regions } : {}), tags, headers, keyword: (f.type === "http" || f.type === "websocket") && f.keyword ? f.keyword : null, wsMessage: f.type === "websocket" && f.wsMessage ? f.wsMessage : null, acceptedStatuses: f.type === "http" && customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null, expectedLocation: f.type === "http" && (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null, changePaths: f.type === "http" ? changePaths.map(p => p.trim()).filter(Boolean) : [], metrics: f.type === "http" ? metrics.filter(metric => metric.path.trim() && metric.name.trim()).map(metric => ({ ...metric, path: metric.path.trim(), name: metric.name.trim() })) : [], jsonAssertions: f.type === "http" ? asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })) : [],
         // left out when untouched, so the stored steps (and their hidden values) stay as they are
         ...(flowText !== initialFlow || (f.type !== "http" && monitor?.apiFlow) ? { apiFlow } : {}) };
       if (monitor) {
@@ -695,6 +707,44 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
               </div>
             ))}
             {changePaths.length < 10 && <div><button type="button" className="btn" style={{ marginTop: 8 }} onClick={() => setChangePaths(paths => [...paths, ""])}>{t("Add field")}</button></div>}
+          </div>
+        )}
+        {f.type === "http" && (
+          <div className="fld">
+            <span>{t("Metric readings (optional)")} <Hint text={t("Read up to 5 numeric JSON fields from the same response and chart them per region. Optionally warn when a reading stays above or below a threshold, then recover after enough readings on the safe side. A reading at the threshold counts as breaching it. These alerts use the monitor's channels and never change uptime, incidents or status-page subscribers.")} /></span>
+            {metrics.map((metric, i) => (
+              <div key={i} className="card" style={{ padding: 12, marginTop: 8, background: "var(--surface-2)" }}>
+                <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                  <input className="in mono" style={{ flex: "2 1 160px", minWidth: 0 }} value={metric.path} placeholder="$.queue.depth" aria-label={t("JSON path")} maxLength={256} onChange={e => setMetric(i, { path: e.target.value })} />
+                  <input className="in" style={{ flex: "1 1 120px", minWidth: 0 }} value={metric.name} placeholder={t("Name")} aria-label={t("Name")} maxLength={80} onChange={e => setMetric(i, { name: e.target.value })} />
+                  <input className="in" style={{ flex: "0 1 90px", minWidth: 0 }} value={metric.unit ?? ""} placeholder={t("Unit")} aria-label={t("Unit")} maxLength={20} onChange={e => setMetric(i, { unit: e.target.value || undefined })} />
+                  <button type="button" className="btn" onClick={() => setMetrics(items => items.filter((_, j) => j !== i))}>{t("Remove")}</button>
+                </div>
+                {(["above", "below"] as const).map(direction => {
+                  const rule = metric[direction];
+                  return (
+                    <div key={direction} style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
+                      <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                        <input type="checkbox" checked={!!rule} onChange={e => setMetricRule(i, direction, e.target.checked)} />
+                        {t(direction === "above" ? "Warn at or above" : "Warn at or below")}
+                      </label>
+                      {rule && <>
+                        <input className="in mono" type="number" step="any" style={{ width: 110 }} value={rule.threshold} aria-label={t("Threshold")} onChange={e => setMetricThreshold(i, direction, { threshold: Number(e.target.value) })} />
+                        <label style={{ display: "flex", gap: 5, alignItems: "center" }}>{t("for")}
+                          <Select className="in" value={rule.consecutive} onChange={v => setMetricThreshold(i, direction, { consecutive: v })} options={Array.from({ length: 20 }, (_, n) => ({ value: n + 1, label: String(n + 1) }))} />
+                          {t("readings")}
+                        </label>
+                        <label style={{ display: "flex", gap: 5, alignItems: "center" }}>{t("recover after")}
+                          <Select className="in" value={rule.recovery} onChange={v => setMetricThreshold(i, direction, { recovery: v })} options={Array.from({ length: 20 }, (_, n) => ({ value: n + 1, label: String(n + 1) }))} />
+                          {t("readings")}
+                        </label>
+                      </>}
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
+            {metrics.length < 5 && <div><button type="button" className="btn" style={{ marginTop: 8 }} onClick={() => setMetrics(items => [...items, { path: "", name: "" }])}>{t("Add metric")}</button></div>}
           </div>
         )}
         {f.type === "http" && (

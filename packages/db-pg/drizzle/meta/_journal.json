@@ -498,6 +498,13 @@
       "when": 1798428107101,
       "tag": "0070_friendly_speed",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1798446809214,
+      "tag": "0071_narrow_grandmaster",
+      "breakpoints": true
     }
   ]
 }

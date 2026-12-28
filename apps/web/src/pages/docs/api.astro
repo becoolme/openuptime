@@ -23,6 +23,8 @@ keywordMode    "contains" | "absent" | "matches" | "not_matches"  (default "cont
                matches/not_matches read keyword as an RE2 regular expression; (?i) ignores case
 expectedLocation string | null, max 2048  with a 301/302/303/307/308 expectedStatus (or acceptedStatuses that accept one): the redirect is not followed; Location must equal this URL or path (default null = any)
 changePaths string[], max 10; HTTP: $ watches the whole response (JSON/text/HTML), other paths select JSON fields; notify on change without affecting uptime
+metrics        { path: string, name: string, unit?: string, above?: { threshold: number, consecutive: 1-20, recovery: 1-20 }, below?: { threshold: number, consecutive: 1-20, recovery: 1-20 } }[], max 5
+               http only: numeric JSON fields read from the same response and charted per region (at most 20 regions); a reading at the threshold counts as breaching it; optional threshold alerts use the monitor channels and do not change uptime or open incidents
 jsonAssertions { path: string, op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than", value?: string, type?: "any" | "string" | "number" | "boolean", status?: string }[], max 10
                http only: each path ($.a.b[0], $["odd key"]) is read from the JSON body (first 1 MB) and must hold (default [])
                type: with equals, not_equals or contains, string/number/boolean require that JSON type ("any", the default, also matches 200 with "200")
@@ -57,6 +59,7 @@ const groups: Group[] = [
       { m: "GET", p: "/monitors/:id", en: "One monitor with its last 120 check results, last 5 incidents and stats.", zh: "获取单个监控项，含最近 120 条检测结果、最近 5 个事件和统计数据。",
         res: `{ ...monitor, results: [{ id, region, ok, statusCode, latencyMs, error, checkedAt }],\n  incidents: [...], stats: { uptime24h, uptime7d, avg24h, p95 },\n  regionStats: [{ region, checks24h, uptime24h, avgLatency24h, last }] }` },
       { m: "GET", p: "/monitors/:id/time-coverage?days=7", en: "Authenticated 7- or 30-day UTC time coverage (days defaults to 7). Returns from, to, totalMs, states (up/down/degraded/paused/unknown milliseconds), observedMaintenanceMs and policy. Uses monitor project permissions; responses are not cached. Missing observations are unknown; maintenance is included, not subtracted. This is inferred observation coverage, not exact outage duration or an SLA.", zh: "需认证的 7 天或 30 天 UTC 时间覆盖报告（days 默认 7）。返回 from、to、totalMs、states（正常/缓慢/宕机/暂停/未知的毫秒数）、observedMaintenanceMs 和 policy。沿用监控项的项目权限，响应不缓存。缺失观测记为未知，维护时间包含在内，不从分母扣除；这是观测推断覆盖，不是精确停机时长或 SLA。" },
+      { m: "GET", p: "/monitors/:id/metric-history?days=1", en: "Numeric readings of an HTTP monitor, oldest first, for days=1, 7 or 30. Points carry region, checkedAt, ok and values keyed by JSON path; null is a gap. Uses the workspace raw-check retention and returns at most 5000 points (limit query, truncated when cut).", zh: "HTTP 监控项的数字读数，按时间从旧到新，days 可为 1、7 或 30。每个点包含 region、checkedAt、ok，以及按 JSON 路径索引的 values；null 表示缺口。数据遵循工作区原始检测保留期，最多返回 5000 个点（可用 limit 调整，截断时 truncated 为 true）。" },
       { m: "PATCH", p: "/monitors/:id", en: "Update the named fields only (same fields as create, except type). Also accepts paused (boolean) to pause or resume. At least one field is required.", zh: "仅更新传入的字段（与创建相同，但不含 type），另可传 paused（布尔）暂停或恢复。至少需要一个字段。", req: `any of the create fields except "type", plus:\npaused  boolean` },
       { m: "DELETE", p: "/monitors/:id", en: "Delete a monitor and its results. Returns 204.", zh: "删除监控项及其检测结果。返回 204。" },
       { m: "POST", p: "/monitors/:id/check", en: "Run a check immediately from the monitor's own regions and record it. Returns { ok: true }. With a region, sends one request from that region instead, as a diagnostic: the result is returned and nothing is recorded or changes the monitor's status. It uses one check of your allowance. 502 probe_unreachable when the region could not be reached.", zh: "立即按监控项自己的区域执行一次检测并记录，返回 { ok: true }。传入 region 时，改为只从该区域发出一次请求用于诊断：返回结果，但不记录，也不会改变监控状态，消耗 1 次检查额度。区域无法连通时返回 502 probe_unreachable。", req: `(no body)   run from the monitor's regions and record the result\n{ "region": "eu-central" }   one-off request from that region`, res: `{ ok: true }\n{ ok: true, region: "eu-central", result: { ok, statusCode, latencyMs, error } }` },
@@ -306,7 +309,8 @@ headers      { "Name": "value" }, up to 10; values are masked for members.
              Host, Content-Type, Content-Length, Content-Encoding, connection and Proxy-*
              headers and the webhook-* headers cannot be set.
 events       a non-empty subset of "incident.opened", "incident.resolved", "incident.escalated",
-             "monitor.changed", "server.resource", "server.resource.recovered"
+             "monitor.changed", "monitor.metric", "monitor.metric.recovered", "server.resource",
+             "server.resource.recovered"
              (default: all of them except "monitor.changed", which must be listed); other alerts
              are logged as skipped. Channel tests always go out.
 template     your own body, up to 8000 characters, with {{placeholders}}
@@ -436,7 +440,7 @@ headers      { "名称": "值" }，最多 10 个；对普通成员隐藏值。
              Host、Content-Type、Content-Length、Content-Encoding、连接相关和 Proxy-*
              请求头以及 webhook-* 请求头不能自定义。
 events       "incident.opened"、"incident.resolved"、"incident.escalated"、"monitor.changed"、
-             "server.resource"、"server.resource.recovered" 的非空子集
+             "monitor.metric"、"monitor.metric.recovered"、"server.resource"、"server.resource.recovered" 的非空子集
              （默认除 "monitor.changed" 外全部接收，该事件必须列出）；其余告警记为已跳过。渠道测试总会发出。
 template     自定义请求体，最多 8000 个字符，可用 {{占位符}}
 contentType  使用模板时请求体的媒体类型（默认 "application/json"）</code></pre>

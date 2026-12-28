@@ -833,12 +833,13 @@ a.muted:hover{color:var(--ink)}
 .srv-legend span{display:inline-flex;align-items:center;gap:6px}
 .srv-legend i{width:10px;height:3px;border-radius:2px;display:inline-block;background:var(--accent)}
 .srv-legend i.c2{background:var(--warn)}
+.srv-legend i.c3{background:#7c5cff}.srv-legend i.c4{background:#e07b00}.srv-legend i.c5{background:#c026d3}
 .srv-legend b{font-weight:500;color:var(--ink)}
 .srv-plot{position:relative;height:150px}
 .srv-plot svg{display:block;width:100%;height:100%;cursor:crosshair}
 .srv-plot .grid{stroke:var(--line);stroke-width:1}
 .srv-plot .ln{fill:none;stroke-width:1.6;stroke-linejoin:round}
-.srv-plot .ln.c1{stroke:var(--accent)}.srv-plot .ln.c2{stroke:var(--warn)}
+.srv-plot .ln.c1{stroke:var(--accent)}.srv-plot .ln.c2{stroke:var(--warn)}.srv-plot .ln.c3{stroke:#7c5cff}.srv-plot .ln.c4{stroke:#e07b00}.srv-plot .ln.c5{stroke:#c026d3}
 .srv-plot .cursor{stroke:var(--line-2);stroke-width:1;stroke-dasharray:3 3}
 .srv-top{position:absolute;top:0;left:0;font-size:10.5px;pointer-events:none}
 .srv-at{position:absolute;top:0;right:0;font-size:10.5px;pointer-events:none}
