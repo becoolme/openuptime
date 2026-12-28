@@ -1,19 +1,19 @@
 ---
 import Doc from "../../layouts/Doc.astro";
 ---
-<Doc titleZh="监控模板" descriptionZh="浏览版本化的监控模板，填写类型化输入，先展开成可编辑草稿，再通过正常的创建流程保存。" description="Browse versioned monitor templates, fill typed inputs, expand them into an editable draft, then save through the normal creation flow." title="Monitor templates" updated="2026-12-27" toc>
+<Doc titleZh="监控模板" descriptionZh="浏览版本化的监控模板，填写类型化输入，先展开成可编辑草稿，再通过正常的创建流程保存。" description="Browse versioned monitor templates, fill typed inputs, expand them into an editable draft, then save through the normal creation flow." title="Monitor templates" updated="2026-12-28" toc>
   <div lang="en">
     <h1>Monitor templates</h1>
     <p class="lede">Templates are small, versioned JSON documents for common health-check shapes. They turn a few typed inputs into a monitor draft you can inspect and change before anything is created.</p>
     <h2 id="using">Using a template</h2>
-    <p>Open <strong>Monitors</strong> and press <strong>Templates</strong>. Choose a template, fill its inputs and press <strong>Review draft</strong>. The standard monitor form opens with the generated values; every field can still be edited, and the monitor exists only after you press <strong>Create monitor</strong>. Plan limits, project permissions and target validation apply at that point exactly as they do for a monitor written by hand.</p>
+    <p>Open <strong>Monitors</strong> and press <strong>Templates</strong>. Choose a template, fill its inputs and press <strong>Continue to monitor form</strong>. The standard monitor form opens with the generated values; every field can still be edited, and the monitor exists only after you press <strong>Create monitor</strong>. Plan limits, project permissions and target validation apply at that point exactly as they do for a monitor written by hand.</p>
     <p>Two local examples ship with the application:</p>
     <ul>
       <li><strong>OpenUptime readiness</strong> checks an installation's <code>/api/ready</code> endpoint and requires <code>$.ok</code> to be the boolean <code>true</code>.</li>
       <li><strong>Spring Boot Actuator health</strong> checks an Actuator health endpoint and requires <code>$.status</code> to be the string <code>UP</code>, with an optional bearer token.</li>
     </ul>
     <h2 id="sharing">Sharing a filled template</h2>
-    <p><strong>Copy share link</strong> creates a dashboard address such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Opening it asks for the same inputs again. Only non-secret input values are encoded, and sharing requires HTTP(S) URLs without credentials, queries or fragments. You can still use queries and fragments in unshared drafts. Secret inputs are never put in the link, never have defaults in a template, and are sent only when you prepare and then save the draft yourself.</p>
+    <p>Open <strong>Share this filled template</strong> to copy a link. It is a dashboard address such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Opening it asks for the same inputs again. Only non-secret input values are encoded, and sharing requires HTTP(S) URLs without credentials, queries or fragments. You can still use queries and fragments in unshared drafts. Secret inputs are never put in the link, never have defaults in a template, and are sent only when you prepare and then save the draft yourself.</p>
     <h2 id="api-mcp">API and MCP</h2>
     <p>The REST catalog is <code>GET /api/monitor-templates</code>, <code>GET /api/monitor-templates/:id</code> and <code>POST /api/monitor-templates/:id/draft</code>. MCP exposes the same catalog as the read-only tools <code>list_monitor_templates</code>, <code>get_monitor_template</code> and <code>prepare_monitor_template</code>. Neither browsing nor preparation creates a monitor, resolves the target's DNS or sends a request to the target. Creation is a separate explicit <code>POST /api/monitors</code> or <code>create_monitor</code> call with the reviewed draft.</p>
     <h2 id="format">Template format, version 1</h2>
@@ -48,14 +48,14 @@ import Doc from "../../layouts/Doc.astro";
     <h1>监控模板</h1>
     <p class="lede">模板是小型的版本化 JSON 文档，用来描述常见健康检查的形状。它把少量类型化输入展开为监控草稿，创建前你可以检查并修改。</p>
     <h2 id="using-zh">使用模板</h2>
-    <p>打开<strong>监控</strong>页，点击<strong>模板</strong>。选择模板并填写输入后，点击<strong>审阅草稿</strong>。标准监控表单会填入生成的值；所有字段仍可修改，只有点击<strong>创建监控</strong>后监控才会存在。套餐限制、项目权限和目标校验此时会按手工创建完全相同的方式执行。</p>
+    <p>打开<strong>监控</strong>页，点击<strong>模板</strong>。选择模板并填写输入后，点击<strong>继续填写监控项</strong>。标准监控表单会填入生成的值；所有字段仍可修改，只有点击<strong>创建监控</strong>后监控才会存在。套餐限制、项目权限和目标校验此时会按手工创建完全相同的方式执行。</p>
     <p>应用自带两个本地示例：</p>
     <ul>
       <li><strong>OpenUptime 就绪检查</strong>检测实例的 <code>/api/ready</code> 端点，并要求 <code>$.ok</code> 是布尔值 <code>true</code>。</li>
       <li><strong>Spring Boot Actuator 健康检查</strong>检测 Actuator 健康端点，要求 <code>$.status</code> 是字符串 <code>UP</code>，并可选用 Bearer 令牌。</li>
     </ul>
     <h2 id="sharing-zh">分享已填写的模板</h2>
-    <p><strong>复制分享链接</strong>会生成类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code> 的控制台地址。打开链接的人会看到同样的输入值。链接只编码非密钥输入，分享时 HTTP(S) 地址不能包含凭据、查询参数或片段。未分享的草稿仍可使用查询参数和片段。密钥输入绝不会进入链接，模板也不能为密钥设置默认值，只有你自己准备并保存草稿时才会发送。</p>
+    <p>展开<strong>分享填好的模板</strong>即可复制链接，形式类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code> 的控制台地址。打开链接的人会看到同样的输入值。链接只编码非密钥输入，分享时 HTTP(S) 地址不能包含凭据、查询参数或片段。未分享的草稿仍可使用查询参数和片段。密钥输入绝不会进入链接，模板也不能为密钥设置默认值，只有你自己准备并保存草稿时才会发送。</p>
     <h2 id="api-mcp-zh">API 与 MCP</h2>
     <p>REST 目录包含 <code>GET /api/monitor-templates</code>、<code>GET /api/monitor-templates/:id</code> 和 <code>POST /api/monitor-templates/:id/draft</code>。MCP 通过只读工具 <code>list_monitor_templates</code>、<code>get_monitor_template</code> 和 <code>prepare_monitor_template</code> 暴露同一个目录。浏览和准备都不会创建监控、解析目标 DNS 或向目标发送请求。审阅草稿后，必须通过独立的 <code>POST /api/monitors</code> 或 <code>create_monitor</code> 显式创建。</p>
     <h2 id="format-zh">模板格式版本 1</h2>

@@ -1,6 +1,7 @@
 import { resolveRoute } from "./routes";
 import { errorMessage } from "./errors";
 import { go } from "./locale-path";
+import { t } from "./i18n";
 
 /** contains/absent: plain text; matches/not_matches: an RE2 regular expression */
 export type KeywordMode = "contains" | "absent" | "matches" | "not_matches";
@@ -531,8 +532,6 @@ export const everyShort = (sec: number) => {
 export const ago = (iso: string | null) => {
   if (!iso) return "—";
   const s = Math.max(0, (Date.now() - new Date(iso).getTime()) / 1000);
-  if (s < 60) return `${Math.floor(s)}s ago`;
-  if (s < 3600) return `${Math.floor(s / 60)}m ago`;
-  if (s < 86400) return `${Math.floor(s / 3600)}h ago`;
-  return `${Math.floor(s / 86400)}d ago`;
+  const [unit, size] = s < 60 ? ["{n}s", 1] as const : s < 3600 ? ["{n}m", 60] as const : s < 86400 ? ["{n}h", 3600] as const : ["{n}d", 86400] as const;
+  return t("{d} ago").replace("{d}", t(unit).replace("{n}", String(Math.floor(s / size))));
 };

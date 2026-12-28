@@ -20,7 +20,7 @@ describe("server usage alert rules", () => {
     expect(html).toContain("Warning active");
     expect(html).toContain("Disk /data");
     expect(html).toContain("40.0%");
-    expect(html).toContain("Consecutive reports");
+    expect(html).toContain("Warn after (reports)");
   });
 
   it("leaves the percent sign to the value in warning texts", () => {

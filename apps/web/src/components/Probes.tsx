@@ -1,10 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { useConfirm } from "@openuptime/ui/confirm";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
+import { toast } from "@openuptime/ui/toast";
 import { api, type EnrolledProbe, type ProbeEnrollment, type ProbeHealth, type ProbeHealthItem } from "../lib/api";
+import { copyText } from "../lib/copy";
 import { t } from "../lib/i18n";
 import { pollWhileVisible } from "../lib/poll";
+import { CAPABILITY_LABEL, probeCommand } from "../lib/probe-labels";
 import { since } from "../lib/servers";
 
 const STATE_LABEL: Record<ProbeHealthItem["state"], string> = {
@@ -32,12 +35,18 @@ const STATE_CLASS: Record<ProbeHealthItem["state"], string> = {
 
 const when = (iso: string | null) => (iso ? since(iso) : t("Unknown"));
 
+function Capabilities({ ids }: { ids: string[] | null }) {
+  return (
+    <div className="probe-cap">
+      <span className="faint">{t("Capabilities")}</span>
+      {ids?.length
+        ? <ul>{ids.map((id) => <li key={id} title={id}>{CAPABILITY_LABEL[id] ? t(CAPABILITY_LABEL[id]) : id}</li>)}</ul>
+        : <span>{ids ? t("None advertised") : t("Unknown")}</span>}
+    </div>
+  );
+}
+
 function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
-  const capabilityText = probe.capabilities === null
-    ? t("Unknown")
-    : probe.capabilities.length
-      ? probe.capabilities.join(" · ")
-      : t("None advertised");
   const workload = probe.workload;
   return (
     <article className="card probe-card">
@@ -54,7 +63,7 @@ function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
         <div><dt>{t("Version")}</dt><dd className="mono">{probe.version ?? (new Set(probe.instances.map((i) => i.version)).size > 1 ? t("Mixed") : t("Unknown"))}</dd></div>
         <div><dt>{t("Last successful contact")}</dt><dd>{when(probe.lastSuccessAt)}</dd></div>
         <div><dt>{t("Last attempted contact")}</dt><dd>{when(probe.lastAttemptAt)}</dd></div>
-        {probe.lastFailureReason && <div><dt>{t("Last failure")}</dt><dd>{t(probe.lastFailureReason)} · {when(probe.lastFailureAt)}</dd></div>}
+        {probe.lastFailureReason && <div><dt>{t("Last failure")}</dt><dd>{probe.lastFailureReason === probe.reason ? "" : `${t(probe.lastFailureReason)} · `}{when(probe.lastFailureAt)}</dd></div>}
         {probe.state === "stale" && <div><dt>{t("Observation")}</dt><dd className="warn">{t("Stale observation")}</dd></div>}
       </dl>
       {probe.instances.length > 1 && (
@@ -71,10 +80,7 @@ function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
           </ul>
         </div>
       )}
-      <div className="probe-cap">
-        <span className="faint">{t("Capabilities")}</span>
-        <span className="mono">{capabilityText}</span>
-      </div>
+      <Capabilities ids={probe.capabilities} />
       <div className="probe-work">
         <span className="faint">{t("Recent workload (24 h)")}</span>
         <span>
@@ -83,7 +89,7 @@ function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
             : t("No recent checks in this scope")}
           {workload.lastCheckAt ? ` · ${t("last")} ${when(workload.lastCheckAt)}` : ""}
         </span>
-        <span className="faint">{probe.selectedMonitors ? t("Used by {n} active monitors").replace("{n}", String(probe.selectedMonitors)) : t("No active monitor uses this region")}</span>
+        <span className="faint">{probe.selectedMonitors ? t(probe.selectedMonitors === 1 ? "Used by {n} active monitor" : "Used by {n} active monitors").replace("{n}", String(probe.selectedMonitors)) : t("No active monitor uses this region")}</span>
       </div>
       {probe.blocked.length > 0 && (
         <div className="probe-blocked">
@@ -128,16 +134,13 @@ function EnrolledCard({ probe, canManage, onRotate, onRevoke }: { probe: Enrolle
         <div><dt>{t("Version")}</dt><dd className="mono">{probe.version || t("Unknown")}</dd></div>
         {probe.lastError && <div><dt>{t("Last error")}</dt><dd>{t(probe.lastError)}</dd></div>}
       </dl>
-      <div className="probe-cap">
-        <span className="faint">{t("Capabilities")}</span>
-        <span className="mono">{probe.capabilities.length ? probe.capabilities.join(" · ") : t("None advertised")}</span>
-      </div>
+      <Capabilities ids={probe.capabilities} />
       {probe.revokedAt
         ? <p className="muted" style={{ margin: 0 }}>{t("Revoked {d}").replace("{d}", when(probe.revokedAt))}</p>
         : canManage && (
           <div className="probe-actions">
             <button className="btn" onClick={() => onRotate(probe)}>{t("Rotate token")}</button>
-            <button className="btn" onClick={() => onRevoke(probe)}>{t("Revoke probe")}</button>
+            <button className="btn danger-l" onClick={() => onRevoke(probe)}>{t("Revoke probe")}</button>
           </div>
         )}
     </article>
@@ -151,17 +154,25 @@ export default function Probes() {
   const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
   const [issued, setIssued] = useState<ProbeEnrollment | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"" | "cmd" | "token">("");
+  const [refreshing, setRefreshing] = useState(false);
   const [confirmUi, askConfirm] = useConfirm();
   const load = () => api.probes().then((d) => { setData(d); setErr(""); }).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); return pollWhileVisible(load, 15_000); }, []);
   const scope = data?.scope;
+  const refresh = async () => { setRefreshing(true); await load(); setRefreshing(false); };
+  const copy = async (what: "cmd" | "token", text: string) => {
+    if (!(await copyText(text))) return;
+    setCopied(what);
+    setTimeout(() => setCopied(""), 1500);
+  };
 
-  const create = async () => {
+  const create = async (e: FormEvent) => {
+    e.preventDefault();
     setErr("");
     setBusy(true);
     try {
-      const made = await api.createProbe({ name, region });
+      const made = await api.createProbe({ name: name.trim(), region });
       setIssued(made);
       setName("");
       setRegion("");
@@ -194,6 +205,7 @@ export default function Probes() {
       try {
         await api.revokeProbe(probe.id);
         if (issued?.probe.id === probe.id) setIssued(null);
+        toast(t("Probe revoked."));
         await load();
       } catch (e) { setErr((e as Error).message); }
     },
@@ -202,18 +214,19 @@ export default function Probes() {
   return (
     <>
       <PageHeader title={t("Probes")} description={t("Readiness, capabilities and workload of each probe region. Viewing this page never runs a target check.")}
-        actions={<button className="btn" onClick={load}>{t("Refresh")}</button>} />
+        actions={<><a className="btn" href="/docs/regions">{t("Multi-region guide")}</a><button className="btn" disabled={refreshing} onClick={refresh}>{refreshing ? t("Refreshing…") : t("Refresh")}</button></>} />
       {err && <p className="err" role="alert">{err}</p>}
       {issued && (
-        <div className="card" style={{ marginBottom: 16 }} role="status">
-          <h3 style={{ marginTop: 0 }}>{t("Probe token for {name}").replace("{name}", issued.probe.name)}</h3>
-          <p className="muted">{t("Copy this token now: it is shown once. Set PROBE_TOKEN and OPENUPTIME_URL on the outbound probe.")}</p>
-          <pre className="srv-cmd mono">{issued.token}</pre>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button className="btn primary" onClick={() => { navigator.clipboard?.writeText(issued.token).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => {}); }}>{copied ? t("Copied ✓") : t("Copy token")}</button>
+        <section className="card probe-card" style={{ marginBottom: 16 }} aria-labelledby="probe-token">
+          <h3 id="probe-token">{t("Start {name}").replace("{name}", issued.probe.name)}</h3>
+          <p className="muted">{t("Run this on a machine inside the network you want to check, using the probe image you built. The token is shown once, so copy it before you leave this page.")} <a href="/docs/regions">{t("How to build the image")}</a></p>
+          <pre className="srv-cmd mono">{probeCommand(location.origin, issued.token)}</pre>
+          <div className="probe-actions">
+            <button className="btn primary" onClick={() => copy("cmd", probeCommand(location.origin, issued.token))}>{copied === "cmd" ? t("Copied ✓") : t("Copy command")}</button>
+            <button className="btn" onClick={() => copy("token", issued.token)}>{copied === "token" ? t("Copied ✓") : t("Copy token only")}</button>
             <button className="btn" onClick={() => setIssued(null)}>{t("Done")}</button>
           </div>
-        </div>
+        </section>
       )}
       {!data && !err && <p className="muted">{t("Loading…")}</p>}
       {data && (
@@ -224,22 +237,22 @@ export default function Probes() {
             <span>{t("Contact is stale after {n} minutes, or after two check intervals when that is longer").replace("{n}", String(Math.round(data.staleAfterMs / 60_000)))}</span>
           </div>
           <h2 className="probe-group">{t("Deployment probes")}</h2>
-          <p className="muted">{t("Probes this deployment reaches at their URLs, shared by every project.")}</p>
+          <p className="muted probe-lead">{t("Probes this deployment reaches at their URLs, shared by every project.")}</p>
           {data.probes.length === 0
             ? <EmptyState title={t("No remote probes configured")} description={t("Add probes to PROBE_REGIONS and PROBE_SECRET on the API. The multi-region guide explains how.")} />
             : <div className="probe-list">{data.probes.map((p) => <ProbeCard key={p.region} probe={p} />)}</div>}
           <h2 className="probe-group">{t("Private probes")}</h2>
-          <p className="muted">{t("Outbound private probes enrolled in this project. They poll this server over HTTPS, so no inbound connection is needed.")}</p>
+          <p className="muted probe-lead">{t("Outbound private probes enrolled in this project. They poll this server over HTTPS, so no inbound connection is needed.")}</p>
           {data.canManage ? (
-            <div className="card" style={{ marginBottom: 14 }}>
-              <h3 style={{ marginTop: 0 }}>{t("Enroll a probe")}</h3>
+            <form className="card probe-card" style={{ marginBottom: 14 }} onSubmit={create}>
+              <h3>{t("Enroll a probe")}</h3>
               <p className="muted">{t("Choose a private region id; monitors in this project can then select it for HTTP GET and TCP checks inside that network.")}</p>
               <div className="srv-opts">
-                <label className="fld">{t("Name")}<input className="in" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Office network")} /></label>
-                <label className="fld">{t("Private region")}<input className="in mono" maxLength={24} value={region} onChange={(e) => setRegion(e.target.value.toLowerCase())} placeholder="office-lan" /></label>
+                <label className="fld">{t("Name")}<input className="in" required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Office network")} /></label>
+                <label className="fld">{t("Private region")}<input className="in mono" required minLength={2} maxLength={24} pattern="[a-z0-9][a-z0-9\-]{1,23}" title={t("2 to 24 lowercase letters, digits and hyphens")} value={region} onChange={(e) => setRegion(e.target.value.toLowerCase())} placeholder="office-lan" aria-describedby="probe-region-help" /><small id="probe-region-help">{t("2 to 24 lowercase letters, digits and hyphens")}</small></label>
               </div>
-              <button className="btn primary" disabled={busy || !name.trim() || !/^[a-z0-9][a-z0-9-]{1,23}$/.test(region)} onClick={create}>{busy ? t("Enrolling…") : t("Enroll probe")}</button>
-            </div>
+              <div className="probe-actions"><button className="btn primary" disabled={busy}>{busy ? t("Enrolling…") : t("Enroll probe")}</button></div>
+            </form>
           ) : data.scope.allProjects && <p className="muted">{t("Choose a project to enroll or manage its probes.")}</p>}
           {data.enrolled.length === 0
             ? <EmptyState title={t("No probes enrolled")} description={t("Enroll a probe to check services inside a private network.")} />
