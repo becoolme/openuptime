@@ -42,6 +42,27 @@ describe("openuptime mcp tools", () => {
     expect(calls[2].body).toMatchObject({ name: "api", type: "http", intervalSec: 60 });
   });
 
+  it("maps read-only template browsing and preparation onto the same REST catalog", async () => {
+    calls.length = 0;
+    await rpc(1, "tools/call", { name: "list_monitor_templates", arguments: {} });
+    await rpc(2, "tools/call", { name: "get_monitor_template", arguments: { id: "spring-boot-actuator-health" } });
+    await rpc(3, "tools/call", { name: "prepare_monitor_template", arguments: { id: "spring-boot-actuator-health", inputs: { healthUrl: "https://api.example.com/actuator/health", accessToken: "fixture-token" } } });
+    expect(calls).toEqual([
+      { method: "GET", path: "/api/monitor-templates" },
+      { method: "GET", path: "/api/monitor-templates/spring-boot-actuator-health" },
+      { method: "POST", path: "/api/monitor-templates/spring-boot-actuator-health/draft", body: { inputs: { healthUrl: "https://api.example.com/actuator/health", accessToken: "fixture-token" } } },
+    ]);
+    const { result } = await rpc(4, "tools/list");
+    for (const name of ["list_monitor_templates", "get_monitor_template", "prepare_monitor_template"]) {
+      expect(result.tools.find((t: any) => t.name === name).annotations.readOnlyHint).toBe(true);
+    }
+    const prepare = result.tools.find((t: any) => t.name === "prepare_monitor_template");
+    expect(prepare.inputSchema.properties.inputs.description).toBeTruthy();
+    const bad = await rpc(5, "tools/call", { name: "prepare_monitor_template", arguments: { id: "bad id", inputs: {} } });
+    expect(bad.result?.isError ?? !!bad.error).toBeTruthy();
+    expect(calls).toHaveLength(3);
+  });
+
   it("exposes a read-only preview and a scoped import with unchanged identities", async () => {
     calls.length = 0;
     const input = { source: "backup:prod", monitors: [{ sourceId: "12", name: "API", target: "https://1.1.1.1/" }] };
