@@ -578,7 +578,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, projectName 
             </div>
           </div>
         </>}>
-        {!monitor && fromTemplate && projectName && <p className="muted">{t("This draft will be created in project {project} only when you select Create monitor.").replace("{project}", projectName)}</p>}
+        {!monitor && fromTemplate && projectName && <p className="muted">{t("This draft will be created in project {project} only when you select Create monitor.").replace("{project}", () => projectName)}</p>}
         <label className="fld">{t("Name")}<input className="in" required autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={t("Production API")} /></label>
         <div className="fld">{t("Type")}
           <div className="type-grid">

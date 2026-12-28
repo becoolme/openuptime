@@ -227,7 +227,7 @@ function validateTemplate(raw: unknown, index: number): MonitorTemplate {
   if (problems.length) throw new TemplateValidationError(problems.map((p) => ({ ...p, path: `catalog[${index}].${p.path}` })));
 
   // Shape-check the template with one valid example of every input, so a placeholder in a numeric or boolean setting is caught at load time.
-  const sample = Object.fromEntries(template.inputs.map((input) => [input.key, input.type === "boolean" ? true : input.default ?? sampleValue(template, input)]));
+  const sample = Object.fromEntries(template.inputs.map((input) => [input.key, input.default ?? sampleValue(template, input)]));
   const check = (inputs: Record<string, unknown>, suffix: string) => {
     try {
       prepareTemplateDraft(template, inputs);
@@ -237,6 +237,11 @@ function validateTemplate(raw: unknown, index: number): MonitorTemplate {
     }
   };
   check(sample, "");
+  // Conditional array entries can be hidden by a boolean default. Check a second shape with every boolean turned on so
+  // their substituted values are validated even when the default is false.
+  if (template.inputs.some((input) => input.type === "boolean")) {
+    check(Object.fromEntries(template.inputs.map((input) => [input.key, input.type === "boolean" ? true : sample[input.key]])), ".boolean-inputs");
+  }
   // An optional input without a default must also leave a valid draft when omitted (headers can disappear; other positions cannot).
   for (const input of template.inputs.filter((entry) => !entry.required && entry.default === undefined)) {
     const omitted = { ...sample };

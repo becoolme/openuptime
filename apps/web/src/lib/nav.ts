@@ -7,12 +7,14 @@ import { forgetAll, rememberAll, takeAll } from "./from-all";
 
 /** Keep a monitor-template link while project switching falls back to the monitor list. Inputs are namespaced as input.*; secret inputs are never encoded in these links. */
 export function monitorTemplateSearch(search: string): string {
-  const kept = new URLSearchParams();
-  for (const [key, value] of new URLSearchParams(search)) {
-    if (key === "template" || key.startsWith("input.")) kept.append(key, value);
+  const params = new URLSearchParams(search);
+  const template = params.get("template") ?? "";
+  if (!/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/.test(template)) return "";
+  const kept = new URLSearchParams({ template });
+  for (const [key, value] of params) {
+    if (key.startsWith("input.")) kept.append(key, value);
   }
-  const text = kept.toString();
-  return text ? `?${text}` : "";
+  return `?${kept.toString()}`;
 }
 
 export function navigate(to: string) {

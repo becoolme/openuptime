@@ -11,8 +11,10 @@ describe("monitorTemplateSearch", () => {
     expect(monitorTemplateSearch("?template=ollama-version&tab=down&input.baseUrl=http%3A%2F%2F127.0.0.1%3A11434&utm=x")).toBe("?template=ollama-version&input.baseUrl=http%3A%2F%2F127.0.0.1%3A11434");
   });
 
-  it("returns no query when there is no template link", () => {
+  it("returns no query when there is no valid template link", () => {
     expect(monitorTemplateSearch("?tab=down")).toBe("");
     expect(monitorTemplateSearch("")).toBe("");
+    expect(monitorTemplateSearch("?template=Not%20Valid&input.accessToken=fixture")).toBe("");
+    expect(monitorTemplateSearch("?input.accessToken=fixture")).toBe("");
   });
 });
