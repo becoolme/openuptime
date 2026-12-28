@@ -1,6 +1,7 @@
 import { resolveRoute } from "./routes";
 import { errorMessage } from "./errors";
 import { go } from "./locale-path";
+import { loginRedirectPath } from "./next-path";
 import { t } from "./i18n";
 
 /** contains/absent: plain text; matches/not_matches: an RE2 regular expression */
@@ -74,11 +75,12 @@ export type InventoryApplyResult = InventoryReport & {
 };
 export type MonitorTemplateText = { en: string; zh: string };
 export type MonitorTemplateInput = {
-  key: string; type: "string" | "number" | "boolean" | "url" | "secret";
+  key: string; type: "string" | "number" | "boolean" | "url" | "secret" | "string-list";
   label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: MonitorTemplateText;
 };
 export type MonitorTemplate = {
   version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;
+  privateReachability?: boolean; listOnly?: boolean;
   inputs: MonitorTemplateInput[]; supportedSettings: string[]; monitor?: Record<string, unknown>;
 };
 export type MonitorTemplateDraft = Partial<Monitor> & { name: string; type: Monitor["type"]; target: string };
@@ -293,7 +295,7 @@ async function fetchJson<T>(path: string, init?: RequestInit): Promise<T> {
     headers: { "content-type": "application/json", ...init?.headers },
   });
   if (res.status === 401) {
-    go("/login");
+    go(loginRedirectPath(location.pathname, location.search));
     throw new Error("Unauthorized");
   }
   if (!res.ok) {

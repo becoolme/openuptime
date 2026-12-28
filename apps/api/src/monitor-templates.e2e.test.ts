@@ -28,13 +28,28 @@ describe.skipIf(!url)("monitor template API", () => {
     const list = await call("GET", "/monitor-templates");
     expect(list.status).toBe(200);
     expect(list.headers.get("cache-control")).toBe("no-store");
-    expect(list.body.templates.map((template: any) => template.id).sort()).toEqual(["openuptime-readiness", "spring-boot-actuator-health"]);
+    expect(list.body.templates.map((template: any) => template.id).sort()).toEqual([
+      "docker-registry-v2", "elasticsearch-cluster-health", "github-release-tag", "kubernetes-api-readiness",
+      "mcp-server-discovery", "ollama-version", "openai-compatible-models", "openuptime-readiness",
+      "spring-boot-actuator-health", "wordpress-rest-index",
+    ]);
+    expect(list.body.templates.find((template: any) => template.id === "mcp-server-discovery")).toMatchObject({ privateReachability: true, listOnly: true });
     expect(list.body.templates[0].monitor).toBeUndefined();
 
     const inspected = await call("GET", "/monitor-templates/spring-boot-actuator-health");
     expect(inspected.status).toBe(200);
     expect(inspected.body.monitor.target).toBe("{{healthUrl}}");
     expect(JSON.stringify(inspected.body)).not.toContain("fixture-token");
+
+    const mcpDraft = await call("POST", "/monitor-templates/mcp-server-discovery/draft", {
+      inputs: { serverUrl: "https://mcp.example.com/mcp", requiredTools: "lookup\nstatus", accessToken: "fixture-token" },
+    });
+    expect(mcpDraft.status).toBe(200);
+    expect(mcpDraft.body.draft).toMatchObject({
+      type: "mcp", target: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer fixture-token" },
+      mcpConfig: { requiredTools: ["lookup", "status"], toolCall: null },
+    });
+    expect((await call("GET", "/monitors")).body).toEqual([]);
 
     const missing = await call("POST", "/monitor-templates/spring-boot-actuator-health/draft", { inputs: {} });
     expect(missing.status).toBe(400);

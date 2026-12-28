@@ -13,7 +13,7 @@ import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type H
 import { pollWhileVisible } from "../lib/poll";
 import { toast } from "@openuptime/ui/toast";
 import { regionLocked, toggleRegion } from "../lib/regions";
-import { isAllProjects } from "../lib/scope";
+import { isAllProjects, projectCookie, projectName } from "../lib/scope";
 import { ProjectBadge, ProjectStrip, ScopeChip, useProjects } from "./AllProjects";
 import Modal from "@openuptime/ui/modal";
 import Toggle from "@openuptime/ui/toggle";
@@ -219,6 +219,8 @@ export default function Monitors() {
   // "All projects": every project of the workspace in one read-only list, with a summary per project on top
   const everything = isAllProjects();
   const projects = useProjects();
+  const cookieProject = projectCookie(typeof document === "undefined" ? "" : document.cookie);
+  const activeProjectName = projectName(projects, cookieProject) || (!cookieProject ? projects[0]?.name ?? "" : "");
   const [overview, setOverview] = useState<ProjectOverview[]>([]);
 
   const load = () => {
@@ -413,7 +415,7 @@ export default function Monitors() {
           </div>
         </>
       )}
-      {open && !everything && <MonitorForm draft={draft ?? undefined} fromTemplate={!!draft} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
+      {open && !everything && <MonitorForm draft={draft ?? undefined} fromTemplate={!!draft} projectName={activeProjectName} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
     </>
   );
 }
@@ -446,7 +448,7 @@ const PROBED: readonly Monitor["type"][] = ["http", "tcp", "websocket", "mcp", "
 type HttpPreviewAnswer = { kind: "result"; result: HttpPreview; rules: string } | { kind: "error"; error: string };
 
 /** Create a monitor, or edit one when `monitor` is given (its type is fixed). */
-export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; onClose: () => void; onSaved: () => void }) {
+export function MonitorForm({ monitor, draft, fromTemplate = false, projectName = "", onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; projectName?: string; onClose: () => void; onSaved: () => void }) {
   const source = monitor ?? draft;
   // a list or range of statuses instead of one; the server checks the syntax
   const [customStatus, setCustomStatus] = useState(!!source?.acceptedStatuses);
@@ -465,7 +467,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
   const [others, setOthers] = useState<Monitor[]>([]);
   useEffect(() => { api.monitors().then((l) => setOthers(l.filter((x) => x.id !== monitor?.id))).catch(() => {}); }, []);
   const savedMcpConfig = monitor?.mcpConfig;
-  const [initialMcp] = useState(() => initialMcpForm(monitor?.mcpConfig));
+  const [initialMcp] = useState(() => initialMcpForm(source?.mcpConfig));
   const [mcp, setMcp] = useState(initialMcp);
   const [mcpPreview, setMcpPreview] = useState<{ key: string; result: McpPreview } | null>(null);
   const [httpPreview, setHttpPreview] = useState<HttpPreviewState<HttpPreviewAnswer> | null>(null);
@@ -630,6 +632,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
             </div>
           </div>
         </>}>
+        {!monitor && fromTemplate && projectName && <p className="muted">{t("The monitor will be created in project {project}.").replace("{project}", () => projectName)}</p>}
         <label className="fld">{t("Name")}<input className="in" required autoFocus value={f.name} onChange={(e) => set("name", e.target.value)} placeholder={t("Production API")} /></label>
         <div className="fld">{t("Type")}
           <div className="type-grid">

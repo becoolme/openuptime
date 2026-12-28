@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "service-monitor-template-catalog", date: "2026-12-28", edition: "community",
+    title: { en: "Service monitor template catalog", zh: "服务监控模板目录" },
+    summary: { en: "Ten templates cover common services, each with a setup guide in English and Chinese.", zh: "十个模板覆盖常见服务，每个都有中英文接入指南。" },
+    points: [
+      { en: "New templates check Ollama, OpenAI-compatible APIs, Elasticsearch, GitHub releases, WordPress, Docker registries, the Kubernetes API and MCP servers.", zh: "新增 Ollama、OpenAI 兼容 API、Elasticsearch、GitHub Release、WordPress、Docker Registry、Kubernetes API 和 MCP 服务模板。" },
+      { en: "Search the catalog in the docs or in the app, and read what each check proves and which permissions and network access it needs.", zh: "可以在文档或应用中搜索模板，并查看每项检查通过说明什么、需要哪些权限和网络。" },
+      { en: "Use template in the docs opens the template in the app; nothing is created until you press Create monitor.", zh: "在文档中点击“使用模板”会在应用中打开该模板；点击“创建监控”之前不会创建任何内容。" },
+      { en: "Signing in after your session ends returns you to the page you were on.", zh: "登录状态失效后重新登录，会回到原来的页面。" },
+    ],
+    link: { href: "/docs/monitor-templates", label: { en: "Browse the template catalog", zh: "浏览模板目录" } },
+  },
+  {
     id: "http-response-test", date: "2026-12-28", edition: "community",
     title: { en: "Test HTTP responses before saving", zh: "保存前测试 HTTP 响应" },
     summary: { en: "A GET monitor form can run one unsaved request and turn a selected JSON value into an assertion or change alert.", zh: "GET 监控表单可以执行一次未保存的请求，并把选中的 JSON 值生成断言或变化提醒。" },

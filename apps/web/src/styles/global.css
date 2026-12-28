@@ -889,6 +889,7 @@ a.muted:hover{color:var(--ink)}
 
 /* Monitor templates */
 .tpl-pick{display:block;padding:16px;text-align:left;color:inherit;font:inherit;cursor:pointer}
+.tpl-pick .chip{margin-left:8px;vertical-align:1px}
 .tpl-pick:not(:disabled):hover{border-color:var(--faint);background:var(--surface-2)}
 .tpl-more summary{cursor:pointer;font-size:13.5px;color:var(--muted)}
 .tpl-more[open] summary{margin-bottom:8px}

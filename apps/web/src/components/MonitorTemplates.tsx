@@ -14,6 +14,13 @@ function defaults(inputs: MonitorTemplateInput[]): Values {
   return Object.fromEntries(inputs.filter((input) => input.default !== undefined && input.type !== "secret").map((input) => [input.key, input.default]));
 }
 
+/** Search every translation and the stable id, so the same query works in either UI language. */
+export function templateMatches(template: MonitorTemplate, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return true;
+  return [template.id, template.name.en, template.name.zh, template.description.en, template.description.zh].some((value) => value.toLowerCase().includes(needle));
+}
+
 export function InputField({ input, value, disabled, onChange }: { input: MonitorTemplateInput; value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
   const id = `mt-${input.key}`;
   const label = <label htmlFor={id}>{text(input.label)}{input.required && <b aria-hidden> *</b>}</label>;
@@ -25,6 +32,12 @@ export function InputField({ input, value, disabled, onChange }: { input: Monito
         <option value="true">{t("Yes")}</option>
         <option value="false">{t("No")}</option>
       </select>
+      {description}
+    </div>;
+  }
+  if (input.type === "string-list") {
+    return <div className="fld">{label}
+      <textarea id={id} className="in mono" rows={3} required={input.required} aria-describedby={description ? `${id}-help` : undefined} disabled={disabled} placeholder={input.placeholder ? text(input.placeholder) : undefined} value={value === undefined ? "" : String(value)} onChange={(e) => onChange(e.target.value)} />
       {description}
     </div>;
   }
@@ -56,6 +69,7 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [copied, setCopied] = useState(false);
+  const [query, setQuery] = useState("");
   const openedShared = useRef(false);
 
   useEffect(() => {
@@ -99,6 +113,7 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
   }
 
   const unsafeUrl = detail?.inputs.some(({ type, key }) => type === "url" && values[key] && !shareableUrl(values[key]));
+  const filteredTemplates = templates?.filter((template) => templateMatches(template, query));
   const shareUrl = detail && !unsafeUrl && typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?${monitorTemplateQuery(detail.id, detail.inputs, values as Record<string, string | number | boolean | undefined>)}` : "";
   return <Modal onClose={onClose} title={t("Monitor templates")} closeLabel={t("Close")} dismissable={!busy} backdropClose={false} className="wide" as="form" onSubmit={prepare} footer={
     <div className="mbtns">
@@ -114,10 +129,13 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
     {!detail && <>
       <p className="muted" style={{ margin: 0 }}>{t("Pick a starting point. You can change every setting before the monitor is created.")} <a href="/docs/monitor-templates" target="_blank" rel="noreferrer">{t("About templates")}</a></p>
       {templates === null && !error && <p className="muted">{t("Loading…")}</p>}
+      {templates && <input className="in" type="search" value={query} aria-label={t("Search templates")} placeholder={t("Search templates")} onChange={(e) => setQuery(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault(); }} />}
+      {filteredTemplates?.length === 0 && <p className="muted" role="status">{t("No templates match this search.")}</p>}
       <div style={{ display: "grid", gap: 10 }}>
-        {templates?.map((template) => (
+        {filteredTemplates?.map((template) => (
           <button type="button" className="card tpl-pick" key={template.id} disabled={busy} onClick={() => void select(template.id)}>
             <b>{text(template.name)}</b>
+            {template.privateReachability && <span className="chip">{t("Often on a private network")}</span>}
             <p className="muted" style={{ marginTop: 4 }}>{text(template.description)}</p>
           </button>
         ))}
@@ -126,7 +144,7 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
     {detail && <>
       <div>
         <h3 style={{ marginBottom: 4 }}>{text(detail.name)}</h3>
-        <p className="muted" style={{ margin: 0 }}>{text(detail.description)}</p>
+        <p className="muted" style={{ margin: 0 }}>{text(detail.description)} <a href={`/docs/monitor-templates/${detail.id}`} target="_blank" rel="noreferrer">{t("Setup guide")}</a></p>
       </div>
       {detail.inputs.map((input) => <InputField key={input.key} input={input} value={values[input.key]} disabled={busy} onChange={(value) => { setValues((current) => ({ ...current, [input.key]: value })); setCopied(false); }} />)}
       {detail.inputs.length === 0 && <p className="muted">{t("This template has no inputs.")}</p>}

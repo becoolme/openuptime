@@ -13,7 +13,11 @@ import { describe, expect, it } from "vitest";
 const docsDir = fileURLToPath(new URL("../pages/docs/", import.meta.url));
 const pagesDir = fileURLToPath(new URL("../pages/", import.meta.url));
 const read = (rel: string) => readFileSync(fileURLToPath(new URL(rel, import.meta.url)), "utf8");
-const docsFiles = readdirSync(docsDir).filter((f) => f.endsWith(".astro")).sort();
+const docsFiles = (function walk(dir: string, prefix = ""): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory() ? walk(join(dir, entry.name), `${prefix}${entry.name}/`) : entry.name.endsWith(".astro") ? [`${prefix}${entry.name}`] : [],
+  );
+})(docsDir).sort();
 
 /** The inside of the first `<div lang="…">` block, up to its matching close (divs nest). */
 function langBlock(text: string, lang: string): string | null {
