@@ -415,6 +415,18 @@ describe("checkOne", () => {
     expect(record).toHaveBeenCalledWith(expect.objectContaining({ coverageRevision: 1 }), expect.objectContaining({ ok: false }), { generation: undefined });
   });
 
+  it("dispatches notifications only for the committed attempt when a result is replayed", async () => {
+    const discarded = fakeRepo();
+    const { repo, order } = fakeRepo();
+    repo.withMonitorResult = async (snapshot, apply) => {
+      await apply(discarded.repo, snapshot);
+      return apply(repo, snapshot);
+    };
+    await checkOne(repo, hb());
+    expect(discarded.incidents).toHaveLength(1);
+    expect(order.filter(step => step === "alert")).toHaveLength(1);
+  });
+
   it("counts interleaved failures against the locked current monitor, not their stale snapshots", async () => {
     const { repo, states } = fakeRepo();
     const current = hb({ failureThreshold: 3, consecutiveFailures: 0 });

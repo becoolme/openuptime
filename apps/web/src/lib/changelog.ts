@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "d1-storage-provider", date: "2026-12-27", edition: "community",
+    title: { en: "Cloudflare D1 storage", zh: "Cloudflare D1 存储" },
+    summary: { en: "Self-hosted Workers can choose D1 or PostgreSQL when deploying OpenUptime.", zh: "自托管 Worker 部署时可选择 D1 或 PostgreSQL 作为数据库。" },
+    points: [
+      { en: "PostgreSQL remains the default, while D1 has a separate binding, configuration and migrations.", zh: "默认仍使用 PostgreSQL，D1 使用独立的绑定、配置和迁移。" },
+      { en: "Indexed recent-sample queries, daily totals and merged continuous observations reduce reads from check history.", zh: "最近采样走索引、状态页读取日汇总，连续观测合并存储，减少历史数据读取。" },
+      { en: "MCP results, incident changes and durable alert tasks commit together on D1.", zh: "D1 上的 MCP 结果、事件变化和持久化告警任务一起提交。" },
+    ],
+    cloud: { en: "The hosted service continues to use PostgreSQL.", zh: "托管服务继续使用 PostgreSQL。" },
+    link: { href: "/docs/d1", label: { en: "Deploy with D1", zh: "使用 D1 部署" } },
+  },
+  {
     id: "inbound-alert-sources", date: "2026-12-27", edition: "community",
     title: { en: "Inbound alert sources", zh: "接收外部告警" },
     summary: { en: "Receive Alertmanager, Grafana and generic JSON alerts in a project and route them through chosen channels.", zh: "在项目中接收 Alertmanager、Grafana 和通用 JSON 告警，并通过选定的渠道发送。" },

@@ -14,6 +14,7 @@ pnpm dev:web    # http://localhost:4321
 
 You need Node `^22.23.4 || ^24.22.1 || >=26.12.1` (the `engines` range in `package.json`; CI pins 22.23.4), pnpm
 (`corepack enable` provides the pinned version) and a Postgres database. See the README for the full picture.
+For local D1 development run `pnpm --filter @openuptime/api dev:d1` as described in [the D1 guide](https://openuptime.app/docs/d1).
 
 ## Before you open a pull request
 
@@ -34,6 +35,8 @@ DATABASE_URL=postgres://… pnpm db:migrate            # the migrations must app
 pnpm db:generate                                     # schema drift: this must not produce a new migration;
                                                      # afterwards `git status --porcelain packages/db-pg/drizzle` must be empty
 node scripts/gen-migrations.mjs --check              # the embedded migrations must match the generated SQL
+pnpm db:d1:generate                                  # check D1 schema and embedded migrations for drift
+pnpm --filter @openuptime/db-d1 test                 # local D1, no credentials needed
 DATABASE_URL=postgres://… pnpm --filter @openuptime/db-pg test
 TEST_DATABASE_URL=postgres://… pnpm --filter @openuptime/api test   # an empty database of its own (see docs/reference.md);
                                                      # CI creates a separate database for this suite
@@ -74,3 +77,5 @@ Do not file vulnerabilities as public issues; see [SECURITY.md](SECURITY.md).
 ## License
 
 By contributing you agree that your contribution is released under the [MIT license](LICENSE).
+
+For D1 schema changes, edit `packages/db-d1/src/`, run `pnpm --filter @openuptime/db-d1 generate`, then `node scripts/gen-d1-migrations.mjs`. Keep the provider schemas in sync; the schema parity test checks application and auth columns. D1 migrations are applied with Wrangler before deployment.

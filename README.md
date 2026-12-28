@@ -2,7 +2,7 @@
 
 # OpenUptime
 
-Open-source uptime monitoring and status pages. Runs on Cloudflare Workers with Postgres, or in one Docker container.
+Open-source uptime monitoring and status pages. Runs on Cloudflare Workers with PostgreSQL or D1, or in one Docker container with PostgreSQL.
 
 [Hosted version](https://openuptime.app) · [Docs](https://openuptime.app/docs/self-host) · [Reference](docs/reference.md) · [MIT license](LICENSE)
 
@@ -48,9 +48,12 @@ Open-source uptime monitoring and status pages. Runs on Cloudflare Workers with 
 | `apps/api` | Hono, better-auth, Cloudflare Worker (cron + queue consumer) |
 | `apps/web` | Astro (static pages, SSR for status pages) + React islands |
 | `packages/repo` | Storage interface (`Repo`) and entity types |
+| `packages/db-d1` | Cloudflare D1 implementation of `Repo`, optimized reads and independent SQLite migrations |
 | `packages/db-pg` | Postgres implementation of `Repo`: Drizzle schema, migrations |
 
 ## Deploy to Cloudflare
+
+Cloudflare Workers can also use D1 instead of PostgreSQL. See [the D1 deployment guide](https://openuptime.app/docs/d1) and `apps/api/wrangler.d1.jsonc`. PostgreSQL remains the default; selecting a provider does not migrate existing data.
 
 The site is two Workers on one domain:
 

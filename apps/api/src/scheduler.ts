@@ -299,16 +299,19 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
     // tasks a crashed run left behind are picked up by the periodic outbox sweep
     if (queued) await step("field change alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
   }
-  const calls: { orgId: string; event: Parameters<typeof dispatchAlert>[2]; channelIds: string[] }[] = [];
-  const collect: typeof dispatchAlert = async (_repo, orgId, event, channels) => void calls.push({ orgId, event, channelIds: channels ?? [] });
+  type PendingAlert = { orgId: string; event: Parameters<typeof dispatchAlert>[2]; channelIds: string[] };
   const applied = await repo.withMonitorResult(m, async (tx, current) => {
+    // A D1 conflict can replay the callback. Only the committed attempt may dispatch its notifications.
+    const calls: PendingAlert[] = [];
+    const collect: typeof dispatchAlert = async (_repo, orgId, event, channels) => void calls.push({ orgId, event, channelIds: channels ?? [] });
     // The measurement used the snapshot's configuration; the streaks and status are decided from the row as it is now,
     // under its lock. Interleaved manual and scheduled checks therefore apply in completion order instead of overwriting
     // each other from stale snapshots.
     await applyMeasured(tx, current, { out, results, note: regionNote }, entitlements, scheduled, collect, m);
+    return calls;
   });
   if (applied === null) return false;
-  for (const call of calls) await dispatchAlert(repo, call.orgId, call.event, call.channelIds, entitlements);
+  for (const call of applied) await dispatchAlert(repo, call.orgId, call.event, call.channelIds, entitlements);
   return true;
 }
 

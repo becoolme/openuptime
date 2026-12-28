@@ -1,5 +1,4 @@
 import { log } from "@openuptime/kit/logger";
-import type { OpenDatabase } from "@openuptime/repo";
 import { openDatabase } from "@openuptime/db-pg";
 import { createApp } from "./app";
 import { configureEmail } from "./email";
@@ -7,18 +6,16 @@ import { configureApns } from "./apns";
 import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
 import { community, runPeriodic, type Edition } from "./edition";
-import { connectionString, databaseOptions, type Bindings } from "./env";
+import { databaseOptions, type Bindings } from "./env";
 import { cloudflareEdgeCache, useEdgeCache } from "./sharedcache";
 import { processCheckMessage, runDueChecks, type CheckMessage } from "./scheduler";
-
-// the one place that picks the storage backend
-const open: OpenDatabase = openDatabase;
+import { openWorkerDatabase } from "./database";
 
 /** A Worker for an edition. This file runs the open-source one; the hosted entry point calls this with its own. */
 export function createWorker(edition: Edition = community) {
   // the data centre's cache is shared by every isolate in it; the Docker server never registers one and uses memory only
   useEdgeCache(cloudflareEdgeCache());
-  const app = createApp(open, { edition });
+  const app = createApp(openDatabase, { edition, resolveDatabase: (env, opts) => openWorkerDatabase(env, opts, edition) });
   return {
     fetch: app.fetch,
 
@@ -28,7 +25,7 @@ export function createWorker(edition: Edition = community) {
       configureNetGuard(env);
       configureProbes(env);
       configureApns(env);
-      const database = open(connectionString(env), databaseOptions(env, 2));
+      const database = openWorkerDatabase(env, databaseOptions(env, 2), edition);
       ctx.waitUntil((async () => {
         try {
           await runDueChecks(database.repo, env.CHECK_QUEUE, edition.entitlements({ database, env }));
@@ -47,7 +44,7 @@ export function createWorker(edition: Edition = community) {
       configureNetGuard(env);
       configureProbes(env);
       configureApns(env);
-      const database = open(connectionString(env), databaseOptions(env, 5));
+      const database = openWorkerDatabase(env, databaseOptions(env, 5), edition);
       const entitlements = edition.entitlements({ database, env });
       try {
         for (const msg of batch.messages) {

@@ -23,7 +23,7 @@ const minus = (a: Iterable<string>, ...rest: Iterable<string>[]) => {
 // PATH is the operating system's, passed on so the ping command can be found
 const INTERNAL = ["API_ORIGIN", "DEPLOY_TARGET", "DEV", "PATH", "PROD", "SITE_ORIGIN", "VITEST", "WEB_DIST"];
 /** Cloudflare bindings, not environment variables. */
-const BINDINGS_ONLY = ["CHECK_QUEUE", "EMAIL", "HYPERDRIVE"];
+const BINDINGS_ONLY = ["CHECK_QUEUE", "DB", "EMAIL", "HYPERDRIVE"];
 /** Read from the environment but wired through compose itself (`ports`, the DATABASE_URL built from the Postgres password). */
 const COMPOSE_WIRED = ["DATABASE_URL", "PORT"];
 /** Probe variables that are not operator configuration for the probe container. */
@@ -167,14 +167,14 @@ describe("environment variables", () => {
     expect(minus(LOCAL_REQUIRED, exampleVars(".env.example"))).toEqual([]);
   });
 
-  it("apps/api/wrangler.jsonc sets only variables the code reads", () => {
-    const { active, commented } = wranglerVarBlock();
+  it.each(["apps/api/wrangler.jsonc", "apps/api/wrangler.d1.jsonc"])("%s sets only variables the code reads", (file) => {
+    const { active, commented } = wranglerVarBlock(file);
     expect(minus([...active.keys()], code)).toEqual([]);
     expect(minus([...commented], code)).toEqual([]);
   });
 
-  it("apps/api/wrangler.jsonc still sets both site origins, with the same value", () => {
-    const { active } = wranglerVarBlock();
+  it.each(["apps/api/wrangler.jsonc", "apps/api/wrangler.d1.jsonc"])("%s still sets both site origins, with the same value", (file) => {
+    const { active } = wranglerVarBlock(file);
     expect(active.get("BETTER_AUTH_URL"), "BETTER_AUTH_URL in the wrangler vars block").toBeTruthy();
     expect(active.get("WEB_ORIGIN"), "WEB_ORIGIN in the wrangler vars block").toBeTruthy();
     expect(active.get("WEB_ORIGIN")).toBe(active.get("BETTER_AUTH_URL"));

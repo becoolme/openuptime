@@ -14,7 +14,7 @@ import { configureApns } from "./apns";
 import { configureNetGuard } from "./netguard";
 import { configureProbes } from "./probes";
 import { community, runPeriodic, type Edition } from "./edition";
-import type { Bindings } from "./env";
+import { connectionString, type Bindings } from "./env";
 import { oneAtATime, processCheckMessage, runDueChecks } from "./scheduler";
 import { createInProcessQueue } from "./node-queue";
 
@@ -28,7 +28,7 @@ const need = (k: string) => {
   return env[k]!;
 };
 const port = Number(env.PORT ?? 8080);
-const databaseUrl = need("DATABASE_URL");
+const databaseUrl = connectionString(env);
 // the placeholder from .env.docker.example must never reach production: it would let anyone forge sessions
 for (const k of ["BETTER_AUTH_SECRET", "CRON_SECRET"] as const) {
   const v = env[k];
