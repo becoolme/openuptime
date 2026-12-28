@@ -23,7 +23,9 @@ async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
 describe("probe handler", () => {
   it("answers a health GET without credentials", async () => {
     const res = await handleProbe(new Request("http://probe/"), { secret, region: "fra1" });
-    expect(await res.json()).toMatchObject({ ok: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+    const unready = await handleProbe(new Request("http://probe/"), { secret: undefined, region: "fra1" });
+    expect(await unready.json()).toMatchObject({ ok: true, ready: false, capabilities: expect.any(Array) });
   });
 
   it("validates field paths and preserves them in probe input", () => {

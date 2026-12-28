@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from "vitest";
-import { configureProbes, isRegionConfigured, parseProbeRegions, availableRegions, combine, measure, runInRegion } from "./probes";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { configureProbes, isRegionConfigured, parseProbeRegions, availableRegions, combine, measure, resetProbeCapabilities, runInRegion } from "./probes";
 import { signProbe, verifyProbe } from "./probe-protocol";
 import { effectiveRegions } from "./regions";
 
@@ -130,5 +130,238 @@ describe("measure and runInRegion", () => {
       vi.unstubAllGlobals();
       configureProbes({});
     }
+  });
+});
+
+
+const probeInput = (over: Record<string, unknown> = {}) => ({ type: "http" as const, target: "https://example.com", method: "GET", expectedStatus: 200, timeoutMs: 1000, ...over });
+
+describe("multiple probe instances in one region", () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); configureProbes({}); resetProbeCapabilities(); });
+
+  it("parses instance lists while keeping single endpoints and rejecting mixed trust scopes", () => {
+    const { regions, problems } = parseProbeRegions(JSON.stringify({
+      "us-east": "https://one.example/",
+      "eu-central": { name: "Frankfurt", instances: ["https://a.example/", { url: "https://b.example/" }] },
+      "us-west": ["https://c.example/", "https://d.example/"],
+      office: { private: true, urls: ["https://p1.example/", "https://p2.example/"] },
+      "bad-mix": { instances: [{ url: "https://x.example/", private: true }, "https://y.example/"] },
+      dup: ["https://dup.example/", "https://dup.example/"],
+    }));
+    const by = Object.fromEntries(regions.map((r) => [r.id, r]));
+    expect(by["us-east"].instances.map((i) => i.url)).toEqual(["https://one.example/"]);
+    expect(by["eu-central"]).toMatchObject({ name: "Frankfurt" });
+    expect(by["eu-central"].instances.map((i) => i.url)).toEqual(["https://a.example/", "https://b.example/"]);
+    expect(by["us-west"].instances.map((i) => i.url)).toEqual(["https://c.example/", "https://d.example/"]);
+    expect(by.office).toMatchObject({ private: true });
+    expect(by.office.instances.every((i) => i.private === true)).toBe(true);
+    expect(by["bad-mix"]).toBeUndefined();
+    expect(problems.some((p) => p.includes("bad-mix") && p.includes("private scope"))).toBe(true);
+    expect(by.dup.instances).toHaveLength(1);
+    expect(problems.some((p) => p.includes("dup") && p.includes("duplicate"))).toBe(true);
+  });
+
+  it("distributes successive runs across eligible probes and returns only one regional result per run", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") {
+        posts.push(url);
+        return Response.json({ ok: true, statusCode: 200, latencyMs: url.includes("p1") ? 10 : 20 });
+      }
+      return Response.json({ ok: true, ready: true, capabilities: [] });
+    });
+    const a = await runInRegion("eu-central", probeInput());
+    const b = await runInRegion("eu-central", probeInput());
+    const c = await runInRegion("eu-central", probeInput());
+    expect(posts).toEqual(["https://p1.example/", "https://p2.example/", "https://p1.example/"]);
+    expect(a).toMatchObject({ region: "eu-central", outcome: { ok: true, latencyMs: 10 } });
+    expect(b).toMatchObject({ region: "eu-central", outcome: { ok: true, latencyMs: 20 } });
+    expect(c).toMatchObject({ region: "eu-central", outcome: { ok: true, latencyMs: 10 } });
+  });
+
+  it("reassigns before dispatch and when a probe explicitly declines work", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    let p1Reachable = false;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        if (url.startsWith("https://p1.example/") && !p1Reachable) throw new Error("connect ECONNREFUSED");
+        return Response.json({ ok: true, ready: true, capabilities: [] });
+      }
+      posts.push(url);
+      if (url.startsWith("https://p1.example/")) return Response.json({ error: "Probe is busy", code: "probe_busy" }, { status: 429 });
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true, latencyMs: 5 } });
+    expect(posts).toEqual(["https://p2.example/"]);
+    // p1 recovers, is picked next by rotation, declines explicitly, and p2 accepts instead.
+    p1Reachable = true;
+    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true, latencyMs: 5 } });
+    expect(posts).toEqual(["https://p2.example/", "https://p1.example/", "https://p2.example/"]);
+  });
+
+  it("does not retry a real target failure on another probe", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ok: true, ready: true, capabilities: [] });
+      posts.push(url);
+      return url.startsWith("https://p1.example/")
+        ? Response.json({ ok: false, statusCode: 503, latencyMs: 30, error: "Expected 200, got 503" })
+        : Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: false, statusCode: 503, error: "Expected 200, got 503" } });
+    expect(posts).toEqual(["https://p1.example/"]);
+  });
+
+  it("treats an ambiguous mutating request as unknown and never replays it on a peer", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    let release!: (res: Response) => void;
+    let started!: () => void;
+    const postStarted = new Promise<void>((resolve) => { started = resolve; });
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ok: true, ready: true, capabilities: ["http-request-body-v1"] });
+      posts.push(url);
+      if (url.startsWith("https://p1.example/")) { started(); return new Promise<Response>((resolve) => { release = resolve; }); }
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const pending = runInRegion("eu-central", probeInput({ method: "POST", requestBody: "amount=10" }));
+    await postStarted;
+    await vi.advanceTimersByTimeAsync(9000);
+    const result = await pending;
+    expect(result).toEqual({ region: "eu-central", unreachable: "Probe did not answer in time", uncertain: true });
+    expect(posts).toEqual(["https://p1.example/"]);
+    release(Response.json({ ok: true, statusCode: 200, latencyMs: 1 }));
+  });
+
+  it("reassigns an ambiguous read to a peer and ignores a late answer from the original probe", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    let release!: (res: Response) => void;
+    let started!: () => void;
+    const postStarted = new Promise<void>((resolve) => { started = resolve; });
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ok: true, ready: true, capabilities: [] });
+      posts.push(url);
+      if (url.startsWith("https://p1.example/")) { started(); return new Promise<Response>((resolve) => { release = resolve; }); }
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const pending = runInRegion("eu-central", probeInput());
+    await postStarted;
+    await vi.advanceTimersByTimeAsync(9000);
+    const result = await pending;
+    expect(result).toMatchObject({ region: "eu-central", outcome: { ok: true, latencyMs: 5 } });
+    expect(posts).toEqual(["https://p1.example/", "https://p2.example/"]);
+    // The late failure from p1 arrives after p2's result was accepted and must not replace it.
+    release(Response.json({ ok: false, statusCode: 503, latencyMs: 99, error: "late failure" }));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(result).toMatchObject({ outcome: { ok: true, latencyMs: 5 } });
+  });
+
+  it("keeps feature checks on capable probes in a mixed fleet and returns a recovered or unsaturated peer", async () => {
+    configureProbes({
+      PROBE_SECRET: "s",
+      PROBE_REGIONS: JSON.stringify({
+        "eu-central": [
+          { url: "https://old.example/" },
+          { url: "https://new.example/" },
+          { url: "https://busy.example/" },
+        ],
+      }),
+    });
+    const posts: string[] = [];
+    let busy = true;
+    const capabilities: Record<string, string[]> = {
+      "https://old.example/": [],
+      "https://new.example/": ["field-changes-v1"],
+      "https://busy.example/": ["field-changes-v1"],
+    };
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ok: true, ready: true, capabilities: capabilities[url] ?? [] });
+      posts.push(url);
+      if (url === "https://busy.example/" && busy) return Response.json({ error: "Probe is busy", code: "probe_busy" }, { status: 429 });
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const feature = probeInput({ changePaths: ["$.value"] });
+    expect(await runInRegion("eu-central", feature)).toMatchObject({ outcome: { ok: true } });
+    expect(posts.at(-1)).toBe("https://new.example/");
+    expect(posts).not.toContain("https://old.example/");
+    // A plain check can still use the older probe.
+    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true } });
+    expect(posts.at(-1)).toBe("https://old.example/");
+    // Saturating a capable probe moves the next capable check to its capable peer.
+    const busyCheck = await runInRegion("eu-central", feature);
+    expect(busyCheck).toMatchObject({ outcome: { ok: true } });
+    expect(posts.filter((u) => u === "https://new.example/").length).toBeGreaterThanOrEqual(2);
+    expect(posts).toContain("https://busy.example/");
+    busy = false;
+  });
+
+  it("returns a recovered instance to rotation", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    let p1Up = false;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        if (url.startsWith("https://p1.example/") && !p1Up) throw new Error("connect ECONNREFUSED");
+        return Response.json({ ok: true, ready: true, capabilities: [] });
+      }
+      posts.push(url);
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true } });
+    expect(posts).toEqual(["https://p2.example/"]);
+    p1Up = true;
+    expect(await runInRegion("eu-central", probeInput())).toMatchObject({ outcome: { ok: true } });
+    expect(posts).toEqual(["https://p2.example/", "https://p1.example/"]);
+  });
+
+  it("does not fall back locally when a mutating request's execution is uncertain", async () => {
+    configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    let started!: () => void;
+    const postStarted = new Promise<void>((resolve) => { started = resolve; });
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ok: true, ready: true, capabilities: ["http-request-body-v1"] });
+      posts.push(url);
+      if (url.startsWith("https://p1.example/")) { started(); return new Promise<Response>(() => {}); }
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const monitor = { id: "m", type: "http", target: "http://127.0.0.1:1/", method: "POST", requestBody: "x=1", expectedStatus: 200, timeoutMs: 1000, regions: ["eu-central"], failureThreshold: 1 } as never;
+    const pending = measure(monitor);
+    await postStarted;
+    await vi.advanceTimersByTimeAsync(9000);
+    const measured = await pending;
+    expect(measured.out).toMatchObject({ ok: false, inconclusive: true });
+    expect(measured.out.error).toContain("uncertain");
+    expect(posts).toEqual(["https://p1.example/"]);
+  });
+
+  it("never moves a private check to a public probe and explains why when no private probe is eligible", async () => {
+    configureProbes({
+      PROBE_SECRET: "s",
+      PROBE_REGIONS: JSON.stringify({
+        office: { private: true, instances: ["https://private1.example/", "https://private2.example/"] },
+        public: "https://public.example/",
+      }),
+    });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") throw new Error("connect ECONNREFUSED");
+      posts.push(url);
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const monitor = { id: "m", type: "http", target: "https://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 1000, regions: ["office"], failureThreshold: 1 } as never;
+    const measured = await measure(monitor);
+    expect(measured.out).toMatchObject({ ok: false, inconclusive: true });
+    expect(measured.out.error).toContain("No private probe was eligible");
+    expect(measured.out.error).toContain("office:");
+    expect(posts).toEqual([]);
   });
 });

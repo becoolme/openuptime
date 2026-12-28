@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "probe-pools", date: "2026-12-27", edition: "community",
+    title: { en: "Several probes per region", zh: "同一区域支持多个探针" },
+    summary: { en: "A region can now run checks across several probes, with safe replacement and one regional result per run.", zh: "一个区域现在可以在多个探针之间分配检测，支持安全改派，每轮仍只产生一个区域结果。" },
+    points: [
+      { en: "List several probe URLs under one region in PROBE_REGIONS; successive checks spread across ready instances and concurrent work avoids busy ones, while each run still counts once for the region.", zh: "在 PROBE_REGIONS 的同一区域下列出多个探针 URL，连续检测会分摊到就绪实例，并发检测会避开忙碌实例，而每轮仍只按该区域计一次。" },
+      { en: "A probe that cannot be reached before dispatch or explicitly declines work is replaced within the same region and network scope; checks needing newer features only use probes that advertise them.", zh: "在发出检测前无法连接或明确拒绝工作的探针，会由同一区域、同一网络范围内的探针接替；需要新功能的检测只会发给声明支持它的探针。" },
+      { en: "A real target failure is final and is never retried on another probe to look for a passing result; an uncertain mutating HTTP or MCP call after a timeout is not replayed, and late answers are ignored.", zh: "真实的目标失败就是最终结果，不会为了找到成功结果而改到其他探针重试；超时后结果不确定的写操作 HTTP 或 MCP 调用不会被重放，迟到的回应会被忽略。" },
+      { en: "Private regions only use their own private probes; when none is eligible the check returns an inconclusive result that names the reason instead of moving to a public probe or the coordinator.", zh: "私有区域只会使用自己的私有探针；没有合格探针时，检测会返回无法确定的结果并说明原因，而不会改用公共探针或协调器。" },
+    ],
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
     id: "server-report-retry", date: "2026-12-19", edition: "community",
     title: { en: "Server reports are retried", zh: "服务器上报失败后自动重试" },
     summary: { en: "The server agent sends a failed report again within seconds instead of waiting for the next one.", zh: "服务器 agent 上报失败后会在几秒内重试，不再等到下一次上报。" },

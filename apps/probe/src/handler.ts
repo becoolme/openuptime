@@ -145,7 +145,7 @@ export async function handleProbe(req: Request, o: { secret: string | undefined;
     }
     return new Response(metrics.render(), { status: 200, headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" } });
   }
-  if (req.method === "GET") return json(200, { ok: true, region: o.region ?? null, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
+  if (req.method === "GET") return json(200, { ok: true, ready: Boolean(o.secret), region: o.region ?? null, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
   if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint" });
   if (!o.secret) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "no_secret" }); return json(503, { error: "Probe has no PROBE_SECRET configured" }); }
   const declared = req.headers.get("content-length");

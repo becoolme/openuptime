@@ -148,6 +148,28 @@ describe.skipIf(!url)("regions", () => {
     expect(detail.status).not.toBe("down");
   });
 
+  it("fails over inside one region and records one regional result and charge for the run", async () => {
+    const multiEnv = { ...env, PROBE_REGIONS: JSON.stringify({
+      ...PROBES, "eu-central": ["https://probe.test/api/probe/multi-a", "https://probe.test/api/probe/multi-b"],
+    }) };
+    const call = await signedIn((path, init = {}) => app.fetch(new Request(`${ORIGIN}${path}`, init), multiEnv as never));
+    const m = (await call("POST", "/monitors", web("Pooled", { regions: ["eu-central"] }))).body;
+    answers["multi-a"] = "down";
+    answers["multi-b"] = { ok: true, statusCode: 200, latencyMs: 35 };
+    try {
+      const checked = await call("POST", `/monitors/${m.id}/check`);
+      expect(checked.body).toEqual({ ok: true });
+      const detail = (await call("GET", `/monitors/${m.id}`)).body;
+      expect(detail.results).toHaveLength(1);
+      expect(detail.results[0]).toMatchObject({ region: "eu-central", ok: true, statusCode: 200 });
+      expect(detail.regionStats).toHaveLength(1);
+      expect(detail.regionStats[0]).toMatchObject({ region: "eu-central", checks24h: 1, uptime24h: 100 });
+    } finally {
+      delete answers["multi-a"];
+      delete answers["multi-b"];
+    }
+  });
+
   it("sends a single manual request from the named region without recording it", async () => {
     const call = await signedIn();
     const m = (await call("POST", "/monitors", web("Spot", { regions: ["us-east"] }))).body;
