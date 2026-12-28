@@ -29,6 +29,20 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "outbound-private-probes", date: "2026-12-27", edition: "community",
+    title: { en: "Monitor private networks with outbound probes", zh: "用出站探针监控私有网络" },
+    summary: { en: "Enroll a probe that connects out to OpenUptime and checks internal HTTP and TCP services without an inbound port.", zh: "登记一个主动连接 OpenUptime 的探针，无需开放入站端口即可检测内网的 HTTP 和 TCP 服务。" },
+    points: [
+      { en: "A project administrator enrolls a probe, chooses its private region, can rotate its token and can revoke it.", zh: "项目管理员可以登记探针、选择私有区域、轮换令牌，也可以撤销探针。" },
+      { en: "The probe polls for time-limited jobs over an outbound HTTPS connection and submits results against a lease, so a disconnected probe leaves a check inconclusive instead of retrying the private target elsewhere.", zh: "探针通过出站 HTTPS 连接领取限时任务并按租约提交结果；探针断开时检测结果为无法确定，不会在其他位置重试私有目标。" },
+      { en: "Private HTTP GET and TCP checks keep their project and network restrictions during spot checks and imports.", zh: "私有 HTTP GET 和 TCP 检测在手动检测和导入时也会遵守项目及网络范围限制。" },
+      { en: "The Probes page lists each enrolled probe with its connection state, capabilities and recent activity.", zh: "探针页面会列出每个已登记的探针及其连接状态、能力和最近活动。" },
+      { en: "A busy probe runs up to 16 checks at once; further checks wait briefly for a slot without losing any of their own timeout.", zh: "繁忙的探针最多同时运行 16 个检测；其余检测会短暂等待空闲名额，且不占用自身的超时时间。" },
+    ],
+    upgrade: { en: "Existing URL-based probes and server agents keep working unchanged. Update a probe before running it in outbound mode with PROBE_TOKEN and OPENUPTIME_URL.", zh: "现有基于 URL 的探针和服务器 agent 无需任何改动即可继续工作。要以出站模式运行探针，请先更新探针并设置 PROBE_TOKEN 和 OPENUPTIME_URL。" },
+    link: { href: "/docs/regions", label: { en: "Read the multi-region docs", zh: "阅读多区域检测文档" } },
+  },
+  {
     id: "probe-health-view", date: "2026-12-27", edition: "community",
     title: { en: "Probe health by region", zh: "按区域查看探针健康状况" },
     summary: { en: "A new Probes page and scoped read API show each remote probe's readiness, capabilities, recent workload and why a selected check cannot run there.", zh: "新增“探针”页面和按范围读取的接口，显示每个远程探针的就绪状态、能力、近期负载，以及已选检测无法在该区域运行的原因。" },

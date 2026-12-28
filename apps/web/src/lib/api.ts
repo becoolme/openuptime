@@ -64,7 +64,15 @@ export type RegionStat = {
   region: string; checks24h: number; uptime24h: number | null; avgLatency24h: number | null;
   last: { ok: boolean; statusCode: number | null; latencyMs: number | null; error: string | null; checkedAt: string } | null;
 };
-export type RegionList = { regions: { id: string; name: string }[]; types: string[]; maxPerMonitor: number | null; ping?: boolean };
+export type RegionList = { regions: { id: string; name: string; private?: boolean; outbound?: boolean }[]; types: string[]; maxPerMonitor: number | null; ping?: boolean };
+export type EnrolledProbe = {
+  id: string; name: string; region: string; projectId: string;
+  connection: "connected" | "disconnected" | "revoked"; connected: boolean;
+  tokenHint: string; capabilities: string[]; version: string;
+  lastSeenAt: string | null; lastClaimAt: string | null; lastResultAt: string | null; lastError: string | null;
+  createdAt: string; rotatedAt: string | null; revokedAt: string | null;
+};
+export type ProbeEnrollment = { probe: EnrolledProbe; token: string };
 export type ProbeBlocker = { monitorId: string; monitorName: string; monitorType: string; reason: string };
 export type ProbeHealthItem = {
   region: string; name: string;
@@ -99,6 +107,10 @@ export type ProbeHealth = {
   workloadWindowSec: number;
   scope: { workspaceId: string; projectId: string | null; allProjects: boolean; projectIds: string[] };
   probes: ProbeHealthItem[];
+  /** outbound probes enrolled in the listed projects */
+  enrolled: EnrolledProbe[];
+  /** the caller may enroll, rotate and revoke here: an owner or admin with one project selected */
+  canManage: boolean;
 };
 export type SpotCheck = { ok: true; region?: string; result?: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string } };
 export type DiagnosisKind = "dns" | "connect" | "tls" | "timeout" | "http" | "assertion" | "blocked" | "other";
@@ -377,6 +389,9 @@ export const api = {
   createProject: (name: string) => req<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }),
   renameProject: (id: string, name: string) => req<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
   deleteProject: (id: string) => req<void>(`/projects/${id}`, { method: "DELETE" }),
+  createProbe: (b: { name: string; region: string }) => req<ProbeEnrollment>("/probes", { method: "POST", body: JSON.stringify(b) }),
+  rotateProbe: (id: string) => req<ProbeEnrollment>(`/probes/${id}/rotate`, { method: "POST" }),
+  revokeProbe: (id: string) => req<void>(`/probes/${id}`, { method: "DELETE" }),
   servers: () => req<ServerList>("/servers"),
   server: (id: string, range: ServerRange) => req<ServerDetail>(`/servers/${id}?range=${range}`),
   updateServer: (id: string, b: Partial<Pick<Server, "name" | "tags" | "intervalSec">>) => req<Server>(`/servers/${id}`, { method: "PATCH", body: JSON.stringify(b) }),

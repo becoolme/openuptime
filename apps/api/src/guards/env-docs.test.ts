@@ -192,6 +192,7 @@ describe("probe environment variables", () => {
     expect(probeCode).toEqual(expect.arrayContaining([
       "PROBE_SECRET", "PROBE_REGION", "PROBE_BUILD_REGIONS", "HOST", "PORT", "CHECK_USER_AGENT",
       "CHECK_SIGNING_KEY", "CHECK_SIGNATURE_AGENT", "ALLOW_PRIVATE_TARGETS", "OUTBOUND_PROXY",
+      "OPENUPTIME_URL", "PROBE_TOKEN", "PROBE_ALLOWED_TARGETS", "PROBE_CONCURRENCY",
     ]));
     expect(probeCode.every((n) => NAME.test(n))).toBe(true);
   });

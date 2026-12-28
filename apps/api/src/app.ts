@@ -8,11 +8,12 @@ import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, t
 import { connectionString, databaseOptions, type AppEnv } from "./env";
 import { lazy } from "./lazy";
 import { mountMcp } from "./mcp-route";
-import { apiBodyLimit, channelPreviewPost, credentialRateLimit, nonMutatingPost, rejectInAllProjects, requireOrg } from "./middleware";
+import { apiBodyLimit, channelPreviewPost, credentialRateLimit, listedProjects, nonMutatingPost, rejectInAllProjects, requireOrg } from "./middleware";
 import { alertLog, settings } from "./routes/alert-log";
 import { channels } from "./routes/channels";
 import { push } from "./routes/push";
 import { probes } from "./routes/probes";
+import { probeJobs } from "./routes/probe-jobs";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
 import { monitors } from "./routes/monitors";
@@ -28,7 +29,7 @@ import { configureProbes } from "./probes";
 import { allow, clientIp, safeEqual } from "./ratelimit";
 import { community, runPeriodic, type Edition } from "./edition";
 import { idempotency } from "./idempotency";
-import { availableRegions } from "./probes";
+import { availableRegions, availableRegionsFor } from "./probes";
 import { PROBE_TYPES } from "./regions";
 import { runDueChecks } from "./scheduler";
 import { acceptHeartbeat } from "./heartbeat";
@@ -282,6 +283,9 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   // server agents report here with their project's install key; it can do nothing else
   app.route("/api/agent", agent);
 
+  // enrolled outbound probes poll here with their project's probe token; inbound connections are never needed
+  app.route("/api/probe", probeJobs);
+
   // Prometheus text exposition of the in-process funnel counters (docs/reference.md): gated like the other
   // internal routes, because counts and probe regions are operational detail, not public information.
   app.get("/internal/metrics", (c) => {
@@ -324,7 +328,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   authed.use("*", requireOrg);
   authed.use("*", credentialRateLimit);
   // routes that act on the active project: in the "All projects" view only their reads work (channels are workspace-wide and are guarded in their own route)
-  for (const path of ["/monitors", "/incidents", "/alert-log", "/maintenance", "/status-pages", "/servers"]) authed.use(`${path}/*`, rejectInAllProjects);
+  for (const path of ["/monitors", "/incidents", "/alert-log", "/maintenance", "/status-pages", "/servers", "/probes"]) authed.use(`${path}/*`, rejectInAllProjects);
   // a creation carrying an Idempotency-Key replays its first response instead of creating a second record
   authed.use("*", idempotency);
   // the edition's audit sink sees only authenticated mutations that succeeded (a replayed create is not one, so
@@ -419,8 +423,9 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   // where checks can run from on this deployment, and how many of those one monitor may use under the workspace's plan (null: no limit)
   authed.get("/regions", async (c) => {
     const plan = await c.get("entitlements").plan(c.get("orgId"));
+    const regions = await availableRegionsFor(c.get("repo"), c.get("orgId"), await listedProjects(c));
     // ping: whether this deployment itself can send ICMP, so the form offers ping monitors only where they can run
-    return c.json({ regions: availableRegions(), types: PROBE_TYPES, maxPerMonitor: plan?.maxRegions ?? null, ping: await pingAvailable() });
+    return c.json({ regions, types: PROBE_TYPES, maxPerMonitor: plan?.maxRegions ?? null, ping: await pingAvailable() });
   });
   // sidebar badges: one round trip, four counts
   authed.get("/counts", async (c) => {

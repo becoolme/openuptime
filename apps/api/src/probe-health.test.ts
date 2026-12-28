@@ -100,6 +100,13 @@ describe("probe health helpers", () => {
     expect(get).toHaveBeenCalledTimes(1);
   });
 
+  it("does not call an outbound-only probe ready for signed checks", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: string) => String(input).endsWith("/ready")
+      ? Response.json({ ok: true, ready: true, mode: "outbound" })
+      : Response.json({ ok: true, ready: false, version: "0.1.0", capabilities: [] })));
+    expect(await fetchLiveProbe(endpoint("office"))).toMatchObject({ reachable: true, ready: false, readyError: "Probe is not ready" });
+  });
+
   it("reuses recent live answers and reads only a few probes at a time", async () => {
     let running = 0, most = 0;
     const get = vi.fn(async () => {

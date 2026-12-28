@@ -2,11 +2,11 @@ import { log } from "@openuptime/kit/logger";
 import { inc, setGauge } from "./metrics";
 import { prepareMcpOAuth, addOAuthTiming } from "./mcp-oauth";
 import { mcpToolsEqual } from "./mcp-monitor-schema";
-import { mcpObservationSchema } from "./mcp-config";
 import { readCapped } from "./netguard";
-import { sanitizeDiagnosis, sanitizeSteps } from "./diagnosis";
-import { fieldValuesSchema, canonicalValue } from "./field-changes";
-import type { Monitor, RegionResult, Repo } from "@openuptime/repo";
+import { canonicalValue } from "./field-changes";
+import { outcomeOf } from "./probe-outcome";
+import type { EnrolledProbe, Monitor, ProbeJobSnapshot, RegionResult, Repo } from "@openuptime/repo";
+import { PROBE_CONNECTED_MS, PROBE_QUEUE_WAIT_MS, PROBE_WAIT_POLL_MAX_MS, PROBE_WAIT_POLL_MS, probeJobPayload } from "./outbound-probes";
 import { runCheck, type CheckInput, type CheckOutcome } from "./checker";
 import { recordProbeContact } from "./probe-contact";
 import { capabilityNeeds, parseProbeAdvertisement, probeReason, type CapabilityNeed } from "./probe-info";
@@ -149,35 +149,58 @@ export function configureProbes(env: { PROBE_REGIONS?: string; PROBE_SECRET?: st
 export const configuredProbes = (): ProbeRegion[] => [...regions.values()];
 
 /** The regions a monitor may use here, `auto` first. */
-export function availableRegions(): { id: string; name: string }[] {
-  return [{ id: AUTO, name: "Auto" }, ...[...regions.values()].map(({ id, name }) => ({ id, name }))];
+export function availableRegions(): { id: string; name: string; private?: boolean }[] {
+  return [{ id: AUTO, name: "Auto" }, ...[...regions.values()].map(({ id, name, private: isPrivate }) => ({ id, name, ...(isPrivate ? { private: true } : {}) }))];
+}
+
+/** The configured regions plus the active outbound probes of the projects the caller may see. */
+export async function availableRegionsFor(repo: Repo, orgId: string, projectIds: string | string[]): Promise<{ id: string; name: string; private?: boolean; outbound?: boolean }[]> {
+  const enrolled = (await repo.listEnrolledProbes(orgId, projectIds)).filter((p) => !p.revokedAt && !regions.has(p.region));
+  return [...availableRegions(), ...enrolled.map((p) => ({ id: p.region, name: p.name, private: true, outbound: true }))];
 }
 
 export const usesOnlyPrivateProbes = (type: string, ids: string[]) => type === "mcp" && ids.length > 0 && ids.every(id => regions.get(id)?.private === true);
 
 export const isRegionConfigured = (id: string) => id === AUTO || regions.has(id);
 
+/** Is this region known to the deployment or an active outbound probe of this project? */
+export async function regionConfiguredFor(repo: Repo | undefined, orgId: string | undefined, projectId: string | undefined, region: string): Promise<boolean> {
+  if (region === AUTO || regions.has(region)) return true;
+  if (!repo || !orgId || !projectId || typeof repo.enrolledProbeByRegion !== "function") return false;
+  return !!(await repo.enrolledProbeByRegion(orgId, projectId, region));
+}
+
+/** Is this region private (configured private, or an enrolled outbound probe whether active or revoked)? */
+export async function isPrivateRegion(repo: Repo | undefined, orgId: string | undefined, projectId: string | undefined, region: string): Promise<boolean> {
+  if (regions.get(region)?.private === true) return true;
+  if (!repo || !orgId || !projectId || typeof repo.enrolledProbeByRegion !== "function") return false;
+  return !!(await repo.enrolledProbeByRegion(orgId, projectId, region, { includeRevoked: true }));
+}
+
+/**
+ * True when a monitor runs only where its owner decides what may be reached, so its target need not be public. MCP
+ * checks have that in a region the operator marked private. HTTP and TCP checks have it only on outbound probes
+ * enrolled in the same project (active or revoked): a deployment's private region is shared by every workspace, and
+ * must not become a way into its network.
+ */
+export async function usesOnlyPrivateRegions(repo: Repo | undefined, type: string, ids: string[], orgId: string | undefined, projectId: string | undefined): Promise<boolean> {
+  if (usesOnlyPrivateProbes(type, ids)) return true;
+  if ((type !== "http" && type !== "tcp") || !ids.length) return false;
+  if (!repo || !orgId || !projectId || typeof repo.enrolledProbeByRegion !== "function") return false;
+  for (const id of ids) {
+    if (id === AUTO || regions.has(id) || !(await repo.enrolledProbeByRegion(orgId, projectId, id, { includeRevoked: true }))) return false;
+  }
+  return true;
+}
+
+/** Does a region belong to an active outbound probe of this project? */
+export async function outboundRegion(repo: Repo | undefined, orgId: string | undefined, projectId: string | undefined, region: string): Promise<boolean> {
+  if (!repo || !orgId || !projectId || region === AUTO || typeof repo.enrolledProbeByRegion !== "function") return false;
+  return !!(await repo.enrolledProbeByRegion(orgId, projectId, region));
+}
+
 /** What running a check in one region came to: an outcome, or that the region could not be asked at all. */
 export type RegionRun = { region: string; outcome: CheckOutcome } | { region: string; unreachable: string; uncertain?: true };
-
-const outcomeOf = (v: unknown): CheckOutcome | null => {
-  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown; fieldValues?: unknown } | null;
-  if (!o || typeof o.ok !== "boolean") return null;
-  // a probe's diagnosis is checked and cut to size like everything else it sends; older probes send none
-  const diagnosis = o.ok ? undefined : sanitizeDiagnosis(o.diagnosis);
-  const steps = sanitizeSteps(o.steps);
-  return {
-    ...(diagnosis ? { diagnosis } : {}),
-    ...(steps ? { steps } : {}),
-    ...(o.ok && o.fieldValues && fieldValuesSchema.safeParse(o.fieldValues).success ? { fieldValues: fieldValuesSchema.parse(o.fieldValues) } : {}),
-    ok: o.ok,
-    ...(typeof o.degraded === "boolean" ? { degraded: o.degraded } : {}),
-    ...(o.mcp && mcpObservationSchema.safeParse(o.mcp).success ? { mcp: mcpObservationSchema.parse(o.mcp) } : {}),
-    ...(typeof o.statusCode === "number" ? { statusCode: o.statusCode } : {}),
-    ...(typeof o.latencyMs === "number" ? { latencyMs: o.latencyMs } : {}),
-    ...(typeof o.error === "string" ? { error: o.error.slice(0, 500) } : {}),
-  };
-};
 
 /**
  * Run a check from `region`. A probe that cannot be reached, refuses us or answers nonsense is `unreachable`: that says
@@ -451,6 +474,66 @@ function knownMissing(instance: ProbeInstance, needs: CapabilityNeed[]): boolean
   return needs.some(({ capability }) => !state.capabilities!.includes(capability));
 }
 
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Runs one check through an enrolled probe that polls for jobs; its missing answer is inconclusive, never a target failure. */
+async function runOutboundProbe(
+  region: string, input: CheckInput, probe: EnrolledProbe, repo: Repo, monitorId: string | null,
+  lost: (unreachable: string) => RegionRun, answered: (outcome: CheckOutcome) => RegionRun,
+): Promise<RegionRun> {
+  // Start with the two narrowest server-side protocols; operators can restrict targets locally as well.
+  if (input.type !== "http" && input.type !== "tcp") return lost("Private probes support HTTP GET and TCP checks only");
+  if (input.type === "http" && ((input.method || "GET") !== "GET" || input.apiFlow?.steps?.length)) return lost("Private probes support HTTP GET and TCP checks only");
+  if (!probe.lastSeenAt || Date.now() - probe.lastSeenAt.getTime() > PROBE_CONNECTED_MS) return lost("Private probe is not connected");
+  // Checked before queueing: a probe too old for this check would ignore what it does not know and report a wrong result.
+  const missing = capabilityNeeds(input).find(({ capability }) => !probe.capabilities.includes(capability));
+  if (missing) return lost(missing.reason);
+  let job;
+  try {
+    // Until the probe claims the job this is how long it may wait for a free slot; the claim then starts the check's own time.
+    job = await repo.createProbeJob({
+      probeId: probe.id, organizationId: probe.organizationId, projectId: probe.projectId, monitorId, region,
+      payload: probeJobPayload(input), expiresAt: new Date(Date.now() + PROBE_QUEUE_WAIT_MS),
+    });
+  } catch (e) {
+    log.error("could not queue private probe job", { err: e, monitorId });
+    return lost("Could not queue the private probe job");
+  }
+  const completed = (snapshot: ProbeJobSnapshot): RegionRun | null => {
+    if (snapshot.state !== "completed") return null;
+    const result = snapshot.result as (CheckOutcome & { inconclusive?: boolean }) | null;
+    if (!result) return lost("Private probe returned no result");
+    if (result.inconclusive === true) return lost((typeof result.error === "string" && probeReason(result.error)) || "Private probe refused the check");
+    const outcome = outcomeOf(result);
+    return outcome ? answered(outcome) : lost("Private probe answered with something that is not a result");
+  };
+  const overdue = (state: ProbeJobSnapshot["state"]) => state === "pending" ? "Private probe was too busy to start the check" : "Private probe did not answer in time";
+  let deadline = job.expiresAt.getTime();
+  let pause = PROBE_WAIT_POLL_MS;
+  for (;;) {
+    await sleep(Math.max(1, Math.min(pause, deadline - Date.now())));
+    pause = Math.min(PROBE_WAIT_POLL_MAX_MS, Math.round(pause * 1.5));
+    // read the clock first, so a result committed right at the deadline is still seen before the job is closed
+    const now = Date.now();
+    let snapshot;
+    try {
+      snapshot = await repo.probeJob(job.id);
+    } catch (e) {
+      log.warn("could not read private probe job", { err: e, monitorId });
+      return lost("Could not read the private probe job");
+    }
+    if (!snapshot) return lost("Private probe job disappeared");
+    const done = completed(snapshot);
+    if (done) return done;
+    if (snapshot.state === "expired" || snapshot.state === "cancelled") return lost("Private probe did not answer in time");
+    deadline = snapshot.expiresAt.getTime();
+    if (now >= deadline) {
+      await repo.expireProbeJob(job.id, new Date(now)).catch((e) => log.warn("could not expire private probe job", { err: e, monitorId }));
+      return lost(overdue(snapshot.state));
+    }
+  }
+}
+
 export async function runInRegion(region: string, input: CheckInput, repo?: Repo): Promise<RegionRun> {
   if (input.type === "mcp" && input.mcpConfig?.oauth) {
     const snapshot = "id" in input && "organizationId" in input ? input as Monitor : undefined;
@@ -467,9 +550,22 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   const probe = regions.get(region);
   // Every path below that does not produce an outcome from the probe itself counts as unreachable for it.
   // The label is clamped to configured-looking ids, so a stray region string can never grow the registry.
-  const probeLabel = REGION_ID.test(region) ? region : "unconfigured";
+  let probeLabel = REGION_ID.test(region) ? region : "unconfigured";
   const lost = (unreachable: string, uncertain = false): RegionRun => { inc("openuptime_probe_unreachable_total", 1, { region: probeLabel }); return { region, unreachable, ...(uncertain ? { uncertain: true as const } : {}) }; };
   const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region: probeLabel }); return { region, outcome }; };
+  // Deployment configuration can change after enrollment. A URL probe with the same region
+  // must never receive an enrolled monitor's payload, even after the enrollment is revoked.
+  const owner = "organizationId" in input && "projectId" in input && "id" in input ? input as Monitor : undefined;
+  if (repo && owner && typeof repo.enrolledProbeByRegion === "function") {
+    const enrolled = await repo.enrolledProbeByRegion(owner.organizationId, owner.projectId, region, { includeRevoked: true });
+    if (enrolled) {
+      // Workspaces name these themselves, so they share one label: names would grow the registry and reach whoever reads it.
+      probeLabel = "outbound";
+      if (enrolled.revokedAt) return lost("Private probe is revoked");
+      if (probe) return lost("Private probe region conflicts with a configured URL probe");
+      return runOutboundProbe(region, input, enrolled, repo, owner.id, lost, answered);
+    }
+  }
   if (!probe) return lost("Region is not configured on this deployment");
   const regionPrivate = probe.private === true;
   // Replacement is always confined to this region and the approved network scope.
@@ -655,6 +751,13 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
     if (out.inconclusive) return inconclusive(out);
     return { out, results: [regionResult({ region: AUTO, ...out })] };
   }
+  // Validate the whole selection before starting any check, including previously imported rows.
+  if (regionList.length > 1 && repo && typeof repo.listEnrolledProbes === "function") {
+    const reserved = new Set((await repo.listEnrolledProbes(m.organizationId, m.projectId)).map((p) => p.region));
+    if (regionList.some((id) => reserved.has(id)) && regionList.some((id) => !reserved.has(id))) {
+      return inconclusive({ ok: false, inconclusive: true, error: "Outbound private probes cannot be mixed with other regions" });
+    }
+  }
   const runs = await Promise.all(regionList.map((r) => runInRegion(r, m, repo)));
   const unavailable = runs.flatMap((r) => ("unreachable" in r ? [{ region: r.region, reason: r.unreachable }] : []));
   if (unavailable.length) log.warn("probes unavailable", { monitorId: m.id, unavailable });
@@ -665,7 +768,7 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
   }
   const detail = unavailable.length ? ` (${unavailable.map((u) => `${u.region}: ${u.reason}`).join("; ")})` : "";
   // Choosing a private region says where the target may be reached from; `auto` is not one of those places.
-  const privateSelected = regionList.some((r) => regions.get(r)?.private === true);
+  const privateSelected = (await Promise.all(regionList.filter((r) => r !== AUTO).map((r) => isPrivateRegion(repo, m.organizationId, m.projectId, r)))).some(Boolean);
   // A probe may have sent the request before its answer was lost: never replay a mutating check elsewhere.
   const uncertain = runs.some((r) => "unreachable" in r && r.uncertain === true);
   // An unreachable MCP probe must never cause an extra potentially mutating call elsewhere.

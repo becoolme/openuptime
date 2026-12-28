@@ -56,6 +56,18 @@ function enterCheck(): boolean {
 
 const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", "cache-control": "no-store" } });
 
+/** What this probe can run, for the capability answer and for outbound claims alike. */
+export async function probeCapabilities(): Promise<string[]> {
+  return [
+    BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY,
+    JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY,
+    ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : []),
+  ];
+}
+
+/** Outbound mode as the health answers see it: running with an accepted token, or refused by the API. */
+export type OutboundState = "active" | "rejected";
+
 /** The scheduler's request, or the reason it is not acceptable. Only the types a probe runs; nothing else is let through. */
 export function parseCheck(raw: unknown): { input: CheckInput } | { error: string } {
   const o = raw as Record<string, unknown> | null;
@@ -129,24 +141,27 @@ async function sameSecret(given: string | null, expected: string): Promise<boole
  * adapters around it differ. Nothing here depends on where it runs, so the region a result comes from is the place the
  * function is deployed to.
  */
-export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string }): Promise<Response> {
+export async function handleProbe(req: Request, o: { secret: string | undefined; region?: string; outbound?: () => OutboundState | undefined }): Promise<Response> {
   // Liveness is process-only. Readiness is "can accept signed checks": without a secret this probe refuses every
   // check, so it must not report ready. They are answered at the root (the Node server) and under a Vercel region
   // function (/api/probe/<region>/live); a plain GET elsewhere keeps answering the capability list the scheduler
   // discovers probes with. Metrics need the probe secret as a bearer token, so a public probe does not publish them.
   const path = new URL(req.url).pathname;
   const at = (name: string) => path === `/${name}` || new RegExp(`^/api/probe/[A-Za-z0-9_-]+/${name}$`).test(path);
+  const outbound = o.outbound?.();
   if (req.method === "GET" && at("live")) return json(200, { ok: true, region: o.region ?? null, version: PROBE_VERSION });
-  if (req.method === "GET" && at("ready")) return o.secret
-    ? json(200, { ok: true, ready: true, region: o.region ?? null, version: PROBE_VERSION })
-    : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET configured", version: PROBE_VERSION });
+  if (req.method === "GET" && at("ready")) return !o.secret && outbound === "rejected"
+    ? json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe token was rejected", version: PROBE_VERSION })
+    : o.secret || outbound
+      ? json(200, { ok: true, ready: true, region: o.region ?? null, version: PROBE_VERSION, ...(outbound ? { outbound: true } : {}) })
+      : json(503, { ok: false, ready: false, region: o.region ?? null, error: "Probe has no PROBE_SECRET or PROBE_TOKEN configured", version: PROBE_VERSION });
   if (req.method === "GET" && at("metrics")) {
     if (!o.secret || !(await sameSecret(req.headers.get("authorization"), `Bearer ${o.secret}`))) {
       return json(401, { error: "Send the probe secret as a bearer token" });
     }
     return new Response(metrics.render(), { status: 200, headers: { "content-type": "text/plain; version=0.0.4; charset=utf-8", "cache-control": "no-store" } });
   }
-  if (req.method === "GET") return json(200, { ok: true, ready: Boolean(o.secret), region: o.region ?? null, version: PROBE_VERSION, capabilities: [BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : [])] });
+  if (req.method === "GET") return json(200, { ok: true, ready: Boolean(o.secret), region: o.region ?? null, version: PROBE_VERSION, capabilities: await probeCapabilities() });
   if (req.method !== "POST") return json(405, { error: "POST a check to this endpoint", code: "bad_request" });
   if (!o.secret) { metrics.inc("openuptime_probe_refused_total", 1, { reason: "no_secret" }); return json(503, { error: "Probe has no PROBE_SECRET configured", code: "probe_not_ready" }); }
   const declared = req.headers.get("content-length");

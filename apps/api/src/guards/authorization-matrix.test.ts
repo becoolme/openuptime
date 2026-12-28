@@ -93,12 +93,16 @@ const MATRIX = [
   ["PATCH", "/servers/:id", "member"],
   ["DELETE", "/servers/:id", "manager"],
 
+  ["GET", "/probes", "member"],
+  ["POST", "/probes", "manager"],
+  ["POST", "/probes/:id/rotate", "manager"],
+  ["DELETE", "/probes/:id", "manager"],
+
   ["GET", "/workspaces", "member"],
   ["GET", "/me", "member"],
   ["GET", "/me/export", "member"],
   ["GET", "/usage", "member"],
   ["GET", "/regions", "member"],
-  ["GET", "/probes", "member"],
   ["GET", "/counts", "member"],
   ["POST", "/workspaces", "member"],
   ["PATCH", "/me/locale", "member"],
@@ -123,7 +127,7 @@ const APPS = [
   { file: "apps/api/src/app.ts", owner: "authed" },
 ] as const;
 
-const ROUTER_NAMES: Set<string> = new Set([...APPS.map((app) => app.owner), "app", "agent", "publicStatus"]);
+const ROUTER_NAMES: Set<string> = new Set([...APPS.map((app) => app.owner), "app", "agent", "probeJobs", "publicStatus"]);
 const METHODS = new Set(["get", "post", "put", "patch", "delete"]);
 const keyOf = (method: string, path: string) => `${method} ${path}`;
 const matrixKeys = new Set(MATRIX.map(([method, path]) => keyOf(method, path)));
@@ -223,7 +227,7 @@ function scanRoutes(): Found[] {
 }
 
 /** Public routers are outside the authenticated matrix; anything else with a route must be classified in APPS. */
-const PUBLIC_ROUTE_OWNERS = new Set(["agent", "publicStatus", "app"]);
+const PUBLIC_ROUTE_OWNERS = new Set(["agent", "probeJobs", "publicStatus", "app"]);
 
 function unclassifiedRouteOwners() {
   const classified: Set<string> = new Set(APPS.map((app) => app.owner));

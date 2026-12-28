@@ -50,6 +50,18 @@ describe("probe handler", () => {
     expect(await (await handleProbe(new Request("http://probe/some/where/live"), { secret })).json()).toHaveProperty("capabilities");
   });
 
+  it("is ready in outbound mode only while the API accepts its token", async () => {
+    const ready = (outbound: "active" | "rejected" | undefined, own?: string) => handleProbe(new Request("http://probe/ready"), { secret: own, outbound: () => outbound });
+    expect((await ready("active")).status).toBe(200);
+    const refused = await ready("rejected");
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ ready: false, error: "Probe token was rejected" });
+    // it still serves signed checks with its own secret
+    expect((await ready("rejected", secret)).status).toBe(200);
+    // the capability answer speaks for signed checks, which a probe without a secret refuses
+    expect(await (await handleProbe(new Request("http://probe/"), { secret: undefined, outbound: () => "active" })).json()).toMatchObject({ ready: false });
+  });
+
   it("serves probe counters as Prometheus text at /metrics", async () => {
     await handleProbe(new Request("http://probe/", { method: "POST", body: "{}" }), { secret });
     expect((await handleProbe(new Request("http://probe/metrics"), { secret })).status).toBe(401);

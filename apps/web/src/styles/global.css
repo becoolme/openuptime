@@ -501,6 +501,8 @@ button.route.tog{width:100%;text-align:left;background:none;border:0;border-top:
 /* probe health: one card per configured region */
 .probe-meta{display:flex;gap:8px 18px;flex-wrap:wrap;color:var(--faint);font-size:13px;margin-bottom:16px}
 .probe-list{display:grid;gap:14px}
+.probe-group{margin:28px 0 4px;font-size:18px}
+.probe-actions{display:flex;gap:8px;flex-wrap:wrap}
 .probe-card{padding:18px 20px;display:grid;gap:12px}
 .probe-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px}
 .probe-head h3{margin:0;font-size:16px}

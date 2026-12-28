@@ -60,7 +60,7 @@ async function readJson(res: Response): Promise<Record<string, unknown> | null> 
 }
 
 /** Errors of the bundled probe that are safe to repeat: a proxy can put endpoints or credentials in its own. */
-const READY_ERRORS = ["Probe has no PROBE_SECRET configured"];
+const READY_ERRORS = ["Probe has no PROBE_SECRET configured", "Probe has no PROBE_SECRET or PROBE_TOKEN configured", "Probe token was rejected"];
 
 /**
  * Readiness and capabilities straight from a probe. This sends the same GET the scheduler discovers probes with, and
@@ -82,10 +82,11 @@ export async function fetchLiveProbe(url: string, now = new Date()): Promise<Liv
   const advertisement = info.status === 200 ? parseProbeAdvertisement(info.body) : null;
   let ready = advertisement && typeof info.body?.ready === "boolean" ? info.body.ready : null;
   let readyError: string | null = null;
-  // Older probes answer readiness only here, and this answer says why a probe is not ready.
+  // Older probes answer readiness only here, and this answer says why a probe is not ready. A probe that only polls for
+  // work answers ready here while it refuses signed checks, so an explicit "not ready" above stands.
   if (ready !== true && info.status) {
     const answer = await read(probeReadyUrl(url));
-    if (typeof answer.body?.ready === "boolean") ready = answer.body.ready;
+    if (ready === null && typeof answer.body?.ready === "boolean") ready = answer.body.ready;
     if (ready === false) readyError = READY_ERRORS.find((known) => known === answer.body?.error) ?? "Probe is not ready";
   }
   const reachable = Boolean(advertisement) || ready !== null;
