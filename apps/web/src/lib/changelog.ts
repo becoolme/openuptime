@@ -37,8 +37,63 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "Replaying an event makes no duplicate incident, an older event cannot reopen a resolved alert, and a new occurrence after recovery opens a new internal incident.", zh: "重放同一事件不会重复创建事件，较旧的事件不能重新打开已恢复的告警，恢复后的新一轮触发会创建新的内部事件。" },
       { en: "External alerts stay internal: they never change monitor uptime or public status pages, and their payload cannot choose channels.", zh: "外部告警保持内部可见：不会改变监控可用率或公开状态页，载荷也不能选择渠道。" },
       { en: "Retries respect the current channel selection and maintenance windows, and operators can inspect delivery results without seeing credentials.", zh: "重试发送前会重新检查当前渠道和维护窗口，运维人员无需查看凭据即可查看发送结果。" },
+      { en: "An alert first seen during maintenance is sent when its sender repeats it after the window, and revoking or deleting a source closes its open incidents without a recovery alert.", zh: "维护期间首次出现的告警会在窗口结束后发送方再次提交时发送；撤销或删除来源会关闭其未恢复的事件，不发送恢复通知。" },
     ],
     link: { href: "/docs/inbound-alerts", label: { en: "Read the inbound alert guide", zh: "阅读外部告警接入指南" } },
+  },
+  {
+    id: "alert-grouping", date: "2026-12-27", edition: "community",
+    title: { en: "Group related chat alerts", zh: "相关聊天告警分组汇总" },
+    summary: { en: "Project alert settings can group alerts by project or by a chosen monitor tag, send the first failure immediately, and summarize later failures and recoveries in chat channels.", zh: "项目告警设置可以按项目或选定的监控标签对告警分组，第一条故障立即发送，后续故障与恢复在聊天渠道中汇总。" },
+    points: [
+      { en: "Grouped chat destinations get the first failure right away, then one summary with the failing count and incident links at the update interval; a new failure appears at the next update even while unchanged groups wait for a longer repeat interval.", zh: "开启分组后，聊天渠道会立即收到第一条故障，之后按更新间隔收到一条含故障数量和事件链接的汇总；即使没有变化的组在等待更长的重复间隔，新故障也会在下一次更新中出现。" },
+      { en: "Recoveries are summarized with the members still failing, and full recovery is announced once after the final active incident resolves.", zh: "恢复情况会与仍在故障的成员一起汇总，直到最后一个活动事件恢复后才发送一次完全恢复通知。" },
+      { en: "Maintenance, dependencies, flapping suppression and alert routing decide membership before grouping, groups are computed per destination and never cross projects, and delivery log summaries list the incidents they covered.", zh: "维护窗口、依赖关系、抖动抑制和告警路由会先于分组生效，分组按目标渠道分别计算且不会跨项目合并，投递日志中的汇总会列出所包含的事件。" },
+      { en: "Turning off grouping cancels pending summaries. Changing a monitor’s tags or channels updates who receives the next summary, and a summary that is retried leaves out incidents that have changed since.", zh: "关闭分组后将取消待发送的摘要。修改监控标签或渠道后，下次汇总会按新设置发送；重试发送的汇总会去掉状态已变化的事件。" },
+      { en: "Other channel types, email and push still deliver each incident separately, as do alerts from MCP monitors; incident ownership, acknowledgement, reminders, escalation and uptime stay per monitor.", zh: "其他类型的渠道、邮件和推送仍逐个事件发送，MCP 监控的告警也不参与分组；事件归属、确认、提醒、升级和可用率仍按监控项计算。" },
+    ],
+    link: { href: "/docs/api#channels", label: { en: "Read about alert grouping in the API docs", zh: "在 API 文档中了解告警分组" } },
+  },
+  {
+    id: "custom-chat-alert-messages", date: "2026-12-27", edition: "community",
+    title: { en: "Custom Slack and Feishu alert messages", zh: "自定义 Slack 和飞书告警消息" },
+    summary: { en: "Slack and Lark / Feishu channels can use their own opening and recovery wording, with a sample preview before saving.", zh: "Slack 和 Lark / 飞书渠道可以使用自定义的故障与恢复消息，并在保存前查看示例预览。" },
+    points: [
+      { en: "Managers can set separate opening and recovery templates with placeholders for project, monitor, state, time, duration and the incident link; unknown placeholders are refused before saving.", zh: "管理员可为故障和恢复消息分别设置模板，支持项目、监控项、状态、时间、时长和事件链接占位符；未知占位符会在保存前被拒绝。" },
+      { en: "Previews, deliveries and retries use the workspace language for status and duration.", zh: "预览、发送和重试都按工作区语言显示状态和时长。" },
+      { en: "The preview sends nothing, and a separate test action sends the built-in test message.", zh: "预览不会发送通知，点击测试才会发送内置测试消息。" },
+      { en: "Long text is shortened to fit the channel while the incident link stays whole, and substituted names cannot trigger mentions; reminders, escalations and other alerts keep their built-in wording.", zh: "过长文本会按渠道限制截断并保留完整事件链接，替换进来的名称不会触发提及；提醒、升级和其他告警继续使用内置文案。" },
+      { en: "Without a template, channels keep the default wording, now with names from your monitors shown as plain text and very long messages shortened.", zh: "未设置模板的渠道仍使用默认文案，但监控名称等内容会按纯文本显示，过长的消息会被截断。" },
+    ],
+  },
+  {
+    id: "workspace-retry-scope", date: "2026-12-27", edition: "community",
+    title: { en: "Consistent workspace retries", zh: "工作区创建重试" },
+    summary: { en: "Retrying a workspace creation with the same idempotency key no longer creates a duplicate when no workspace is selected.", zh: "未选择工作区时，使用同一幂等键重试创建请求不会再重复创建工作区。" },
+    points: [
+      { en: "When no workspace is selected, requests consistently use the workspace you joined first.", zh: "未选择工作区时，请求默认使用你最早加入的工作区。" },
+    ],
+  },
+  {
+    id: "monitor-templates", date: "2026-12-27", edition: "community",
+    title: { en: "Monitor templates", zh: "监控模板" },
+    summary: { en: "Start common health checks from reusable templates, then review and edit the finished monitor before creating it.", zh: "从可复用模板开始常见健康检查，创建前可审阅并修改完整监控配置。" },
+    points: [
+      { en: "The dashboard has a Templates picker with OpenUptime readiness and Spring Boot Actuator health examples.", zh: "控制台新增模板选择器，内置 OpenUptime 就绪检查和 Spring Boot Actuator 健康检查示例。" },
+      { en: "REST and MCP expose the same read-only catalog and draft preparation; saving still uses the normal monitor creation permissions, limits and target validation.", zh: "REST 和 MCP 使用同一套只读目录与草稿准备接口；保存仍沿用正常的监控创建权限、套餐限制和目标校验。" },
+      { en: "Share links omit secret inputs and require URLs without credentials, queries or fragments.", zh: "分享链接不包含密钥输入，网址也不能包含凭据、查询参数或片段。" },
+    ],
+    link: { href: "/docs/monitor-templates", label: { en: "Read the monitor template guide", zh: "阅读监控模板指南" } },
+  },
+  {
+    id: "compose-postgresql-19", date: "2026-12-27", edition: "community",
+    title: { en: "PostgreSQL 19 in Compose", zh: "Compose 使用 PostgreSQL 19" },
+    summary: { en: "New Docker Compose deployments start with PostgreSQL 19.", zh: "新部署的 Docker Compose 默认使用 PostgreSQL 19。" },
+    points: [
+      { en: "The database stays in a named volume across container restarts.", zh: "重启容器后，数据库仍保存在命名数据卷中。" },
+    ],
+    upgrade: { en: "Before switching from 18, stop the app, back up the database and restore into a fresh volume on 19. Keep the old volume for rollback.", zh: "从 18 升级前先停止应用并备份数据库，再将备份恢复到 19 的新数据卷。保留旧卷以便回退。" },
+    link: { href: "/docs/backup", label: { en: "Upgrade PostgreSQL", zh: "升级 PostgreSQL" } },
   },
   {
     id: "server-report-retry", date: "2026-12-19", edition: "community",

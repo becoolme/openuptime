@@ -42,6 +42,18 @@ export type Monitor = {
   /** several regions: how many must fail before it goes down; 0 = a majority of those that answered */
   minRegionsFailing?: number;
 };
+export type MonitorTemplateText = { en: string; zh: string };
+export type MonitorTemplateInput = {
+  key: string; type: "string" | "number" | "boolean" | "url" | "secret";
+  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: MonitorTemplateText;
+};
+export type MonitorTemplate = {
+  version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;
+  inputs: MonitorTemplateInput[]; supportedSettings: string[]; monitor?: Record<string, unknown>;
+};
+export type MonitorTemplateDraft = Partial<Monitor> & { name: string; type: Monitor["type"]; target: string };
+export type MonitorTemplateList = { version: number; templates: MonitorTemplate[] };
+
 export type Project = { id: string; name: string };
 /** One project's line in the "All projects" overview. */
 export type ProjectOverview = Project & { monitors: number; down: number; openIncidents: number };
@@ -94,7 +106,9 @@ export type Incident = {
   deliveries?: AlertDelivery[];
 };
 
-export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
+export type ChatTemplates = { opened?: string; resolved?: string };
+export type ChannelMessagePreview = { opened: string; resolved: string };
+export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string; templates?: ChatTemplates }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
 export type WorkspaceSettings = { alertLogRetentionDays: number; checkRetentionDays: number; monthlyReport: boolean };
 export type StatusPage = { id: string; projectId?: string | null; slug: string; title: string; theme: "light" | "dark" | "auto"; showLatency: boolean; externalUrl?: string | null; hideBranding?: boolean; uptimeOkPct?: number; uptimeWarnPct?: number; mcpEnabled?: boolean; maintenanceReminderHours?: number; customCss?: string | null; branding?: { allowed: boolean; upgradeUrl?: string }; monitorIds?: string[]; components?: { monitorId: string; groupName: string | null }[] };
 
@@ -219,12 +233,21 @@ export type AlertDelivery = {
   statusMessage?: string | null;
   /** when the incident was acknowledged after this alert went out */
   acknowledgedAt?: string | null;
+  /** preformatted grouped chat summary text */
+  groupMessage?: string | null;
+  /** incidents a grouped summary covered */
+  groupedIncidents?: { id: string; monitorName: string; title: string }[] | null;
 };
 
 export type ProjectAlerting = {
   reminderIntervalMin: number | null;
   reminderEmail: boolean;
   escalation: { channelIds: string[]; escalateAfterMin: number }[];
+  /** chat alert grouping: off, by project, or by one monitor tag */
+  groupingMode?: "off" | "project" | "tag";
+  groupingTag?: string | null;
+  groupingUpdateMin?: number;
+  groupingRepeatMin?: number | null;
   /** a project's rules: true when it has its own, false when it follows the workspace default */
   custom?: boolean;
 };
@@ -237,7 +260,7 @@ export type InboundIntegration = {
 };
 export type InboundAlert = {
   id: string; identity: string; state: "firing" | "resolved"; startsAt: string; endsAt: string | null;
-  summary: string; labels: Record<string, string>; lastEventAt: string; incidentId: string | null;
+  summary: string; labels: Record<string, string>; lastEventAt: string; incidentId: string | null; openingSuppressed: boolean;
 };
 export type InboundIntegrationDetail = {
   integration: InboundIntegration;
@@ -280,6 +303,9 @@ export const api = {
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
+  listMonitorTemplates: () => req<MonitorTemplateList>("/monitor-templates"),
+  getMonitorTemplate: (id: string) => req<MonitorTemplate>(`/monitor-templates/${encodeURIComponent(id)}`),
+  prepareMonitorTemplate: (id: string, inputs: Record<string, unknown>) => req<{ template: MonitorTemplate; draft: MonitorTemplateDraft }>(`/monitor-templates/${encodeURIComponent(id)}/draft`, { method: "POST", body: JSON.stringify({ inputs }) }),
   updateMonitor: (id: string, b: Partial<Monitor>) => req<Monitor>(`/monitors/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   deleteMonitor: (id: string) => req<void>(`/monitors/${id}`, { method: "DELETE" }),
   bulkMonitors: (b: { ids: string[]; action: "pause" | "resume" | "delete" | "add_channels" | "remove_channels"; channelIds?: string[] }) =>
@@ -321,7 +347,7 @@ export const api = {
   projectAlerting: (projectId: string) => req<ProjectAlerting>(`/projects/${projectId}/alerting`),
   saveProjectAlerting: (projectId: string, b: ProjectAlerting) => req<ProjectAlerting>(`/projects/${projectId}/alerting`, { method: "PUT", body: JSON.stringify(b) }),
   defaultAlerting: () => req<ProjectAlerting>("/settings/alerting"),
-  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation }) }),
+  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation, groupingMode: b.groupingMode ?? "off", groupingTag: b.groupingTag ?? null, groupingUpdateMin: b.groupingUpdateMin ?? 5, groupingRepeatMin: b.groupingRepeatMin ?? null }) }),
   alertLog: (limit = 30) => req<AlertDelivery[]>(`/alert-log?limit=${limit}`),
   inboundIntegrations: () => req<InboundIntegration[]>("/inbound"),
   inboundIntegration: (id: string) => req<InboundIntegrationDetail>(`/inbound/${id}`),
@@ -340,6 +366,8 @@ export const api = {
   updateChannel: (id: string, b: { name?: string; enabled?: boolean; autoEnable?: boolean; config?: Record<string, unknown> }) => req<Channel>(`/channels/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   rotateChannelSecret: (id: string) => req<Channel>(`/channels/${id}/rotate-secret`, { method: "POST" }),
   testChannel: (id: string) => req<{ ok: boolean }>(`/channels/${id}/test`, { method: "POST" }),
+  previewChannel: (b: { type: "slack" | "lark"; templates: ChatTemplates }) => req<ChannelMessagePreview>("/channels/preview", { method: "POST", body: JSON.stringify(b) }),
+  previewChannelMessages: (id: string, b: { templates?: ChatTemplates } = {}) => req<ChannelMessagePreview>(`/channels/${id}/preview`, { method: "POST", body: JSON.stringify(b) }),
   deleteChannel: (id: string) => req<void>(`/channels/${id}`, { method: "DELETE" }),
   statusPages: () => req<StatusPage[]>("/status-pages"),
   subscribers: (pageId: string) => req<Subscriber[]>(`/status-pages/${pageId}/subscribers`),

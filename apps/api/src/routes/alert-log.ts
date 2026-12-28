@@ -3,7 +3,7 @@ import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
 import { listedProjects, requireManager } from "../middleware";
-import { alerting } from "./projects";
+import { alerting, GROUPING_TAG_MISSING, withStoredGrouping } from "./projects";
 
 /** Alert delivery history for the current project (every project in the "All projects" view), newest first. */
 export const alertLog = new Hono<AppEnv>().get(
@@ -33,9 +33,10 @@ export const settings = new Hono<AppEnv>()
   .get("/alerting", async (c) => c.json(await c.get("repo").getDefaultAlerting(c.get("orgId"))))
   .put("/alerting", requireManager, zValidator("json", alerting), async (c) => {
     if (c.get("projectScope")) return c.json({ error: "This API key is limited to specific projects" }, 403);
-    const v = c.req.valid("json");
-    if (v.escalation.some((s, i) => i > 0 && s.escalateAfterMin <= v.escalation[i - 1].escalateAfterMin)) return c.json({ error: "Each escalation level must come later than the one before" }, 400);
     const repo = c.get("repo");
+    const v = withStoredGrouping(c.req.valid("json"), await repo.getDefaultAlerting(c.get("orgId")));
+    if (v.groupingMode === "tag" && !v.groupingTag) return c.json({ error: GROUPING_TAG_MISSING }, 400);
+    if (v.escalation.some((s, i) => i > 0 && s.escalateAfterMin <= v.escalation[i - 1].escalateAfterMin)) return c.json({ error: "Each escalation level must come later than the one before" }, 400);
     const ids = [...new Set(v.escalation.flatMap((s) => s.channelIds))];
     if (ids.length) {
       const found = await repo.channelsByIds(c.get("orgId"), ids);

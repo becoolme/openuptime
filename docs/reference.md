@@ -173,13 +173,13 @@ Each public status page offers email subscriptions (double opt-in, one-click uns
 
 | Type | Config |
 | --- | --- |
-| Slack | incoming webhook URL |
+| Slack | incoming webhook URL; optional opening and recovery message templates with `{{project}}`, `{{monitor}}`, `{{state}}`, `{{time}}`, `{{duration}}` and `{{incident.url}}` placeholders (`{{project.name}}` and `{{monitor.name}}` also work). `{{time}}` is the incident start or resolution time and `{{duration}}` is filled on recovery. The incident link is kept whole, long messages are cut to the channel limit, and substituted names cannot trigger mentions. Reminders, escalations, tests and other events use the built-in wording. |
 | Discord | channel webhook URL; create it in the channel’s Integrations settings. Alerts do not trigger mentions. |
 | Microsoft Teams | Workflow webhook URL accepting an Adaptive Card message envelope. Use “When a Teams webhook request is received” with “Anyone” authentication; authenticated tenant/user triggers and legacy MessageCard connectors are not supported. A successful delivery means the workflow accepted the request, not that its later posting action completed. |
 | Bark | optional Bark server origin URL (default `https://api.day.app`; a self-hosted server needs `https://`), device key (6–64 letters, digits, `_` or `-`; masked in API responses). Redirects are refused and the public-target network policy applies to self-hosted servers. Outage alerts are sent as time-sensitive notifications, recovery alerts as normal ones. |
 | Apprise | Apprise API URL of a saved configuration (`https://host/notify/<key>`; the stateless `/notify` endpoint is refused), optional tags, optional bearer access token (needs `https://`). Redirects are refused and the public-target network policy applies, so an Apprise server on a private address is refused unless private targets are allowed. Recovery is sent as type `success`, slow-response and schema-drift alerts as `warning`, other alerts as `failure`. |
 | ntfy | server origin URL (for example `https://ntfy.sh`), topic, optional bearer access token, priority string `1`–`5` (default `3`). Topic: 1–64 letters, digits, `_` or `-`. Redirects are refused; the public-target network policy applies to self-hosted servers too, so a server on a private address is refused unless private targets are allowed. An access token requires an `https://` server and printable ASCII; an empty token removes it. The topic is masked in API responses. Long messages are truncated below 4096 UTF-8 bytes. Receives outage, recovery and escalation alerts; periodic incident reminders intentionally remain limited to push, browser notifications and project-opted-in email, as with other webhook channels. |
-| Lark / Feishu | custom bot webhook URL (`open.larksuite.com` or `open.feishu.cn`), optional signing secret |
+| Lark / Feishu | custom bot webhook URL (`open.larksuite.com` or `open.feishu.cn`), optional signing secret, and the same optional opening and recovery message templates as Slack (unknown placeholders are refused before saving). |
 | Webhook | URL (receives a JSON POST) and a `whsec_` signing secret, generated when the channel is created. Requests carry `webhook-id` (the same on every retry of a delivery), `webhook-timestamp` and `webhook-signature` (`v1,` + base64 HMAC-SHA256 of `{id}.{timestamp}.{body}`) in the Standard Webhooks format. Owners and admins rotate the secret with `POST /api/channels/:id/rotate-secret`; channels created before signing stay unsigned until they get one. Optional: `method` (`POST`, `PUT` or `PATCH`), up to 10 custom `headers` (values masked for members; `Host`, `Content-Type`, `Content-Length` and `webhook-*` are reserved), an `events` subset of `incident.opened` / `incident.resolved` / `incident.escalated`, and a `template` body (up to 8000 characters, `contentType` default `application/json`) with `{{placeholders}}`, validated on save. |
 | Telegram | bot token + chat ID |
 | PagerDuty | Events API v2 routing key (trigger on open, resolve on recovery) |
@@ -195,7 +195,8 @@ its own source path and for its own project, and payloads cannot choose channels
 alerts each, 60 requests per minute per token and 240 per minute per client address. External events create internal
 automatic incidents (no monitor, uptime or public status page impact); replays are ignored and an older event cannot
 reopen a resolved alert. They use the selected channels, routing policy, maintenance windows and delivery
-log like monitor alerts, and `GET /api/inbound/:id` shows current state and delivery results without credentials. Setup
+log like monitor alerts, without reminders or escalation. An alert first seen during project-wide maintenance is sent on
+its first repeat after the window. Revoking or deleting a source closes its open incidents without a recovery alert, and `GET /api/inbound/:id` shows current state and delivery results without credentials. Setup
 and fixtures are at `/docs/inbound-alerts` and in `examples/inbound-alerts/`.
 
 ## Analytics (Plausible)

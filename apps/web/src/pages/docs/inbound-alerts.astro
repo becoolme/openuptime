@@ -30,6 +30,7 @@ import Doc from "../../layouts/Doc.astro";
       <li>Send a test alert and check the result under <strong>Alerting</strong> or with <code>GET /api/inbound/:id</code>. Rotate with <code>POST /api/inbound/:id/rotate-token</code>, or revoke with <code>POST /api/inbound/:id/revoke</code>.</li>
     </ol>
     <p>An integration can be paused with <code>PATCH /api/inbound/:id &#123;"enabled":false&#125;</code>, renamed, or given a different channel list. A revoked credential stays refused and cannot be rotated back; delete the integration and create a new one if you need a fresh credential.</p>
+    <p>Pausing leaves open alerts open: they are not sent or listed in grouped summaries while the source is paused, and a recovery the sender posts meanwhile is refused, so send it again after resuming. Revoking or deleting a source closes the incidents it left open, without sending a recovery. A channel cannot be removed while a source that is not revoked still selects it.</p>
     <h2 id="formats">Payload formats</h2>
     <h3 id="generic">Generic JSON</h3>
     <p>The generic endpoint accepts one event object or an <code>alerts</code> array with up to 100 events. Each event needs a stable <code>id</code>, <code>state</code> (<code>firing</code> or <code>resolved</code>) and RFC 3339 <code>startsAt</code>; recovery events also carry <code>endsAt</code>. Optional <code>summary</code> and flat string <code>labels</code> are bounded and stored for inspection.</p>
@@ -59,9 +60,11 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
     <h2 id="behaviour">State, lifecycle and delivery</h2>
     <ul>
       <li>Generic IDs are limited to 200 characters and fingerprints to 128. Each member of a batch is normalized to its source, stable identity, state, start and end times, summary and bounded labels (at most 32 labels, keys up to 64 characters and values up to 200).</li>
-      <li>Replaying the same event does nothing: no new incident and no second notification. An older event cannot reopen an alert that is already resolved; a later firing with a new <code>startsAt</code> after the resolution can open a new occurrence and notify again.</li>
+      <li>Replaying the same event does nothing: no new incident and no second notification. An older event cannot reopen an alert that is already resolved; a later firing with a new <code>startsAt</code> after the resolution can open a new occurrence and notify again. Once an alert is resolved, a firing that repeats its original <code>startsAt</code> is ignored.</li>
       <li>A firing transition opens an internal automatic incident; a resolution closes that same incident. Routing policy, selected channels, disabled-channel skips and the delivery log work as they do for monitor alerts.</li>
-      <li>A project-wide maintenance window (no monitors selected) suppresses notification for inbound transitions while keeping the current state and recording a skipped delivery with <code>suppressed: maintenance</code>.</li>
+      <li>A project-wide maintenance window (no monitors selected) suppresses notification for inbound transitions while keeping the current state and recording a skipped delivery with <code>suppressed: maintenance</code>. An alert first seen during the window is sent when the sender next repeats it after the window, so it depends on the repeat interval in Alertmanager or Grafana; a sender that posts only once has to post again. If the alert recovers before that, neither message is sent. A recovery received during the window is not sent on its own later.</li>
+      <li>Reminders and escalation do not apply to inbound alerts. Their opening and recovery are the only notifications.</li>
+      <li>When the project groups chat alerts by project, inbound alerts join the same summaries, which wait for a project-wide maintenance window to end. Grouping by tag leaves them out, because they have no monitor tags, and sends each one separately.</li>
       <li>Retries check that the source and destination are still active and respect the current maintenance window.</li>
       <li>Inbound events never touch monitor uptime or public status pages, and an outbound webhook that points back at an inbound endpoint cannot loop because the outbound payload is not an accepted inbound format.</li>
     </ul>
@@ -72,7 +75,7 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
       <li>Operators can read <code>GET /api/inbound</code> and <code>GET /api/inbound/:id</code> to see each integration's source, selected channels, current alert states and recent delivery rows without ever seeing the token or its hash.</li>
     </ul>
     <h2 id="inspect">Inspect state and deliveries</h2>
-    <p><code>GET /api/inbound/:id</code> returns the integration metadata, its current alert states and its delivery rows. Each alert carries its identity, state, timestamps, summary, bounded labels and the internal incident id; each delivery row carries the channel, status, attempts and error or skip reason.</p>
+    <p><code>GET /api/inbound/:id</code> returns the integration metadata, its current alert states and its delivery rows, including grouped summaries that covered its alerts. Each alert carries its identity, state, timestamps, summary, bounded labels, the internal incident id and <code>openingSuppressed</code>, which is true while maintenance has held back its opening alert; each delivery row carries the channel, status, attempts and error or skip reason.</p>
     <pre><code is:raw>GET /api/inbound/INTEGRATION_UUID
 
 { "integration": { "id": "...", "source": "alertmanager",
@@ -112,6 +115,7 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
       <li>发送一条测试告警，在「告警」页面或通过 <code>GET /api/inbound/:id</code> 查看结果。用 <code>POST /api/inbound/:id/rotate-token</code> 轮换，或用 <code>POST /api/inbound/:id/revoke</code> 撤销。</li>
     </ol>
     <p>可以用 <code>PATCH /api/inbound/:id &#123;"enabled":false&#125;</code> 暂停集成，也可以改名或更换渠道列表。已撤销的凭证会一直拒绝请求，并且不能通过轮换恢复；需要新凭证时请删除集成并重新创建。</p>
+    <p>暂停不会关闭未恢复的告警：暂停期间它们不会发送，也不会出现在分组汇总中；发送方此时提交的恢复会被拒绝，恢复来源后需要重新提交。撤销或删除来源会关闭它留下的未恢复事件，不发送恢复通知。未撤销的来源仍选用某个渠道时，该渠道不能删除。</p>
     <h2 id="formats-zh">载荷格式</h2>
     <h3 id="generic-zh">通用 JSON</h3>
     <p>通用端点接受单个事件对象，或包含最多 100 个事件的 <code>alerts</code> 数组。每个事件需要稳定的 <code>id</code>、<code>state</code>（<code>firing</code> 或 <code>resolved</code>）和 RFC 3339 格式的 <code>startsAt</code>；恢复事件还可以带 <code>endsAt</code>。可选的 <code>summary</code> 和扁平的字符串 <code>labels</code> 会按长度上限保存以便查看。</p>
@@ -141,9 +145,11 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
     <h2 id="behaviour-zh">状态、生命周期与发送</h2>
     <ul>
       <li>通用告警的 ID 最长 200 个字符，指纹最长 128 个字符。批次中的每条告警都会规范化为来源、稳定标识、状态、开始和结束时间、摘要和有长度上限的标签（最多 32 个标签，键最长 64 字符，值最长 200 字符）。</li>
-      <li>重放同一事件不会产生任何效果：不会新建事件，也不会重复通知。较旧的事件不能重新打开已经恢复的告警；恢复之后带有更新 <code>startsAt</code> 的新一轮触发会创建新的事件并再次通知。</li>
+      <li>重放同一事件不会产生任何效果：不会新建事件，也不会重复通知。较旧的事件不能重新打开已经恢复的告警；恢复之后带有更新 <code>startsAt</code> 的新一轮触发会创建新的事件并再次通知。告警恢复后，沿用原 <code>startsAt</code> 的触发会被忽略。</li>
       <li>触发状态变化会创建内部自动事件，恢复会关闭同一事件。路由策略、已选渠道、渠道停用时的跳过记录和发送日志都与监控告警一致。</li>
-      <li>项目级维护窗口（未选择任何监控项）会抑制入站状态变化的通知，同时保留当前状态，并记录状态为跳过、原因为 <code>suppressed: maintenance</code> 的发送记录。</li>
+      <li>项目级维护窗口（未选择任何监控项）会抑制入站状态变化的通知，同时保留当前状态，并记录状态为跳过、原因为 <code>suppressed: maintenance</code> 的发送记录。窗口内首次出现的告警，会在窗口结束后发送方再次提交时发送，因此取决于 Alertmanager 或 Grafana 的重复间隔；只提交一次的发送方需要重新提交。如果在此之前已经恢复，则故障和恢复都不会通知。窗口内收到的恢复之后不会单独补发。</li>
+      <li>提醒和升级不适用于入站告警，只会发送故障与恢复两种通知。</li>
+      <li>项目按项目分组聊天告警时，入站告警会进入同一份汇总，汇总会等项目级维护窗口结束后再发送。按标签分组时，由于入站告警没有监控标签，会逐条单独发送。</li>
       <li>重试前会确认来源和所选渠道仍然有效，并检查当前维护窗口。</li>
       <li>入站事件不会影响监控可用率或公开状态页；即使出站 webhook 指回入站端点，由于出站载荷不是接受的入站格式，也不会形成循环。</li>
     </ul>
@@ -154,7 +160,7 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
       <li>运维人员可以调用 <code>GET /api/inbound</code> 和 <code>GET /api/inbound/:id</code> 查看每个集成的来源、已选渠道、当前告警状态和最近的发送记录，而不会看到令牌或其哈希。</li>
     </ul>
     <h2 id="inspect-zh">查看状态与发送结果</h2>
-    <p><code>GET /api/inbound/:id</code> 返回集成信息、当前告警状态和发送记录。每条告警包含标识、状态、时间戳、摘要、有界标签和内部事件 id；每条发送记录包含渠道、状态、尝试次数以及错误或跳过原因。</p>
+    <p><code>GET /api/inbound/:id</code> 返回集成信息、当前告警状态和发送记录，包括涵盖其告警的分组汇总。每条告警包含标识、状态、时间戳、摘要、有界标签、内部事件 id 和 <code>openingSuppressed</code>（故障通知因维护而未发送时为 true）；每条发送记录包含渠道、状态、尝试次数以及错误或跳过原因。</p>
     <pre><code is:raw>GET /api/inbound/INTEGRATION_UUID
 
 { "integration": { "id": "...", "source": "alertmanager",

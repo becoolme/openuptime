@@ -12,6 +12,7 @@ CREATE TABLE "inbound_alert" (
 	"labels" jsonb DEFAULT '{}'::jsonb NOT NULL,
 	"last_event_at" timestamp with time zone NOT NULL,
 	"incident_id" uuid,
+	"opening_suppressed" boolean DEFAULT false NOT NULL,
 	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
 	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
 );

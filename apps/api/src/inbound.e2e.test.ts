@@ -264,6 +264,98 @@ describe.skipIf(!url)("inbound alert integrations", () => {
     expect((await other.call("POST", "/inbound", { source: "generic", name: "Other", channelIds: [channel.id] })).status).toBe(400);
   });
 
+  const firing = (id: string, startsAt = "2026-12-01T10:00:00Z", summary = `${id} is failing`) => ({ id, state: "firing", startsAt, summary });
+  const recovery = (id: string, startsAt = "2026-12-01T10:00:00Z") => ({ id, state: "resolved", startsAt, endsAt: "2026-12-01T12:00:00Z", summary: `${id} is failing` });
+  const result = async (r: Response) => { expect(r.status).toBe(200); return (await r.json() as any).results[0]; };
+
+  it("sends an alert held back by maintenance on its first repeat after the window, once", async () => {
+    stubWebhook();
+    const owner = await signedIn();
+    const channel = (await owner.call("POST", "/channels", { type: "webhook", name: "Hook", config: { url: "https://hooks.example.com/late" } })).body;
+    const { id, token } = (await owner.call("POST", "/inbound", { source: "generic", name: "Late", channelIds: [channel.id] })).body;
+    const window = await owner.call("POST", "/maintenance", { name: "Deploy", startsAt: new Date(Date.now() - 60_000).toISOString(), endsAt: new Date(Date.now() + 3600_000).toISOString() });
+    expect(window.status).toBe(201);
+    const post = async (body: object) => result(await postWebhook("generic", token, body));
+
+    const opened = await post(firing("same"));
+    for (const name of ["newer", "gone"]) expect(await post(firing(name))).toMatchObject({ action: "opened", suppressed: true });
+    // a repeat inside the window is still held back
+    const inside = await post(firing("same"));
+    expect(inside).toMatchObject({ action: "duplicate" });
+    expect(inside).not.toHaveProperty("notify");
+    expect(sent).toHaveLength(0);
+    const states = async () => Object.fromEntries((await owner.call("GET", `/inbound/${id}`)).body.alerts.map((a: any) => [a.identity, a.openingSuppressed]));
+    expect(await states()).toEqual({ same: true, newer: true, gone: true });
+
+    await db.query("update maintenance_window set ends_at = now() - interval '1 second' where organization_id = $1", [owner.orgId]);
+    expect(await post(firing("same"))).toMatchObject({ action: "duplicate", notify: "opened", incidentId: opened.incidentId, reason: "first notification after maintenance" });
+    expect(sent.map((s) => [s.body.kind, s.body.incident.id])).toEqual([["incident.opened", opened.incidentId]]);
+    expect(await post(firing("same"))).not.toHaveProperty("notify");
+    expect(sent).toHaveLength(1);
+
+    // the sender may have restarted the alert meanwhile: same incident, newer start
+    expect(await post(firing("newer", "2026-12-01T10:30:00Z"))).toMatchObject({ action: "duplicate", notify: "opened" });
+    expect(await post(firing("newer", "2026-12-01T10:30:00Z"))).not.toHaveProperty("notify");
+    expect(sent).toHaveLength(2);
+
+    // nobody heard of this one, so its recovery is not announced either
+    const silent = await post(recovery("gone"));
+    expect(silent).toMatchObject({ action: "resolved" });
+    expect(silent).not.toHaveProperty("notify");
+    expect(sent).toHaveLength(2);
+    expect((await owner.call("GET", `/incidents/${silent.incidentId}`)).body.resolvedAt).toBeTruthy();
+    // the one that was sent late recovers as usual
+    expect(await post(recovery("same"))).toMatchObject({ action: "resolved", notify: "resolved" });
+    expect(sent.at(-1)!.body).toMatchObject({ kind: "incident.resolved", incident: { id: opened.incidentId } });
+    expect(await states()).toEqual({ same: false, newer: false, gone: false });
+  });
+
+  it.each(["revoke", "delete"])("closes the open incidents of a source without alerting when it is %sd", async (how) => {
+    stubWebhook();
+    const owner = await signedIn();
+    const channel = (await owner.call("POST", "/channels", { type: "webhook", name: "Hook", config: { url: "https://hooks.example.com/end" } })).body;
+    const make = async (name: string) => (await owner.call("POST", "/inbound", { source: "generic", name, channelIds: [channel.id] })).body as { id: string; token: string };
+    const source = await make("Going");
+    const other = await make("Staying");
+    const mine = await result(await postWebhook("generic", source.token, firing("a")));
+    const theirs = await result(await postWebhook("generic", other.token, firing("a")));
+    expect(sent).toHaveLength(2);
+
+    // another workspace cannot end it
+    const stranger = await signedIn();
+    const end = (who: typeof owner) => (how === "revoke" ? who.call("POST", `/inbound/${source.id}/revoke`) : who.call("DELETE", `/inbound/${source.id}`));
+    expect((await end(stranger)).status).toBe(404);
+    expect((await owner.call("GET", `/incidents/${mine.incidentId}`)).body.resolvedAt).toBeNull();
+
+    expect((await end(owner)).status).toBe(how === "revoke" ? 200 : 204);
+    expect((await owner.call("GET", `/incidents/${mine.incidentId}`)).body).toMatchObject({ status: "resolved", resolvedAt: expect.any(String) });
+    expect((await owner.call("GET", `/incidents/${theirs.incidentId}`)).body.resolvedAt).toBeNull();
+    expect(sent).toHaveLength(2);
+    if (how === "revoke") expect((await owner.call("GET", `/inbound/${source.id}`)).body.alerts[0]).toMatchObject({ state: "resolved", endsAt: expect.any(String) });
+    expect((await postWebhook("generic", source.token, firing("b"))).status).toBe(401);
+  });
+
+  it("keeps a channel that an inbound source still alerts through", async () => {
+    stubWebhook();
+    const owner = await signedIn();
+    const channel = (await owner.call("POST", "/channels", { type: "webhook", name: "Hook", config: { url: "https://hooks.example.com/kept" } })).body;
+    const source = (await owner.call("POST", "/inbound", { source: "generic", name: "Grafana prod", channelIds: [channel.id] })).body;
+    const refused = await owner.call("DELETE", `/channels/${channel.id}`);
+    expect(refused.status).toBe(409);
+    expect(refused.body).toEqual({
+      error: "This channel is used by 1 inbound alert source (Grafana prod). Turn it off on that inbound alert source before removing it.",
+      code: "channel_in_use", monitors: [], inbound: [{ id: source.id, name: "Grafana prod" }],
+    });
+    const monitor = await owner.call("POST", "/monitors", { name: "Site", type: "http", target: "https://example.com", channelIds: [channel.id] });
+    expect(monitor.status).toBe(201);
+    expect((await owner.call("DELETE", `/channels/${channel.id}`)).body.error)
+      .toBe("This channel is used by 1 monitor and 1 inbound alert source (Site, Grafana prod). Turn it off on that monitor and that inbound alert source before removing it.");
+    expect((await owner.call("DELETE", `/monitors/${monitor.body.id}`)).status).toBeLessThan(300);
+    // a revoked source can never send again
+    expect((await owner.call("POST", `/inbound/${source.id}/revoke`)).status).toBe(200);
+    expect((await owner.call("DELETE", `/channels/${channel.id}`)).status).toBe(204);
+  });
+
   it("respects project-scoped channels and maintenance windows, and lets operators inspect state without credentials", async () => {
     stubWebhook();
     const owner = await signedIn();

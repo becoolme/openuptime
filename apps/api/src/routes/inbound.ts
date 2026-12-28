@@ -123,9 +123,7 @@ export const inbound = new Hono<AppEnv>()
     const orgId = c.get("orgId");
     const scope = c.get("projectScope");
     const id = c.req.param("id");
-    const current = await repo.getInboundIntegration(orgId, id, scope);
-    if (!current) return c.json({ error: "Not found" }, 404);
-    const row = current.revokedAt ? current : await repo.updateInboundIntegration(orgId, id, scope, { revokedAt: new Date() });
+    const row = await repo.revokeInboundIntegration(orgId, id, scope);
     return row ? c.json(shownInbound(row)) : c.json({ error: "Not found" }, 404);
   })
   .delete("/:id", uuidParams, requireManager, async (c) => {
@@ -191,7 +189,8 @@ export const inboundWebhook = new Hono<AppEnv>()
     }
     const results = [];
     for (const alert of alerts) {
-      const transition = await repo.recordInboundAlert(integration, alert);
+      const transition = await repo.recordInboundAlert(integration, alert, { suppressed: underMaintenance });
+      if (!transition) return c.json({ error: "Invalid inbound credential" }, 401);
       let suppressed = false;
       if (transition.notify && transition.incident) {
         if (underMaintenance) {

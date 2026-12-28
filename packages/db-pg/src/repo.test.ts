@@ -861,7 +861,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
     const claim = async (id: string, n = 5) => (await Promise.all(Array.from({ length: n }, () => repo.claimEscalations(100)))).flat().filter((r) => r.incident.id === id);
 
     it("fires each level once, in order, and stops when the incident is acknowledged", async () => {
-      await repo.saveProjectAlerting(orgId, projectId, { reminderIntervalMin: null, reminderEmail: false, escalation: [{ channelIds: [channelId], escalateAfterMin: 10 }, { channelIds: [channelId], escalateAfterMin: 30 }] });
+      await repo.saveProjectAlerting(orgId, projectId, { reminderIntervalMin: null, reminderEmail: false, escalation: [{ channelIds: [channelId], escalateAfterMin: 10 }, { channelIds: [channelId], escalateAfterMin: 30 }], groupingMode: "off", groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null });
       const inc = await incident({ startedAt: ago(20) });
       await repo.scheduleFollowUps(inc, projectId);
       // level one is due 10 minutes after the start, level two is not due yet
@@ -892,16 +892,16 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
     });
 
     it("uses the workspace default for a project without its own rules, and the project's own when it has them", async () => {
-      const own = { reminderIntervalMin: null, reminderEmail: false, escalation: [{ channelIds: [channelId], escalateAfterMin: 10 }] };
+      const own = { reminderIntervalMin: null, reminderEmail: false, escalation: [{ channelIds: [channelId], escalateAfterMin: 10 }], groupingMode: "off" as const, groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null };
       await repo.saveProjectAlerting(orgId, projectId, { ...own, custom: false });
-      expect(await repo.getDefaultAlerting(orgId)).toEqual({ reminderIntervalMin: null, reminderEmail: false, escalation: [] });
+      expect(await repo.getDefaultAlerting(orgId)).toEqual({ reminderIntervalMin: null, reminderEmail: false, escalation: [], groupingMode: "off", groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null });
       // following an empty default: nothing escalates
       const quiet = await incident({ startedAt: ago(20) });
       await repo.scheduleFollowUps(quiet, projectId);
       expect((await get(quiet.id)).nextEscalationAt).toBeNull();
       await repo.resolveIncident(quiet.id, "ok");
 
-      const def = { reminderIntervalMin: 15, reminderEmail: true, escalation: [{ channelIds: [channelId], escalateAfterMin: 5 }] };
+      const def = { reminderIntervalMin: 15, reminderEmail: true, escalation: [{ channelIds: [channelId], escalateAfterMin: 5 }], groupingMode: "tag" as const, groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 };
       expect(await repo.saveDefaultAlerting(orgId, def)).toEqual(def);
       expect(await repo.getProjectAlerting(orgId, projectId)).toEqual({ ...def, custom: false });
       const inc = await incident({ startedAt: ago(20) });
@@ -920,7 +920,7 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
       expect((await get(mine.id)).nextReminderAt).toBeNull();
       await repo.resolveIncident(mine.id, "ok");
       expect(await repo.getDefaultAlerting(orgId)).toEqual(def);
-      await repo.saveDefaultAlerting(orgId, { reminderIntervalMin: null, reminderEmail: false, escalation: [] });
+      await repo.saveDefaultAlerting(orgId, { reminderIntervalMin: null, reminderEmail: false, escalation: [], groupingMode: "off", groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null });
     });
   });
 
