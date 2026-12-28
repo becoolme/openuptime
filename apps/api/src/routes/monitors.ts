@@ -214,7 +214,7 @@ const shown = async <T extends { headers?: Record<string, string> | null; reques
   const manager = await isManager(c);
   return rows.map(row => {
     // Response values are runtime state, not public monitor configuration.
-    const { changeBaseline: _baseline, changeGeneration: _generation, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number };
+    const { changeBaseline: _baseline, changeGeneration: _generation, changeHistorySince: _historySince, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number; changeHistorySince?: unknown };
     if (manager) return (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) as T;
     return { ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}),
       ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}),

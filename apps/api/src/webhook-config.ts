@@ -8,7 +8,7 @@ import { isWebhookSecret } from "./webhook-signing";
 
 export const WEBHOOK_METHODS = ["POST", "PUT", "PATCH"] as const;
 /** The alert kinds a webhook can receive; reminders only go to the mobile app and email. */
-export const WEBHOOK_EVENTS = ["incident.opened", "incident.resolved", "incident.escalated", "monitor.changed"] as const;
+export const WEBHOOK_EVENTS = ["incident.opened", "incident.resolved", "incident.escalated", "monitor.changed", "server.resource", "server.resource.recovered"] as const;
 export const MAX_WEBHOOK_HEADERS = 10;
 export const MAX_TEMPLATE_LENGTH = 8000;
 
@@ -100,7 +100,7 @@ export const webhookConfig = (url: z.ZodType<string>) => z.object({
 /** One alert as a webhook sees it. */
 export type WebhookAlert = {
   kind: string;
-  /** "down", "degraded" (slow or schema drift) or "up" */
+  /** "down", "degraded" (slow, schema drift or high server usage) or "up" */
   status: "down" | "degraded" | "up";
   /** the same text the chat channels get */
   message: string;

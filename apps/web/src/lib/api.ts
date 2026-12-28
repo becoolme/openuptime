@@ -141,6 +141,40 @@ export type Incident = {
   deliveries?: AlertDelivery[];
 };
 
+export type InvestigationSourceName = "diagnostics" | "checks" | "fieldChanges" | "mcpContract" | "relatedIncidents" | "serverReadings" | "providerStatus";
+export type InvestigationAvailability = "available" | "empty" | "missing" | "expired";
+export type InvestigationReason = "not_applicable" | "not_configured" | "not_linked" | "no_baseline" | "before_tracking" | "retention" | "partial" | "no_checks_recorded" | "no_readings" | "no_authorized_source" | "not_authorized";
+export type InvestigationSourceState = { status: InvestigationAvailability; complete: boolean; truncated: boolean; count: number; reason?: InvestigationReason };
+export type InvestigationLink =
+  | { kind: "monitor" | "server" | "incident"; id: string; label: string; href: string }
+  | { kind: "external"; label: string; href: string };
+export type InvestigationMonitorRef = { id: string; name: string; type: Monitor["type"]; role: "affected" | "upstream" | "related" };
+export type InvestigationServerRef = { id: string; name: string; monitorId: string; monitorRole: "affected" | "upstream" };
+export type RedactedFieldValue = { found: boolean; text?: string };
+export type RedactedFieldChange = { path: string; previous: RedactedFieldValue; current: RedactedFieldValue };
+export type ServerMetricReading = {
+  serverId: string; t: string; cpu: number; memUsed: number; memCached: number; swapUsed: number; diskUsed: number; diskTotal: number;
+  diskReadBps: number; diskWriteBps: number; netRxBps: number; netTxBps: number; load1: number; load5: number; load15: number;
+};
+export type InvestigationProviderEvent = { id: string; at: string; provider: string; component?: string | null; level: "operational" | "degraded" | "outage" | "maintenance"; title?: string; summary?: string; url?: string };
+export type InvestigationItem =
+  | { id: string; at: string; links: InvestigationLink[]; source: "diagnostics"; kind: "diagnostic"; monitor: InvestigationMonitorRef; regions: { region: string; ok: boolean; statusCode?: number | null; latencyMs?: number | null; error?: string | null; diagnosis?: CheckDiagnosis }[] }
+  | { id: string; at: string; links: InvestigationLink[]; source: "checks"; kind: "check"; monitor: InvestigationMonitorRef; region: string; ok: boolean; statusCode: number | null; latencyMs: number | null; error: string | null }
+  | { id: string; at: string; links: InvestigationLink[]; source: "fieldChanges"; kind: "field_change"; monitor: InvestigationMonitorRef; changes: RedactedFieldChange[] }
+  | { id: string; at: string; links: InvestigationLink[]; source: "mcpContract"; kind: "mcp_contract_change"; monitor: InvestigationMonitorRef; severity: McpDrift["severity"]; changes: string[]; drift: McpDrift[] }
+  | { id: string; at: string; links: InvestigationLink[]; source: "relatedIncidents"; kind: "related_incident"; incident: { id: string; number: number | null; title: string; status: Incident["status"]; severity: "minor" | "major"; startedAt: string; resolvedAt: string | null }; monitor: InvestigationMonitorRef | null }
+  | { id: string; at: string; links: InvestigationLink[]; source: "serverReadings"; kind: "server_reading"; server: InvestigationServerRef; reading: ServerMetricReading }
+  | { id: string; at: string; links: InvestigationLink[]; source: "providerStatus"; kind: "provider_status"; event: InvestigationProviderEvent };
+export type IncidentInvestigation = {
+  incidentId: string; projectId: string;
+  window: { anchor: string; from: string; to: string; beforeMs: number; afterMs: number };
+  generatedAt: string;
+  scope: { monitor: InvestigationMonitorRef | null; upstreamMonitors: InvestigationMonitorRef[]; servers: InvestigationServerRef[] };
+  sources: Record<InvestigationSourceName, InvestigationSourceState>;
+  items: InvestigationItem[];
+  truncated: boolean;
+};
+
 export type ChatTemplates = { opened?: string; resolved?: string };
 export type ChannelMessagePreview = { opened: string; resolved: string };
 export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string; templates?: ChatTemplates }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
@@ -305,7 +339,14 @@ export type ServerRange = "1h" | "6h" | "24h" | "7d";
 /** Offline alerts of a server: its heartbeat monitor's switch and channels (empty = the project's), and any mute in force. */
 export type ServerAlerts = { enabled: boolean; channelIds: string[]; mutedUntil: string | null; mutedByMaintenance: boolean };
 export type ServerMute = Pick<ServerAlerts, "mutedUntil" | "mutedByMaintenance">;
-export type ServerDetail = Server & { points: ServerMetricPoint[]; stepSec: number; monitorStatus: Monitor["status"] | null; alerts: ServerAlerts | null; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null };
+export type ServerAlertMetric = "cpu" | "memory" | "disk";
+/** A per-server usage rule with its current state and reading from the latest report. */
+export type ServerResourceRule = {
+  id: string; metric: ServerAlertMetric; mount: string; threshold: number; consecutiveReports: number; recoveryReports: number;
+  channelIds: string[]; active: boolean; activeSince: string | null; current: number | null;
+};
+export type ServerResourceRuleInput = Pick<ServerResourceRule, "metric" | "mount" | "threshold" | "consecutiveReports" | "recoveryReports" | "channelIds">;
+export type ServerDetail = Server & { points: ServerMetricPoint[]; stepSec: number; monitorStatus: Monitor["status"] | null; alerts: ServerAlerts | null; resourceRules: ServerResourceRule[]; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null };
 
 export const api = {
   timeCoverage: (id: string, days: 7 | 30) => req<TimeCoverage>(`/monitors/${id}/time-coverage?days=${days}`),
@@ -339,6 +380,8 @@ export const api = {
   servers: () => req<ServerList>("/servers"),
   server: (id: string, range: ServerRange) => req<ServerDetail>(`/servers/${id}?range=${range}`),
   updateServer: (id: string, b: Partial<Pick<Server, "name" | "tags" | "intervalSec">>) => req<Server>(`/servers/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  updateServerResourceRules: (id: string, rules: ServerResourceRuleInput[]) =>
+    req<{ rules: ServerResourceRule[] }>(`/servers/${id}/alert-rules`, { method: "PUT", body: JSON.stringify({ rules }) }),
   deleteServer: (id: string) => req<void>(`/servers/${id}`, { method: "DELETE" }),
   muteServer: (id: string, minutes = 60) => req<ServerMute>(`/servers/${id}/mute`, { method: "POST", body: JSON.stringify({ minutes }) }),
   unmuteServer: (id: string) => req<ServerMute>(`/servers/${id}/mute`, { method: "DELETE" }),
@@ -383,6 +426,7 @@ export const api = {
   declareIncident: (b: { title: string; body?: string; severity?: "minor" | "major"; monitorId?: string | null; visibility?: "public" | "internal" }) =>
     req<Incident>("/incidents", { method: "POST", body: JSON.stringify(b) }),
   incident: (id: string) => req<Incident>(`/incidents/${id}`),
+  incidentInvestigation: (id: string) => req<IncidentInvestigation>(`/incidents/${id}/investigation`),
   postUpdate: (id: string, b: { status: Incident["status"]; body: string; visibility?: "public" | "internal" }) =>
     req(`/incidents/${id}/updates`, { method: "POST", body: JSON.stringify(b) }),
   markFalseAlarm: (id: string, reason: string) =>
