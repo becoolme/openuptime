@@ -51,6 +51,12 @@ describe("multi-step API checks", () => {
     expect(r.steps?.map((s) => [s.name, s.ok])).toEqual([["Request 1", true], ["List items", true]]);
   });
 
+  it("keeps numeric readings from the monitor's own response after later steps run", async () => {
+    const r = await check(flow([{ name: "List items", url: `${base}/items/{{uid}}`, headers: { authorization: "Bearer {{token}}" } }]), { metrics: [{ path: "$.data.user.id", name: "User" }] });
+    expect(r.ok).toBe(true);
+    expect(r.metricValues).toEqual({ "$.data.user.id": 7 });
+  });
+
   it("fails on a value that is not in the answer, naming the step", async () => {
     const r = await check(flow([{ name: "List items", url: `${base}/items/{{uid}}` }], [{ name: "uid", path: "$.data.missing" }]));
     expect(r.ok).toBe(false);

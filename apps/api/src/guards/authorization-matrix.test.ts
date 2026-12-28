@@ -21,6 +21,7 @@ const MATRIX = [
   ["GET", "/monitors", "member"],
   ["GET", "/monitors/export", "member"],
   ["GET", "/monitors/:id/time-coverage", "member"],
+  ["GET", "/monitors/:id/metric-history", "member"],
   ["GET", "/monitors/:id", "member"],
   ["GET", "/monitors/:id/mcp-history", "manager"],
   ["POST", "/monitors", "member"],

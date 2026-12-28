@@ -1,5 +1,6 @@
 import { sanitizeDiagnosis, sanitizeSteps } from "./diagnosis";
 import { fieldValuesSchema } from "./field-changes";
+import { metricValuesSchema } from "./monitor-metric-schema";
 import { mcpObservationSchema } from "./mcp-config";
 import { validResponsePreview } from "./response-preview";
 import type { CheckOutcome } from "./checker";
@@ -10,7 +11,7 @@ import type { CheckOutcome } from "./checker";
  * accepted only as the explicit refusal marker the outbound probe uses for targets its local policy will not run.
  */
 export function outcomeOf(v: unknown): CheckOutcome | null {
-  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown; fieldValues?: unknown; responsePreview?: unknown } | null;
+  const o = v as { ok?: unknown; statusCode?: unknown; latencyMs?: unknown; error?: unknown; mcp?: unknown; degraded?: unknown; diagnosis?: unknown; steps?: unknown; fieldValues?: unknown; metricValues?: unknown; responsePreview?: unknown } | null;
   if (!o || typeof o !== "object" || Array.isArray(o) || typeof o.ok !== "boolean") return null;
   // a probe's diagnosis is checked and cut to size like everything else it sends; older probes send none
   const diagnosis = o.ok ? undefined : sanitizeDiagnosis(o.diagnosis);
@@ -21,6 +22,7 @@ export function outcomeOf(v: unknown): CheckOutcome | null {
     ...(steps ? { steps } : {}),
     ...(responsePreview ? { responsePreview } : {}),
     ...(o.ok && o.fieldValues && fieldValuesSchema.safeParse(o.fieldValues).success ? { fieldValues: fieldValuesSchema.parse(o.fieldValues) } : {}),
+    ...(o.ok && o.metricValues && metricValuesSchema.safeParse(o.metricValues).success ? { metricValues: metricValuesSchema.parse(o.metricValues) } : {}),
     ok: o.ok,
     ...(typeof o.degraded === "boolean" ? { degraded: o.degraded } : {}),
     ...(o.mcp && mcpObservationSchema.safeParse(o.mcp).success ? { mcp: mcpObservationSchema.parse(o.mcp) } : {}),

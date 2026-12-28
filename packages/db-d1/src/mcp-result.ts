@@ -1,4 +1,4 @@
-import type { Incident, Monitor, NewIncident, NewIncidentUpdate, NewMcpAlertTask, NewFieldAlertTask, Repo } from "@openuptime/repo";
+import type { Incident, Monitor, NewIncident, NewIncidentUpdate, NewMcpAlertTask, NewFieldAlertTask, NewMetricAlertTask, Repo } from "@openuptime/repo";
 import { and, desc, eq, gte, isNull, sql, SQL, getTableColumns } from "drizzle-orm";
 import type { SQLiteTable } from "drizzle-orm/sqlite-core";
 import { type Db, assertion, batch, clearAssertion, clock, insertWhere, isConflict } from "./client";
@@ -74,7 +74,7 @@ async function applyResult<T>(db: Db, root: Repo, snapshot: Monitor, apply: Appl
     const initialIncidents = await db.select().from(s.incident).where(and(eq(s.incident.monitorId, current.id), isNull(s.incident.resolvedAt)));
     const incidents = new Map<string, Incident>(initialIncidents.map(i => [i.id, i]));
     const dirty = new Set<string>(); const inserted = new Set<string>(); const updates: (typeof s.incidentUpdate.$inferInsert)[] = [];
-    const queries: SQL[] = []; const tasks: (NewMcpAlertTask | NewFieldAlertTask)[] = [];
+    const queries: SQL[] = []; const tasks: (NewMcpAlertTask | NewFieldAlertTask | NewMetricAlertTask)[] = [];
     let project: typeof s.project.$inferSelect | undefined;
     let sequence: number | undefined;
     function assertMonitor(id: string) { if (id !== current.id) throw new Error("A check result may only write its own monitor"); }

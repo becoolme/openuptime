@@ -11,6 +11,7 @@ import { pollWhileVisible } from "../lib/poll";
 import { groupRuns } from "../lib/runs";
 import { MonitorForm } from "./Monitors";
 import ResponseChart from "./ResponseChart";
+import MonitorMetrics from "./MonitorMetrics";
 import { SkeletonPage } from "./Skeleton";
 import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
 import { errorMessage } from "../lib/errors";
@@ -163,6 +164,7 @@ export default function MonitorDetail({ id }: { id: string }) {
 
       {(err || loadErr) && <p className="err" role="alert">{err || loadErr}</p>}
       <TimeCoverage id={id} />
+      {m.type === "http" && !!m.metrics?.length && <MonitorMetrics id={id} metrics={m.metrics} intervalSec={m.intervalSec} regionName={regionName} />}
       {m.type === "mcp" && !m.mcpConfigRedacted && <McpHistory id={id} />}
       {editing && <MonitorForm monitor={m} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
 

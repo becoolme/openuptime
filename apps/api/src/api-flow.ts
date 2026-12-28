@@ -114,7 +114,7 @@ export async function apiFlowCheck(m: CheckInput & { apiFlow: ApiFlow }, started
     { name: "Request 1", input: m, extract: flow.extract },
     ...flow.steps.map((s) => ({
       name: s.name, extract: s.extract,
-      input: { ...m, target: s.url, method: s.method, headers: s.headers, requestBody: s.body, expectedStatus: s.expectedStatus, jsonAssertions: s.jsonAssertions, changePaths: [], keyword: null, expectedLocation: null } as CheckInput,
+      input: { ...m, target: s.url, method: s.method, headers: s.headers, requestBody: s.body, expectedStatus: s.expectedStatus, jsonAssertions: s.jsonAssertions, changePaths: [], metrics: [], keyword: null, expectedLocation: null } as CheckInput,
     })),
   ];
   const vars = new Map<string, string>();
@@ -124,6 +124,7 @@ export async function apiFlowCheck(m: CheckInput & { apiFlow: ApiFlow }, started
   const clean = (t: string) => redactText(t, secrets());
   let last: CheckOutcome = { ok: true };
   let fieldValues: CheckOutcome["fieldValues"];
+  let metricValues: CheckOutcome["metricValues"];
   const deadline = started + m.timeoutMs;
   for (const [i, r] of requests.entries()) {
     const left = deadline - Date.now();
@@ -173,8 +174,8 @@ export async function apiFlowCheck(m: CheckInput & { apiFlow: ApiFlow }, started
       };
       return { ok: false, statusCode: out.statusCode, latencyMs, error: clean(`Step ${i + 1} (${r.name}): ${error}`), diagnosis };
     }
-    if (i === 0) fieldValues = out.fieldValues;
+    if (i === 0) { fieldValues = out.fieldValues; metricValues = out.metricValues; }
     last = out;
   }
-  return { ok: true, statusCode: last.statusCode, latencyMs: Date.now() - started, steps, ...(fieldValues ? { fieldValues } : {}) };
+  return { ok: true, statusCode: last.statusCode, latencyMs: Date.now() - started, steps, ...(fieldValues ? { fieldValues } : {}), ...(metricValues ? { metricValues } : {}) };
 }

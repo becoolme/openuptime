@@ -128,10 +128,72 @@ export type FieldAlertEvent = {
   monitor: { id: string; projectId: string | null; name: string; target: string; type: "http" };
   changes: FieldChange[];
 };
+
+/** One sustained threshold of a numeric response field. A reading at the threshold counts as breaching it. */
+export type MetricThresholdRule = {
+  threshold: number;
+  /** consecutive breaching readings that open a warning */
+  consecutive: number;
+  /** consecutive readings back on the safe side that clear it */
+  recovery: number;
+};
+export type MetricDirection = "above" | "below";
+/** A numeric JSON field of an HTTP response, charted per region and optionally alerted on. */
+export type MonitorMetric = {
+  path: string;
+  name: string;
+  unit?: string;
+  above?: MetricThresholdRule;
+  below?: MetricThresholdRule;
+};
+/** Mutable per-region rule state. `rule` is the configuration the streak belongs to; editing it starts the streak over. */
+export type MetricRuleState = {
+  breached: number;
+  clear: number;
+  active: boolean;
+  activeSince?: string | null;
+  rule: MetricThresholdRule;
+};
+export type MonitorMetricStates = Record<string, MetricRuleState>;
+/** Independent HTTP metric threshold notification; no incident or status-page subscriber event. */
+export type MetricAlertEvent = {
+  kind: "monitor.metric" | "monitor.metric.recovered";
+  monitor: { id: string; projectId: string | null; name: string; target: string; type: "http" };
+  metric: { path: string; name: string; unit?: string };
+  region: string;
+  direction: MetricDirection;
+  value: number;
+  threshold: number;
+  consecutive: number;
+  recovery: number;
+  at: string;
+};
 export type NewMcpAlertTask = { eventKey: string; organizationId: string; monitorId: string; recipient: string; channelId: string | null; event: McpAlertEvent };
 export type McpAlertTask = NewMcpAlertTask & { id: string; deliveryId: string; sequence: number; leaseToken: string; attempts: number; quotaAttempted: boolean; quotaDecision: "granted" | "denied" | null; createdAt: Date };
 export type NewFieldAlertTask = Omit<NewMcpAlertTask, "event"> & { event: FieldAlertEvent };
-export type DurableAlertTask = Omit<McpAlertTask, "event"> & { event: McpAlertEvent | FieldAlertEvent };
+export type NewMetricAlertTask = Omit<NewMcpAlertTask, "event"> & { event: MetricAlertEvent };
+export type DurableAlertTask = Omit<McpAlertTask, "event"> & { event: McpAlertEvent | FieldAlertEvent | MetricAlertEvent };
+
+/** Key of one rule's state: metric path, region and direction are separate dimensions and never share a streak. */
+export const metricStateKey = (path: string, region: string, direction: MetricDirection) => JSON.stringify([path, region, direction]);
+
+/** Drop state for metrics or directions no longer configured. Unknown or malformed keys never survive an edit. */
+export function pruneMetricStates(states: MonitorMetricStates | null | undefined, metrics: MonitorMetric[] | null | undefined, regions?: string[]): MonitorMetricStates | null {
+  if (!states || !metrics) return null;
+  const byPath = new Map(metrics.map(metric => [metric.path, metric]));
+  const kept: MonitorMetricStates = {};
+  for (const [key, state] of Object.entries(states)) {
+    try {
+      const parsed = JSON.parse(key) as unknown;
+      if (!Array.isArray(parsed) || parsed.length !== 3) continue;
+      const [path, region, direction] = parsed as [string, string, string];
+      const metric = byPath.get(path);
+      if (!metric || (regions && !regions.includes(region)) || (direction !== "above" && direction !== "below") || !metric[direction]) continue;
+      kept[key] = state;
+    } catch { /* malformed runtime state is discarded */ }
+  }
+  return Object.keys(kept).length ? kept : null;
+}
 export interface Monitor {
   /** Immutable import provenance; scoped to this organization and project. */
   importSource?: string | null;
@@ -181,6 +243,10 @@ export interface Monitor {
   jsonAssertions: JsonAssertion[];
   /** HTTP response fields to compare with the last valid response. */
   changePaths?: string[];
+  /** HTTP numeric JSON fields charted per region, with optional threshold alerts. */
+  metrics?: MonitorMetric[];
+  /** Internal per-region metric alert state, never exported as monitor configuration. */
+  metricStates?: MonitorMetricStates | null;
   /** Internal baseline, never exported as monitor configuration. */
   changeBaseline?: Record<string, FieldValue> | null;
   changeGeneration?: number;
@@ -211,7 +277,7 @@ export interface Monitor {
 export type MonitorInput = Pick<
   Monitor,
   | "name" | "type" | "target" | "method" | "mcpConfig" | "requestBody" | "domainExpiryWarnDays" | "expectedStatus" | "acceptedStatuses" | "intervalSec" | "timeoutMs" | "failureThreshold" | "recoveryThreshold" | "regions"
-  | "dnsRecordType" | "dnsExpectedValue" | "dnsMatchMode" | "keyword" | "keywordMode" | "expectedLocation" | "jsonAssertions" | "changePaths" | "apiFlow" | "headers" | "wsMessage" | "graceSec" | "channelIds" | "tags" | "slowThresholdMs" | "slowAlertAfter"
+  | "dnsRecordType" | "dnsExpectedValue" | "dnsMatchMode" | "keyword" | "keywordMode" | "expectedLocation" | "jsonAssertions" | "changePaths" | "metrics" | "apiFlow" | "headers" | "wsMessage" | "graceSec" | "channelIds" | "tags" | "slowThresholdMs" | "slowAlertAfter"
   | "dependsOnMonitorId" | "minRegionsFailing"
 >;
 export type ImportMonitor = { source: string; sourceId: string; input: NewMonitor };
@@ -281,7 +347,7 @@ export type IdempotencyRecord = { state: "in_progress" | "completed"; requestHas
 /** Only named fields change; the type is immutable. */
 export type MonitorPatch = Partial<Omit<MonitorInput, "type">> & { paused?: boolean; status?: MonitorStatus; nextCheckAt?: Date };
 /** Bookkeeping written by the checker and the heartbeat endpoint. */
-export type MonitorState = Partial<Pick<Monitor, "status" | "consecutiveFailures" | "consecutiveSuccesses" | "consecutiveSlow" | "lastCheckedAt" | "nextCheckAt" | "domainExpiry">>;
+export type MonitorState = Partial<Pick<Monitor, "status" | "consecutiveFailures" | "consecutiveSuccesses" | "consecutiveSlow" | "lastCheckedAt" | "nextCheckAt" | "domainExpiry" | "metricStates">>;
 
 export type ProjectOverview = { id: string; name: string; monitors: number; down: number; openIncidents: number };
 
@@ -304,9 +370,11 @@ export interface CheckResult {
   error: string | null;
   checkedAt: Date;
   mcp?: McpCheckDiagnostics | null;
+  /** Numeric readings extracted from this response, keyed by their configured JSON path; null means a gap. */
+  metrics?: Record<string, number | null> | null;
 }
 /** `region` is where the check ran from (default `auto`: the scheduler's own location). */
-export type NewCheck = { monitorId: string; ok: boolean; statusCode?: number | null; latencyMs?: number | null; error?: string | null; region?: string; mcp?: McpCheckDiagnostics | null };
+export type NewCheck = { monitorId: string; ok: boolean; statusCode?: number | null; latencyMs?: number | null; error?: string | null; region?: string; mcp?: McpCheckDiagnostics | null; metrics?: Record<string, number | null> | null };
 /**
  * What a failed check saw, kept with the incident it opened. Only values safe to show are kept: request credentials,
  * cookies and anything that looks like a secret are removed before this is built.
@@ -338,7 +406,7 @@ export type CheckDiagnosis = {
   body?: string;
 };
 /** One region's result of a run that was checked from several. */
-export type RegionResult = { region: string; ok: boolean; statusCode?: number | null; latencyMs?: number | null; error?: string | null; diagnosis?: CheckDiagnosis };
+export type RegionResult = { region: string; ok: boolean; statusCode?: number | null; latencyMs?: number | null; error?: string | null; diagnosis?: CheckDiagnosis; metricValues?: Record<string, number | null> };
 /** What each region saw when an incident opened or reopened. */
 export type IncidentDiagnostics = { checkedAt: string; regions: RegionResult[] };
 
@@ -384,6 +452,15 @@ export interface RegionStat {
   /** the most recent result from this region */
   last: Pick<CheckResult, "ok" | "statusCode" | "latencyMs" | "error" | "checkedAt"> | null;
 }
+
+export type MonitorMetricPoint = {
+  region: string;
+  checkedAt: Date;
+  ok: boolean;
+  /** null means the sample was unavailable or the check failed; a null value inside it is a missing/nonnumeric reading */
+  values: Record<string, number | null> | null;
+};
+export type MonitorMetricHistory = { points: MonitorMetricPoint[]; truncated: boolean };
 
 export interface MonitorDetail {
   results: CheckResult[];
@@ -1289,8 +1366,10 @@ export interface Repo {
   resetMcpBaseline(orgId: string, id: string, scope: Scope, expected: { observationId: string; schemaHash: string }): Promise<Monitor | null>;
   rotateMcpRefreshToken(snapshot: Monitor, oldToken: string, newToken: string): Promise<boolean>;
   mcpHistory(orgId: string, id: string, scope: Scope, options?: { days?: 7 | 30; limit?: number; before?: Date }): Promise<McpHistory | null>;
+  /** Raw numeric metric points of one HTTP monitor, oldest first. Retention is the raw-check retention of its workspace. */
+  metricHistory(orgId: string, id: string, scope: Scope, options?: { days?: 1 | 7 | 30; limit?: number; before?: Date }): Promise<MonitorMetricHistory | null>;
   enqueueMcpAlerts(tasks: NewMcpAlertTask[]): Promise<void>;
-  enqueueFieldAlerts(tasks: NewFieldAlertTask[]): Promise<void>;
+  enqueueFieldAlerts(tasks: (NewFieldAlertTask | NewMetricAlertTask)[]): Promise<void>;
   /** An expired lease counts as an attempt; once that uses up `maxAttempts` (default 3) the task fails for good instead of being leased again. */
   claimMcpAlerts(limit: number, monitorId?: string, options?: { maxAttempts?: number }): Promise<DurableAlertTask[]>;
   /** "failed" is terminal: the task stops blocking later alerts to the same recipient and its log row ages out normally. */

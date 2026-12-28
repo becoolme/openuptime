@@ -15,7 +15,7 @@ export interface Entitlements {
   /** Optional routing policy for each eligible channel. Only true approves; failed decisions retry at the original time. */
   allowAlertChannel?(workspaceId: string, input: {
     projectId: string | null; monitorId: string | null; incidentId: string | null;
-    kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated" | "monitor.changed" | "server.resource" | "server.resource.recovered";
+    kind: "incident.opened" | "incident.resolved" | "incident.reminder" | "incident.escalated" | "monitor.changed" | "monitor.metric" | "monitor.metric.recovered" | "server.resource" | "server.resource.recovered";
     at: Date; channelId: string;
   }): Promise<boolean>;
   /**

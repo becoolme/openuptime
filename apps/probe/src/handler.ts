@@ -2,6 +2,7 @@ import { mcpConfigSchema, mcpToolsSchema } from "../../api/src/mcp-config";
 import { HTTP_METHODS, HTTP_REQUEST_CAPABILITY, requestBodyProblem } from "../../api/src/http-request";
 import { runCheck, type CheckInput } from "../../api/src/checker";
 import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, changePathsSchema, fieldConfigProblem } from "../../api/src/field-changes";
+import { MONITOR_METRICS_CAPABILITY, metricConfigProblem, monitorMetricsSchema } from "../../api/src/monitor-metric-schema";
 import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, JSON_ASSERT_V3_CAPABILITY, jsonAssertionsSchema } from "../../api/src/json-assert";
 import { KEYWORD_MODES, KEYWORD_REGEX_CAPABILITY, keywordProblem, MAX_KEYWORD_LENGTH } from "../../api/src/keyword";
 import { API_FLOW_CAPABILITY, apiFlowSchema } from "../../api/src/api-flow";
@@ -61,7 +62,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 export async function probeCapabilities(): Promise<string[]> {
   return [
     BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY,
-    JSON_ASSERT_V2_CAPABILITY, JSON_ASSERT_V3_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, HTTP_RESPONSE_PREVIEW_CAPABILITY,
+    JSON_ASSERT_V2_CAPABILITY, JSON_ASSERT_V3_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, MONITOR_METRICS_CAPABILITY, HTTP_RESPONSE_PREVIEW_CAPABILITY,
     ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : []),
   ];
 }
@@ -109,6 +110,10 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
   if (fieldProblem) return { error: fieldProblem };
   const jsonAssertions = jsonAssertionsSchema.safeParse(o.jsonAssertions ?? []);
   if (!jsonAssertions.success) return { error: "jsonAssertions are not acceptable" };
+  const parsedMetrics = monitorMetricsSchema.safeParse(o.metrics ?? []);
+  if (!parsedMetrics.success) return { error: "metrics are not acceptable" };
+  const metricProblem = metricConfigProblem({ type: String(o.type), method: String(method), metrics: parsedMetrics.data });
+  if (metricProblem) return { error: metricProblem };
   const apiFlow = o.type === "http" && o.apiFlow != null ? apiFlowSchema.safeParse(o.apiFlow) : null;
   if (apiFlow && !apiFlow.success) return { error: "apiFlow is not acceptable" };
   const mcpConfig = o.type === "mcp" ? mcpConfigSchema.nullable().safeParse(o.mcpConfig ?? null) : null;
@@ -121,7 +126,7 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
     input: {
       type: o.type, target: o.target, method, expectedStatus: expectedStatus as number, acceptedStatuses: acceptedStatuses as string | null, timeoutMs: timeoutMs as number,
       keyword: keyword as string | null, keywordMode, expectedLocation: expectedLocation as string | null, headers: Object.fromEntries(entries) as Record<string, string>,
-      wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data, changePaths: changePaths.data,
+      wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data, changePaths: changePaths.data, metrics: parsedMetrics.data,
       ...(captureResponse ? { captureResponse: true } : {}),
       ...(apiFlow?.success ? { apiFlow: apiFlow.data } : {}),
       ...(mcpConfig?.success ? { mcpConfig: mcpConfig.data } : {}),

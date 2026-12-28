@@ -1,6 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import { type AnySQLiteColumn, sqliteTable, integer, real, text, index, uniqueIndex, primaryKey, foreignKey, check } from "drizzle-orm/sqlite-core";
-import type { AlertGroupingMode, ApiFlow, GroupedIncident, InboundSource, RedactedFieldChange, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, InboundSource, RedactedFieldChange, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, MetricAlertEvent, MonitorMetric, MonitorMetricStates } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = (name: string) => text(name, { enum: ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"] });
@@ -93,6 +93,10 @@ export const monitor = sqliteTable(
     /** http: assertions on the JSON response body, all of which must hold */
     changePaths: text("change_paths", { mode: "json" }).$type<string[]>().notNull().default([]),
     changeBaseline: text("change_baseline", { mode: "json" }).$type<Record<string, import("@openuptime/repo").FieldValue>>(),
+    /** http: numeric JSON response fields charted per region, with optional threshold alerts */
+    metrics: text("metrics", { mode: "json" }).$type<MonitorMetric[]>().notNull().default([]),
+    /** Internal per-region metric threshold state; never monitor configuration. */
+    metricStates: text("metric_states", { mode: "json" }).$type<MonitorMetricStates>(),
     /** When field-change history started for the current baseline; null until a baseline is recorded. */
     changeHistorySince: integer("change_history_since", { mode: "timestamp_ms" }),
     changeGeneration: integer("change_generation").notNull().default(0),
@@ -164,6 +168,8 @@ export const checkResult = sqliteTable(
     latencyMs: integer("latency_ms"),
     error: text("error"),
     mcp: text("mcp", { mode: "json" }).$type<McpCheckDiagnostics>(),
+    /** Numeric readings extracted from this response, keyed by configured JSON path; null means a gap. */
+    metrics: text("metrics", { mode: "json" }).$type<Record<string, number | null>>(),
     checkedAt: integer("checked_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
     /** Set when a person marked the incident this failed check belonged to as a false alarm: `ok` was then turned on, and this lets it be turned back. */
     falseAlarmIncidentId: text("false_alarm_incident_id"),
@@ -341,7 +347,7 @@ export const mcpAlertOutbox = sqliteTable("mcp_alert_outbox", {
   deliveryId: text("delivery_id").notNull().references(() => alertDelivery.id, { onDelete: "cascade" }),
   recipient: text("recipient").notNull(),
   channelId: text("channel_id"),
-  event: text("event", { mode: "json" }).$type<McpAlertEvent | import("@openuptime/repo").FieldAlertEvent>().notNull(),
+  event: text("event", { mode: "json" }).$type<McpAlertEvent | import("@openuptime/repo").FieldAlertEvent | MetricAlertEvent>().notNull(),
   status: text("status").$type<"pending" | "leased" | "sent" | "skipped" | "failed">().notNull().default("pending"),
   attempts: integer("attempts").notNull().default(0),
   quotaAttempted: integer("quota_attempted", { mode: "boolean" }).notNull().default(false),

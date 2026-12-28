@@ -24,7 +24,10 @@ export function checkQueries(r: Parameters<Repo["recordCheck"]>[0], at: number) 
 const PURGE_BATCH = 10;
 
 export function regionQueries(monitorId: string, results: Parameters<Repo["recordRegionResults"]>[1], summary: Parameters<Repo["recordRegionResults"]>[2], at: number) {
-  return [...results.flatMap(r => [insertWhere(s.checkResult, { ...r, monitorId, checkedAt: new Date(at) }), region(monitorId, r, at)]),
+  return [...results.flatMap(r => {
+    const { metricValues, ...check } = r;
+    return [insertWhere(s.checkResult, { ...check, metrics: metricValues ?? null, monitorId, checkedAt: new Date(at) }), region(monitorId, r, at)];
+  }),
     rollup(s.checkRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 3600000) * 3600000),
     rollup(s.checkDailyRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 86400000) * 86400000)];
 }

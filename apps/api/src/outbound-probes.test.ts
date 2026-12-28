@@ -54,8 +54,8 @@ describe("outbound probe helpers", () => {
   });
 
   it("builds the same check payload fields the synchronous probe sends", () => {
-    const p = probeJobPayload({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", keywordMode: "contains", headers: { authorization: "Bearer x" }, captureResponse: true });
-    expect(p).toMatchObject({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", headers: { authorization: "Bearer x" }, captureResponse: true });
+    const p = probeJobPayload({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", keywordMode: "contains", headers: { authorization: "Bearer x" }, captureResponse: true, metrics: [{ path: "$.depth", name: "Queue depth" }] });
+    expect(p).toMatchObject({ type: "http", target: "http://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 5000, keyword: "ok", headers: { authorization: "Bearer x" }, captureResponse: true, metrics: [{ path: "$.depth", name: "Queue depth" }] });
     expect(p).not.toHaveProperty("mcpConfig");
   });
 });

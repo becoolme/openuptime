@@ -5,6 +5,7 @@ import { dispatchAlert, flushAlertGroups, isGroupKind, retryDeliveries, sendEsca
 import type { CheckOutcome } from "./checker";
 import { enqueueMcpAlert, drainMcpAlerts } from "./mcp-outbox";
 import { acceptFieldValues, fieldValuesUnchanged } from "./field-change-alerts";
+import { advanceMonitorMetrics, enqueueMetricAlerts } from "./monitor-metrics";
 import { sendMonthlyReports } from "./reports";
 import { measure, type Measured } from "./probes";
 import { creditCost, unmetered, type Entitlements } from "./entitlements";
@@ -311,6 +312,7 @@ export async function checkOne(repo: Repo, m: Monitor, entitlements: Entitlement
     return calls;
   });
   if (applied === null) return false;
+  if (m.metrics?.some(metric => metric.above || metric.below)) await step("metric alert delivery", () => drainMcpAlerts(repo, entitlements, 50, m.id));
   for (const call of applied) await dispatchAlert(repo, call.orgId, call.event, call.channelIds, entitlements);
   return true;
 }
@@ -327,6 +329,10 @@ async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitle
     m = { ...m, domainExpiry: out.domainExpiry };
   }
   const inMaintenance = await repo.underMaintenance(m);
+  // A remote probe is bounded, not trusted: keep only the fields this monitor actually configured.
+  const metricResults = m.metrics?.length ? results.map(result => result.metricValues ? {
+    ...result, metricValues: Object.fromEntries(Object.entries(result.metricValues).filter(([path]) => m.metrics!.some(metric => metric.path === path))),
+  } : result) : results;
   // one region is one row; several are rows per region that count as a single run in the rollup
   if (m.type === "mcp" && m.mcpObservation) {
     const observed = m.mcpObservation;
@@ -335,8 +341,15 @@ async function applyMeasured(repo: Repo, m: Monitor, measured: Measured, entitle
       protocolVersion: observed.protocolVersion, transport: observed.transport, regions: observed.regions };
     await repo.recordCheck({ monitorId: m.id, region: results.length > 1 ? "multi" : results[0]?.region ?? "auto", ok: out.ok,
       statusCode: out.statusCode, latencyMs: out.latencyMs, error: out.error, mcp: history });
-  } else if (results.length === 1) await repo.recordCheck({ monitorId: m.id, region: results[0].region, ok: out.ok, statusCode: out.statusCode, latencyMs: out.latencyMs, error: out.error });
-  else await repo.recordRegionResults(m.id, results, { ok: out.ok, latencyMs: out.latencyMs });
+  } else if (results.length === 1) await repo.recordCheck({ monitorId: m.id, region: results[0].region, ok: out.ok, statusCode: out.statusCode, latencyMs: out.latencyMs, error: out.error, metrics: metricResults[0].metricValues ?? null });
+  else await repo.recordRegionResults(m.id, metricResults, { ok: out.ok, latencyMs: out.latencyMs });
+  // Metric warnings are independent of uptime and incidents. During maintenance or while a dependency is
+  // down nothing is sent: open warnings stay open, and the consecutive counts start over afterwards.
+  if (m.metrics?.length) {
+    const metricRun = advanceMonitorMetrics(m, metricResults, new Date(), inMaintenance || await dependencyDown(repo, m));
+    await repo.setMonitorState(m.id, { metricStates: metricRun.states });
+    if (metricRun.transitions.length) await enqueueMetricAlerts(repo, m, metricRun.transitions);
+  }
   // Concurrent manual/scheduled checks must advance the latest streak atomically. A failure that
   // completed while this check was in flight cannot be overwritten by its old success count.
   const recovery = await repo.recordRecoveryProgress(m, out.ok);

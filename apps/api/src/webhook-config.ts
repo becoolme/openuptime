@@ -8,7 +8,7 @@ import { isWebhookSecret } from "./webhook-signing";
 
 export const WEBHOOK_METHODS = ["POST", "PUT", "PATCH"] as const;
 /** The alert kinds a webhook can receive; reminders only go to the mobile app and email. */
-export const WEBHOOK_EVENTS = ["incident.opened", "incident.resolved", "incident.escalated", "monitor.changed", "server.resource", "server.resource.recovered"] as const;
+export const WEBHOOK_EVENTS = ["incident.opened", "incident.resolved", "incident.escalated", "monitor.changed", "monitor.metric", "monitor.metric.recovered", "server.resource", "server.resource.recovered"] as const;
 export const MAX_WEBHOOK_HEADERS = 10;
 export const MAX_TEMPLATE_LENGTH = 8000;
 

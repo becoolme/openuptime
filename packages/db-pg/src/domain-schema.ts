@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, InboundSource, RedactedFieldChange, ServerAlertMetric } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, MetricAlertEvent, InboundSource, RedactedFieldChange, ServerAlertMetric, MonitorMetric, MonitorMetricStates } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = pgEnum("monitor_type", ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]);
@@ -115,6 +115,10 @@ export const monitor = pgTable(
     jsonAssertions: jsonb("json_assertions").$type<JsonAssertion[]>().notNull().default([]),
     changePaths: jsonb("change_paths").$type<string[]>().notNull().default([]),
     changeBaseline: jsonb("change_baseline").$type<Record<string, import("@openuptime/repo").FieldValue>>(),
+    /** http: numeric JSON response fields charted per region, with optional threshold alerts */
+    metrics: jsonb("metrics").$type<MonitorMetric[]>().notNull().default([]),
+    /** Internal per-region metric threshold state; never monitor configuration. */
+    metricStates: jsonb("metric_states").$type<MonitorMetricStates>(),
     changeGeneration: integer("change_generation").notNull().default(0),
     /** When field-change history started for the current baseline; null until a baseline is recorded. */
     changeHistorySince: timestamp("change_history_since", { withTimezone: true }),
@@ -265,6 +269,8 @@ export const checkResult = pgTable(
     latencyMs: integer("latency_ms"),
     error: text("error"),
     mcp: jsonb("mcp").$type<McpCheckDiagnostics>(),
+    /** Numeric readings extracted from this response, keyed by configured JSON path; null means a gap. */
+    metrics: jsonb("metrics").$type<Record<string, number | null>>(),
     checkedAt: timestamp("checked_at", { withTimezone: true }).notNull().defaultNow(),
     /** Set when a person marked the incident this failed check belonged to as a false alarm: `ok` was then turned on, and this lets it be turned back. */
     falseAlarmIncidentId: uuid("false_alarm_incident_id"),
@@ -573,7 +579,7 @@ export const mcpAlertOutbox = pgTable("mcp_alert_outbox", {
   deliveryId: uuid("delivery_id").notNull().references(() => alertDelivery.id, { onDelete: "cascade" }),
   recipient: text("recipient").notNull(),
   channelId: uuid("channel_id"),
-  event: jsonb("event").$type<McpAlertEvent | import("@openuptime/repo").FieldAlertEvent>().notNull(),
+  event: jsonb("event").$type<McpAlertEvent | import("@openuptime/repo").FieldAlertEvent | MetricAlertEvent>().notNull(),
   status: text("status").$type<"pending" | "leased" | "sent" | "skipped" | "failed">().notNull().default("pending"),
   attempts: integer("attempts").notNull().default(0),
   quotaAttempted: boolean("quota_attempted").notNull().default(false),

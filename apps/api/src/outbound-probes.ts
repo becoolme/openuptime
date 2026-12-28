@@ -41,6 +41,7 @@ export function probeJobPayload(input: CheckInput): Record<string, unknown> {
     wsMessage: input.wsMessage ?? null, requestBody: input.requestBody ?? null,
     ...(input.type === "http" && input.captureResponse ? { captureResponse: true } : {}),
     ...(input.type === "http" && input.changePaths?.length ? { changePaths: input.changePaths } : {}),
+    ...(input.type === "http" && input.metrics?.length ? { metrics: input.metrics } : {}),
     ...(input.type === "http" && input.jsonAssertions?.length ? { jsonAssertions: input.jsonAssertions } : {}),
     ...(input.type === "http" && input.acceptedStatuses ? { acceptedStatuses: input.acceptedStatuses } : {}),
     ...(input.type === "http" && input.apiFlow?.steps.length ? { apiFlow: input.apiFlow } : {}),

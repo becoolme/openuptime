@@ -24,7 +24,7 @@ async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
 describe("probe handler", () => {
   it("answers a health GET without credentials", async () => {
     const res = await handleProbe(new Request("http://probe/"), { secret, region: "fra1" });
-    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION, capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1", "json-assert-v3", "http-response-preview-v1"]) });
+    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION, capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1", "monitor-metrics-v1", "json-assert-v3", "http-response-preview-v1"]) });
     const unready = await handleProbe(new Request("http://probe/"), { secret: undefined, region: "fra1" });
     expect(await unready.json()).toMatchObject({ ok: true, ready: false, capabilities: expect.any(Array) });
   });
@@ -34,6 +34,14 @@ describe("probe handler", () => {
     expect(parseCheck({ ...check, changePaths: ["$..bad"] })).toHaveProperty("error");
     expect(parseCheck({ ...check, method: "HEAD", changePaths: ["$.version"] })).toHaveProperty("error");
     expect(parseCheck({ ...check, type: "websocket", target: "wss://example.com", changePaths: ["$.version"] })).toHaveProperty("error");
+  });
+
+  it("validates metric configuration and preserves it in probe input", () => {
+    const metrics = [{ path: "$.depth", name: "Depth", unit: "jobs", above: { threshold: 100, consecutive: 2, recovery: 1 } }];
+    expect(parseCheck({ ...check, metrics })).toMatchObject({ input: { metrics } });
+    expect(parseCheck({ ...check, method: "HEAD", metrics })).toHaveProperty("error");
+    expect(parseCheck({ ...check, metrics: [{ path: "$..bad", name: "Bad" }] })).toEqual({ error: "metrics are not acceptable" });
+    expect(parseCheck({ ...check, type: "websocket", target: "wss://example.com", metrics })).toHaveProperty("error");
   });
 
   it("separates liveness from readiness: a probe without a secret is live but not ready", async () => {
