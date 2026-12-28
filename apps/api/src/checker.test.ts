@@ -340,6 +340,13 @@ describe("HTTP response previews", () => {
     expect(r.error).not.toContain("server-token");
   });
 
+  it("keeps long URLs readable in the error of an ordinary check", async () => {
+    const path = "/missing/reports/quarterly/financial-summary/regions/europe/current";
+    const r = await check("/redirect", { captureResponse: undefined, expectedStatus: 302, expectedLocation: path });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain(path);
+  });
+
   it("marks a long response truncated and keeps the stored copy bounded", async () => {
     const r = await check("/big");
     expect(r.responsePreview!.truncated).toBe(true);

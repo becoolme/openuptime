@@ -166,6 +166,9 @@ async function postLark(url: string, text: string, secret?: string) {
 const domainHeading = (ev: Event, opened = ev.kind !== "incident.resolved") => !opened ? "{name}: domain expiry verified" : (!ev.monitor.domainExpiry || ev.monitor.domainExpiry.state === "unknown") ? "{name}: domain expiry unknown" : ev.monitor.domainExpiry?.state === "expired" ? "{name}: registration date passed" : "{name}: domain renewal needed";
 const schemaHeading = (opened: boolean) => opened ? "{name}: tool schema changed" : "{name}: tool schema alert cleared";
 const sourceLabel = (source: InboundSource) => source === "alertmanager" ? "Alertmanager" : source === "grafana" ? "Grafana" : "Inbound";
+/** How long the incident lasted, for the recovery line; empty when either end is unknown. */
+const outageSuffix = ({ incident: { startedAt, resolvedAt }, slow }: Event) =>
+  startedAt && resolvedAt ? ` — ${slow ? "slow" : "down"} for ${duration(resolvedAt.getTime() - startedAt.getTime())}` : "";
 const alertText = (ev: Event) => ev.external
   ? `${ev.kind === "incident.resolved" ? "🟢" : "🔴"} ${tag(ev)}${sourceLabel(ev.external.source)}: ${ev.external.summary}`
   : ev.schemaDrift
@@ -179,7 +182,7 @@ const alertText = (ev: Event) => ev.external
       ? `⏰ ${tag(ev)}${ev.monitor.name} ${ev.slow ? "is still responding slowly" : "is still down"} and nobody has acknowledged it — reminder ${ev.count ?? 1}`
       : ev.kind === "incident.escalated"
         ? `🚨 ${tag(ev)}${ev.monitor.name} ${ev.slow ? "is still responding slowly" : "is still down"} and nobody has acknowledged it — escalated to you`
-        : `🟢 ${tag(ev)}${ev.monitor.name} has recovered`;
+        : `🟢 ${tag(ev)}${ev.monitor.name} has recovered${outageSuffix(ev)}`;
 
 /**
  * Renders the sample opening and recovery messages for a Slack or Lark channel. Uses the same renderer as delivery and

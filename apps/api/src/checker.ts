@@ -184,7 +184,9 @@ export async function httpCheck(m: CheckInput, started: number, seen?: Seen): Pr
     if (kept) diagnosis.headers = kept;
     const excerpt = body != null ? bodyExcerpt(body, secrets) : undefined;
     if (excerpt) diagnosis.body = excerpt;
-    return { ok: false, statusCode: res.status, latencyMs, error: redactText(error, secrets), diagnosis };
+    return { ok: false, statusCode: res.status, latencyMs, 
+      // only a preview shows its error to whoever typed the form; the broad patterns would also hide ordinary long URL paths
+      error: m.captureResponse ? redactText(error, secrets) : error, diagnosis };
   };
   // when redirects were followed, say where we ended up: a 404 usually comes from the final hop, not the URL typed
   const where = url !== m.target ? ` at ${url}` : "";

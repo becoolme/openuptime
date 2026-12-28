@@ -34,9 +34,15 @@ export function headerRecord(rows: { k: string; v: string }[]): Record<string, s
   return Object.fromEntries(rows.filter((h) => h.k.trim()).map((h) => [h.k.trim(), h.v]));
 }
 
-export function httpPreviewKey(input: HttpPreviewInput): string {
-  const headers = Object.fromEntries(Object.entries(input.headers).sort(([a], [b]) => a.localeCompare(b)));
-  return JSON.stringify({ ...input, headers });
+/** What decides the response itself: while this stays the same, a received response is still worth reading and picking from. */
+export function httpPreviewKey({ keyword: _k, keywordMode: _m, jsonAssertions: _a, ...request }: HttpPreviewInput): string {
+  const headers = Object.fromEntries(Object.entries(request.headers).sort(([a], [b]) => a.localeCompare(b)));
+  return JSON.stringify({ ...request, headers });
+}
+
+/** What was checked in that response: when this changes, the pass or fail verdict no longer describes the form. */
+export function httpRulesKey({ keyword, keywordMode, jsonAssertions }: HttpPreviewInput): string {
+  return JSON.stringify([keyword, keyword ? keywordMode : null, jsonAssertions]);
 }
 
 export function jsonPathFor(steps: (string | number)[]): string | null {
@@ -114,8 +120,11 @@ function jsonNode(value: unknown, name: string | number, steps: (string | number
   );
 }
 
-export function HttpResponsePicker({ body, truncated, onAssert, onWatch }: { body: string; truncated: boolean; onAssert: (s: Selection) => void; onWatch: (s: Selection) => void }) {
+export function HttpResponsePicker({ body, truncated, onAssert, onWatch }: { body: string; truncated: boolean; onAssert: (s: Selection) => string; onWatch: (s: Selection) => string }) {
   const [selected, setSelected] = useState<Selection | null>(null);
+  // what the last pick did, since the rows it fills are further down the form
+  const [note, setNote] = useState("");
+  const choose = (s: Selection) => { setSelected(s); setNote(""); };
   let json: unknown;
   let valid = false;
   if (!truncated) {
@@ -128,15 +137,15 @@ export function HttpResponsePicker({ body, truncated, onAssert, onWatch }: { bod
   }
   const empty = body.trim() === "";
   const budget: Budget = { count: 0, hit: false };
-  const tree = valid ? jsonNode(json, "$", [], 0, selected, setSelected, budget) : null;
+  const tree = valid ? jsonNode(json, "$", [], 0, selected, choose, budget) : null;
   const chooseAssert = () => {
     if (!selected) return;
-    onAssert(selected);
+    setNote(onAssert(selected));
     setSelected(null);
   };
   const chooseWatch = () => {
     if (!selected) return;
-    onWatch(selected);
+    setNote(onWatch(selected));
     setSelected(null);
   };
   return (
@@ -144,7 +153,8 @@ export function HttpResponsePicker({ body, truncated, onAssert, onWatch }: { bod
       {truncated && <p className="muted" role="status">{t("The response is truncated, so JSON fields cannot be picked safely.")}</p>}
       {!truncated && empty && <p className="muted">{t("The response body is empty.")}</p>}
       {!truncated && !empty && !valid && <p className="muted" role="status">{t("The response is not valid JSON, so fields cannot be picked.")}</p>}
-      {valid && <div className="jp-tree" aria-label={t("JSON response fields")}>{tree}{budget.hit && <div className="jp-row jp-more">…</div>}</div>}
+      {valid && !selected && !note && <p className="muted">{t("Click a value to check it or be notified when it changes.")}</p>}
+      {valid && <div className="jp-tree" role="group" aria-label={t("JSON response fields")}>{tree}{budget.hit && <div className="jp-row jp-more">…</div>}</div>}
       {valid && selected && (
         <div className="jp-actions">
           <code>{selected.path}</code>
@@ -153,6 +163,7 @@ export function HttpResponsePicker({ body, truncated, onAssert, onWatch }: { bod
           <button type="button" className="btn" onClick={chooseWatch}>{t("Notify on change")}</button>
         </div>
       )}
+      <p className="jp-note" role="status">{note}</p>
       <details className="jp-rawwrap">
         <summary>{t("Raw redacted response")}</summary>
         <pre className="jp-raw">{body}</pre>

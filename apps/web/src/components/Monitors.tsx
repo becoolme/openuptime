@@ -6,7 +6,7 @@ import MonitorTemplates from "./MonitorTemplates";
 import { monitorState } from "../lib/domain-expiry";
 import Select from "@openuptime/ui/select";
 import { McpFields, initialMcpForm, mcpConfigForSave, mcpDiscoveryConfig, McpConnectionFields, McpToolCatalog, mcpConnectionKey } from "./McpFields";
-import { assertionForPick, finishHttpPreview, headerRecord, HttpResponsePicker, httpPreviewKey, visibleHttpPreview, type HttpPreviewState } from "./HttpPreview";
+import { assertionForPick, finishHttpPreview, headerRecord, HttpResponsePicker, httpPreviewKey, httpRulesKey, visibleHttpPreview, type HttpPreviewState } from "./HttpPreview";
 import { t } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
 import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type HttpPreview, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
@@ -443,7 +443,7 @@ const API_FLOW_EXAMPLE = JSON.stringify({
 /** Types whose checks can run from a probe region (the API's PROBE_TYPES). */
 const PROBED: readonly Monitor["type"][] = ["http", "tcp", "websocket", "mcp", "ping"];
 
-type HttpPreviewAnswer = { kind: "result"; result: HttpPreview } | { kind: "error"; error: string };
+type HttpPreviewAnswer = { kind: "result"; result: HttpPreview; rules: string } | { kind: "error"; error: string };
 
 /** Create a monitor, or edit one when `monitor` is given (its type is fixed). */
 export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; onClose: () => void; onSaved: () => void }) {
@@ -560,28 +560,27 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
     setHttpPreview({ key, request });
     try {
       const result = await api.previewHttp({ ...input, ...(monitor ? { monitorId: monitor.id } : {}) });
-      setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "result", result }));
+      setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "result", result, rules: httpRulesKey(input) }));
     } catch (error) {
       setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "error", error: (error as Error).message }));
     }
   }
 
   function pickAssertion({ path, value }: { path: string; value: unknown }) {
-    setAsserts((rows) => {
-      const next = assertionForPick(path, value);
-      const blank = rows.findIndex((a) => !a.path.trim());
-      if (blank >= 0) return rows.map((a, i) => i === blank ? next : a);
-      return rows.length < 10 ? [...rows, next] : rows;
-    });
+    const next = assertionForPick(path, value);
+    if (asserts.some((a) => a.path.trim() === path && a.op === next.op && a.value === next.value)) return t("There is already an assertion for {path}.").replace("{path}", path);
+    const blank = asserts.findIndex((a) => !a.path.trim());
+    if (blank < 0 && asserts.length >= 10) return t("A monitor can have up to 10 assertions. Remove one first.");
+    setAsserts(blank >= 0 ? asserts.map((a, i) => i === blank ? next : a) : [...asserts, next]);
+    return t("Assertion added for {path}. You can edit it below.").replace("{path}", path);
   }
 
   function pickChangePath({ path }: { path: string; value: unknown }) {
-    setChangePaths((rows) => {
-      if (rows.includes(path)) return rows;
-      const blank = rows.findIndex((p) => !p.trim());
-      if (blank >= 0) return rows.map((p, i) => i === blank ? path : p);
-      return rows.length < 10 ? [...rows, path] : rows;
-    });
+    if (changePaths.some((p) => p.trim() === path)) return t("Changes to {path} are already watched.").replace("{path}", path);
+    const blank = changePaths.findIndex((p) => !p.trim());
+    if (blank < 0 && changePaths.length >= 10) return t("A monitor can watch up to 10 fields. Remove one first.");
+    setChangePaths(blank >= 0 ? changePaths.map((p, i) => i === blank ? path : p) : [...changePaths, path]);
+    return t("You will be notified when {path} changes.").replace("{path}", path);
   }
   const bodyBytes = new TextEncoder().encode(f.requestBody).byteLength;
   const bodyTooLarge = f.type === "http" && !["GET", "HEAD"].includes(f.method) && bodyBytes > 16384;
@@ -726,19 +725,20 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
         )}
         {f.type === "http" && f.method === "GET" && !flowText.trim() && (
           <div className="fld ht-test">
-            <p>{t("Test region")}: <strong>{previewRegionName}</strong> <code>({previewRegion})</code></p>
-            <small className="muted">{t("Test runs one unsaved GET from the first selected check region. It does not create a monitor, record history or send alerts.")}</small>
-            <div><button type="button" className="btn" disabled={httpTesting || !f.target.trim()} onClick={testHttp}>{httpTesting ? t("Testing…") : t("Test")}</button></div>
+            <div className="ht-head"><button type="button" className="btn" disabled={httpTesting || !/^https?:\/\/./i.test(f.target.trim())} onClick={testHttp}>{httpTesting ? t("Testing…") : t("Test request")}</button>
+              {places.length > 1 && <span className="muted">{t("from {region}").replace("{region}", previewRegionName)}</span>}</div>
+            <small className="muted">{t("Sends one GET with the settings above and shows the response. Nothing is saved and no alert is sent.")}</small>
             {currentHttpPreview?.kind === "error" && <p className="err" role="alert">{currentHttpPreview.error}</p>}
             {currentHttpPreview?.kind === "result" && (() => {
               const answer = currentHttpPreview.result.result;
+              const outdated = currentHttpPreview.rules !== httpRulesKey(httpPreviewInput);
+              const facts = [typeof answer.statusCode === "number" ? String(answer.statusCode) : "", typeof answer.latencyMs === "number" ? `${answer.latencyMs} ms` : ""].filter(Boolean).join(" · ");
               return (
                 <div className="ht-result">
-                  <p className={answer.ok ? "muted" : "err"} role={answer.ok ? undefined : "alert"}>
-                    {answer.ok ? t("Check passed") : t("Check failed")}
-                    {typeof answer.statusCode === "number" ? ` · ${answer.statusCode}` : ""} · {answer.latencyMs ?? "—"} ms
-                  </p>
-                  {answer.error && <p className="err" role="alert">{answer.error}</p>}
+                  {outdated
+                    ? <p className="muted" role="status">{facts && `${facts} · `}{t("The rules changed since this test. Test again to check them.")}</p>
+                    : <p className={answer.ok ? "ht-ok" : "err"} role={answer.ok ? "status" : "alert"}>{answer.ok ? t("Check passed") : t("Check failed")}{facts && ` · ${facts}`}</p>}
+                  {!outdated && answer.error && <p className="err" role="alert">{answer.error}</p>}
                   {answer.responsePreview ? (
                     <HttpResponsePicker key={`${answer.responsePreview.truncated}:${answer.responsePreview.body}`} body={answer.responsePreview.body} truncated={answer.responsePreview.truncated} onAssert={pickAssertion} onWatch={pickChangePath} />
                   ) : answer.statusCode === undefined ? <p className="muted">{t("No HTTP response was received.")}</p> : null}

@@ -4,7 +4,7 @@ import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import { jsonAssertionProblem, jsonAssertionSchema, parsePath } from "../../../api/src/json-assert";
-import { assertionForPick, finishHttpPreview, HttpResponsePicker, httpPreviewKey, jsonPathFor, visibleHttpPreview, type HttpPreviewInput } from "./HttpPreview";
+import { assertionForPick, finishHttpPreview, HttpResponsePicker, httpPreviewKey, httpRulesKey, jsonPathFor, visibleHttpPreview, type HttpPreviewInput } from "./HttpPreview";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -64,6 +64,12 @@ describe("HTTP response preview helpers", () => {
     }
   });
 
+  it("keeps the response when only the rules change, but not its verdict", () => {
+    const ruled = { ...input, jsonAssertions: [{ path: "$.ok", op: "equals" as const, value: "true" }] };
+    expect(httpPreviewKey(ruled)).toBe(httpPreviewKey(input));
+    expect(httpRulesKey(ruled)).not.toBe(httpRulesKey(input));
+  });
+
   it("ignores an older response after a newer request starts", () => {
     const key = httpPreviewKey(input);
     const pending = { key, request: 2 };
@@ -78,7 +84,7 @@ describe("HTTP response preview helpers", () => {
   });
 
   it("explains invalid, empty and truncated bodies instead of offering unsafe picks", () => {
-    const render = (body: string, truncated = false) => renderToStaticMarkup(createElement(HttpResponsePicker, { body, truncated, onAssert() {}, onWatch() {} }));
+    const render = (body: string, truncated = false) => renderToStaticMarkup(createElement(HttpResponsePicker, { body, truncated, onAssert: () => "", onWatch: () => "" }));
     expect(render("not json")).toContain("The response is not valid JSON, so fields cannot be picked.");
     expect(render("")).toContain("The response body is empty.");
     expect(render('{"ok":true', true)).toContain("The response is truncated, so JSON fields cannot be picked safely.");
@@ -86,7 +92,7 @@ describe("HTTP response preview helpers", () => {
 
   it("renders nested JSON but refuses redacted values", () => {
     const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
-      body: JSON.stringify({ data: { items: [{ status: "ok", token: "[redacted]" }] } }), truncated: false, onAssert() {}, onWatch() {},
+      body: JSON.stringify({ data: { items: [{ status: "ok", token: "[redacted]" }] } }), truncated: false, onAssert: () => "", onWatch: () => "",
     }));
     expect(html).toContain("$.data.items[0].status");
     expect(html).toContain("Redacted values cannot be picked");
@@ -95,7 +101,7 @@ describe("HTTP response preview helpers", () => {
   it("refuses a path too long for an assertion or change field", () => {
     const longKey = "long key ".repeat(30);
     const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
-      body: JSON.stringify({ [longKey]: "ok", status: "ok" }), truncated: false, onAssert() {}, onWatch() {},
+      body: JSON.stringify({ [longKey]: "ok", status: "ok" }), truncated: false, onAssert: () => "", onWatch: () => "",
     }));
     expect(html.match(/Pick JSON value/g)).toHaveLength(2);
     expect(html).toContain("This key cannot be written as a JSON path");
@@ -103,7 +109,7 @@ describe("HTTP response preview helpers", () => {
 
   it("refuses values below a redacted key because their real path is unknown", () => {
     const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
-      body: JSON.stringify({ "[redacted]": { status: "ok" }, status: "ok" }), truncated: false, onAssert() {}, onWatch() {},
+      body: JSON.stringify({ "[redacted]": { status: "ok" }, status: "ok" }), truncated: false, onAssert: () => "", onWatch: () => "",
     }));
     expect(html.match(/Pick JSON value/g)).toHaveLength(2);
     expect(html).toContain("Pick JSON value $.status");
@@ -113,15 +119,15 @@ describe("HTTP response preview helpers", () => {
     let nested: unknown = { token: "[redacted]" };
     for (let i = 0; i < 10; i++) nested = { child: nested };
     const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
-      body: JSON.stringify({ root: nested, status: "ok" }), truncated: false, onAssert() {}, onWatch() {},
+      body: JSON.stringify({ root: nested, status: "ok" }), truncated: false, onAssert: () => "", onWatch: () => "",
     }));
     expect(html).not.toContain("Pick JSON value $.root");
     expect(html).toContain("Pick JSON value $.status");
   });
 
   it("selects a nested array item and sends it to the assertion and change actions", async () => {
-    const onAssert = vi.fn();
-    const onWatch = vi.fn();
+    const onAssert = vi.fn(() => "assertion added");
+    const onWatch = vi.fn(() => "already watched");
     const host = document.createElement("div");
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -139,6 +145,7 @@ describe("HTTP response preview helpers", () => {
       expect(host.textContent).toContain("$.data.items[0].status");
       await click(buttonText("Assert")!);
       expect(onAssert).toHaveBeenCalledWith({ path: "$.data.items[0].status", value: "ok" });
+      expect(host.querySelector("[role=status]")!.textContent).toBe("assertion added");
 
       await click(pick()!);
       await click(buttonText("Notify on change")!);

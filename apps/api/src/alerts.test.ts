@@ -489,6 +489,17 @@ describe("project name in alerts", () => {
     expect((await sent({ ...opened, kind: "incident.resolved" } as never, two)).bodies[0]).toEqual({ text: "🟢 [favicon.im] WWW homepage has recovered" });
   });
 
+  it("says how long the outage lasted in the recovery message of every chat channel", async () => {
+    const incident = { ...opened.incident, startedAt: new Date("2026-01-01T10:00:00Z"), resolvedAt: new Date("2026-01-01T11:15:00Z") };
+    const resolved = { ...opened, kind: "incident.resolved", incident } as never;
+    const text = "🟢 [favicon.im] WWW homepage has recovered — down for 1 h 15 min";
+    expect((await sent(resolved, two)).bodies[0]).toEqual({ text });
+    expect((await sent(resolved, two, "lark")).bodies[0]).toMatchObject({ content: { text } });
+    expect((await sent(resolved, two, "telegram")).bodies[0]).toMatchObject({ text });
+    // a slow response was never an outage
+    expect((await sent({ ...(resolved as object), slow: true } as never, two)).bodies[0]).toEqual({ text: "🟢 [favicon.im] WWW homepage has recovered — slow for 1 h 15 min" });
+  });
+
   it("uses the same text on lark, telegram and the pagerduty summary", async () => {
     expect((await sent(opened, two, "lark")).bodies[0]).toMatchObject({ msg_type: "text", content: { text: "🔴 [favicon.im] WWW homepage is down — WWW homepage is down" } });
     expect((await sent(opened, two, "telegram")).bodies[0]).toEqual({ chat_id: "1", text: "🔴 [favicon.im] WWW homepage is down — WWW homepage is down" });
