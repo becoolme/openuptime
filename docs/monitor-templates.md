@@ -128,6 +128,7 @@ Add example form inputs and sanitized responses:
 
 ```ts
 "acme-status": {
+  requestPath: "/status",
   inputs: {
     baseUrl: "https://acme.example.com",
     accessToken: "fixture-token"

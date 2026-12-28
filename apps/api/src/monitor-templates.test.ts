@@ -64,10 +64,23 @@ describe("monitor template catalog", () => {
     expect(discoveryOnly.headers).toEqual({});
   });
 
+  it("rejects a list-only MCP template that enables tool calls", () => {
+    const unsafe = copy(byId("mcp-server-discovery"));
+    unsafe.monitor.mcpConfig = { ...(unsafe.monitor.mcpConfig as Record<string, unknown>), toolCall: { enabled: true, name: "write", arguments: {}, assertions: [] } };
+    expect(messages(() => validateTemplateCatalog([unsafe]))).toMatch(/List-only MCP templates cannot enable tool calls/);
+  });
+
   it("includes conditional array entries only when their boolean input is true", () => {
     const template = byId("ollama-version");
     expect(prepareTemplateDraft(template, { baseUrl: "http://ollama.example.com:11434", watchVersion: true }).changePaths).toEqual(["$.version"]);
     expect(prepareTemplateDraft(template, { baseUrl: "http://ollama.example.com:11434", watchVersion: false }).changePaths).toEqual([]);
+  });
+
+  it("shape-checks conditional entries even when their boolean input defaults to false", () => {
+    const invalid = copy(byId("ollama-version"));
+    invalid.inputs.find((input) => input.key === "watchVersion")!.default = false;
+    invalid.monitor.expectedStatus = [{ $when: "watchVersion", $value: "{{baseUrl}}" }];
+    expect(messages(() => validateTemplateCatalog([invalid]))).toMatch(/expectedStatus/);
   });
 
   it("requires a string-list input to fill a whole field and keeps its values bounded", () => {

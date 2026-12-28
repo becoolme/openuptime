@@ -107,6 +107,7 @@ describe("monitor template fixtures", () => {
     it(`${template.id} passes and fails against its offline fixtures`, async () => {
       const input = parsedInput(template.id);
       const fixtures = MONITOR_TEMPLATE_FIXTURES[template.id];
+      const requestStart = requests.length;
       for (const fixture of fixtures.passing) {
         if (fixture.kind === "http") httpFixture = fixture;
         else mcpFixture = fixture;
@@ -119,6 +120,8 @@ describe("monitor template fixtures", () => {
         const outcome = await runCheck(input);
         expect(outcome.ok, `${template.id} failing fixture`).toBe(false);
       }
+      expect(requests.slice(requestStart).map((request) => request.path), template.id).toEqual(expect.arrayContaining([fixtures.requestPath]));
+      expect(requests.slice(requestStart).every((request) => request.path === fixtures.requestPath), template.id).toBe(true);
     });
   }
 
@@ -127,6 +130,7 @@ describe("monitor template fixtures", () => {
       const change = MONITOR_TEMPLATE_FIXTURES[template.id].change;
       if (!change) continue;
       const input = parsedInput(template.id);
+      expect(input.changePaths, template.id).toEqual([change.path]);
       httpFixture = change.before;
       const before = await runCheck(input);
       httpFixture = change.after;

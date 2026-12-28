@@ -28,7 +28,7 @@ const requestLine = template.monitor.type === "mcp" ? `MCP initialize + tools/li
     <p>{guide.permissions.en}</p>
     <h2 id="network">Network constraints</h2>
     <p>{guide.network.en}</p>
-    {template.privateReachability && <p>This service is commonly private. Marking the template as private-network means you must choose a checker or region that is allowed to reach it; the template itself does not bypass network policy.</p>}
+    {template.privateReachability && <p>This template is marked as commonly private. Choose a checker or region that is allowed to reach it; the template itself does not bypass network policy.</p>}
     <h2 id="read-only-behavior">Read-only behavior</h2>
     <p>{guide.behavior.en}</p>
     {template.listOnly && <p>This is the list-only distinction: opening or running the monitor must not turn into an inference request or an MCP tool call. If a future monitor needs those operations, configure them explicitly as a separate, reviewed choice.</p>}
@@ -50,7 +50,7 @@ const requestLine = template.monitor.type === "mcp" ? `MCP initialize + tools/li
     <p>{guide.permissions.zh}</p>
     <h2 id="network-zh">网络限制</h2>
     <p>{guide.network.zh}</p>
-    {template.privateReachability && <p>此类服务通常位于私有网络。模板标记为私有网络表示必须选择允许访问该网络的检测端或区域；模板本身不会绕过网络策略。</p>}
+    {template.privateReachability && <p>此模板标记为通常位于私有网络。请选择允许访问该网络的检测端或区域；模板本身不会绕过网络策略。</p>}
     <h2 id="read-only-behavior-zh">只读行为</h2>
     <p>{guide.behavior.zh}</p>
     {template.listOnly && <p>这就是“仅列表”的区别：打开或运行监控不能变成推理请求或 MCP 工具调用。如果将来确实需要这些操作，必须将其作为单独且经过审阅的选择显式配置。</p>}

@@ -48,6 +48,7 @@ describe("monitor template catalog data", () => {
     for (const template of templateDocuments) {
       const fixtures = MONITOR_TEMPLATE_FIXTURES[template.id];
       expect(fixtures, template.id).toBeDefined();
+      expect(fixtures.requestPath.startsWith("/"), template.id).toBe(true);
       expect(fixtures.passing.length, template.id).toBeGreaterThan(0);
       expect((fixtures.failing?.length ?? 0) + (fixtures.change ? 1 : 0), template.id).toBeGreaterThan(0);
       expect(Object.keys(fixtures.inputs).every((key) => template.inputs.some((input) => input.key === key)), template.id).toBe(true);
@@ -62,6 +63,8 @@ describe("monitor template catalog data", () => {
       "docker-registry-v2", "kubernetes-api-readiness", "mcp-server-discovery",
     ]);
     expect(templateDocuments.filter((template) => template.listOnly).map((template) => template.id)).toEqual(["openai-compatible-models", "mcp-server-discovery"]);
+    const openai = templateDocuments.find((template) => template.id === "openai-compatible-models")!;
+    expect(openai.monitor).toMatchObject({ type: "http", method: "GET", target: "{{baseUrl}}/models" });
     const mcp = templateDocuments.find((template) => template.id === "mcp-server-discovery")!;
     expect(mcp.monitor.type).toBe("mcp");
     expect(mcp.inputs.find((input) => input.key === "requiredTools")?.type).toBe("string-list");

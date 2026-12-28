@@ -215,13 +215,19 @@ function validateTemplate(raw: unknown, index: number): MonitorTemplate {
   }
   if (template.monitor.type !== "http" && template.monitor.type !== "mcp") problems.push(problem("monitor.type", "Version 1 templates support HTTP and MCP monitors"));
   if (template.monitor.type === "mcp" && !Object.hasOwn(template.monitor, "mcpConfig")) problems.push(problem("monitor.mcpConfig", "MCP templates must define mcpConfig"));
+  if (template.listOnly && template.monitor.type === "mcp") {
+    const config = template.monitor.mcpConfig;
+    if (config && typeof config === "object" && !Array.isArray(config) && (config as Record<string, unknown>).toolCall != null) {
+      problems.push(problem("monitor.mcpConfig.toolCall", "List-only MCP templates cannot enable tool calls"));
+    }
+  }
   if (typeof template.monitor.target !== "string") problems.push(problem("monitor.target", "A template must define target"));
   if (typeof template.monitor.name !== "string") problems.push(problem("monitor.name", "A template must define name"));
   problems.push(...substitutionProblems(template).map((p) => ({ ...p, path: p.path })));
   if (problems.length) throw new TemplateValidationError(problems.map((p) => ({ ...p, path: `catalog[${index}].${p.path}` })));
 
   // Shape-check the template with one valid example of every input, so a placeholder in a numeric or boolean setting is caught at load time.
-  const sample = Object.fromEntries(template.inputs.map((input) => [input.key, input.default ?? sampleValue(template, input)]));
+  const sample = Object.fromEntries(template.inputs.map((input) => [input.key, input.type === "boolean" ? true : input.default ?? sampleValue(template, input)]));
   const check = (inputs: Record<string, unknown>, suffix: string) => {
     try {
       prepareTemplateDraft(template, inputs);
