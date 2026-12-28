@@ -37,6 +37,7 @@ import Doc from "../../layouts/Doc.astro";
       <li>In <strong>Probes</strong>, enroll a probe with a name and a private region id (or <code>POST /api/probes</code> as an owner or admin). The token <code>oup_…</code> is shown once.</li>
       <li>Start the Docker or Node probe with <code>OPENUPTIME_URL=https://your-openuptime</code> and <code>PROBE_TOKEN=oup_…</code>, plus <code>ALLOW_PRIVATE_TARGETS=true</code> for the network it lives in. Optionally restrict targets locally with <code>PROBE_ALLOWED_TARGETS</code> and bound concurrency with <code>PROBE_CONCURRENCY</code> (default 4). <code>PROBE_SECRET</code> is not needed in outbound mode.</li>
       <li>Select that private region on HTTP GET or TCP monitors in the same project. A probe only claims its own project's jobs; a private outbound region cannot be combined with public regions.</li>
+      <li>Spot checks stay in the selected private regions. Exports mark these monitors with <code>outboundOnly</code>. To import them, first enroll matching probes in the destination project.</li>
       <li>Use <strong>Rotate token</strong> to replace a leaked token (the old one stops working immediately; update <code>PROBE_TOKEN</code> and restart the probe), and <strong>Revoke probe</strong> to stop it for good. Monitors still using a revoked region report inconclusive checks until you move them to another region. Existing inbound probes and server agents need no changes.</li>
     </ol>
     <p>The <strong>Probes</strong> view shows connection state, capabilities and last activity. Full setup, upgrade and removal details are in <code>apps/probe/README.md</code>.</p>
@@ -130,6 +131,7 @@ PROBE_REGIONS={
       <li>在<strong>探针</strong>页面登记探针，填写名称和私有区域 ID（或由所有者/管理员调用 <code>POST /api/probes</code>）。令牌 <code>oup_…</code> 只显示一次。</li>
       <li>在位于该网络内的 Docker 或 Node 探针上设置 <code>OPENUPTIME_URL=https://你的-openuptime</code> 和 <code>PROBE_TOKEN=oup_…</code>，并为其所在网络设置 <code>ALLOW_PRIVATE_TARGETS=true</code>。可选使用 <code>PROBE_ALLOWED_TARGETS</code> 在本地限制目标，用 <code>PROBE_CONCURRENCY</code> 控制并发数（默认 4）。出站模式不需要 <code>PROBE_SECRET</code>。</li>
       <li>在同一项目的 HTTP GET 或 TCP 监控项上选择该私有区域。探针只能领取自己项目的任务；私有出站区域不能与公共区域混用。</li>
+      <li>手动检测仅使用已选的私有区域。导出时这些监控项会带有 <code>outboundOnly</code> 标记，导入前需在目标项目登记对应的探针。</li>
       <li>使用<strong>轮换令牌</strong>替换泄露的令牌（旧令牌立即失效；更新探针上的 <code>PROBE_TOKEN</code> 并重启即可），使用<strong>撤销探针</strong>永久停用。仍在引用已撤销区域的监控项会显示无法判定，直到改选其他区域。现有入站探针和服务器 Agent 无需任何改动。</li>
     </ol>
     <p><strong>探针</strong>页面会显示连接状态、能力和最近活动。完整安装、升级与移除说明见 <code>apps/probe/README.md</code>。</p>

@@ -35,7 +35,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "A project administrator enrolls a probe, chooses its private region, can rotate its token and can revoke it.", zh: "项目管理员可以登记探针、选择私有区域、轮换令牌，也可以撤销探针。" },
       { en: "The probe polls for time-limited jobs over an outbound HTTPS connection and submits results against a lease, so a disconnected probe leaves a check inconclusive instead of retrying the private target elsewhere.", zh: "探针通过出站 HTTPS 连接领取限时任务并按租约提交结果；探针断开时检测结果为无法确定，不会在其他位置重试私有目标。" },
-      { en: "HTTP GET and TCP checks work inside the network, with per-project isolation, optional local target restrictions and bounded concurrency.", zh: "支持网络内的 HTTP GET 和 TCP 检测，并按项目隔离任务，还可选配本地目标限制和控制并发数。" },
+      { en: "Private HTTP GET and TCP checks keep their project and network restrictions during spot checks and imports.", zh: "私有 HTTP GET 和 TCP 检测在手动检测和导入时也会遵守项目及网络范围限制。" },
       { en: "The Probes view shows each enrolled probe's connection state, capabilities and recent activity.", zh: "探针页面会显示每个已登记探针的连接状态、能力和最近活动。" },
     ],
     upgrade: { en: "Existing URL-based probes and server agents keep working unchanged. Update a probe before running it in outbound mode with PROBE_TOKEN and OPENUPTIME_URL.", zh: "现有基于 URL 的探针和服务器 agent 无需任何改动即可继续工作。要以出站模式运行探针，请先更新探针并设置 PROBE_TOKEN 和 OPENUPTIME_URL。" },

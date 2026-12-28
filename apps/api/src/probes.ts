@@ -204,15 +204,18 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   const probeLabel = REGION_ID.test(region) ? region : "unconfigured";
   const lost = (unreachable: string): RegionRun => { inc("openuptime_probe_unreachable_total", 1, { region: probeLabel }); return { region, unreachable }; };
   const answered = (outcome: CheckOutcome): RegionRun => { setGauge("openuptime_probe_last_seen_timestamp_seconds", Math.floor(Date.now() / 1000), { region: probeLabel }); return { region, outcome }; };
-  if (!probe) {
-    const owner = "organizationId" in input && "projectId" in input && "id" in input ? input as Monitor : undefined;
-    const enrolled = repo && owner ? await repo.enrolledProbeByRegion(owner.organizationId, owner.projectId, region, { includeRevoked: true }) : null;
+  // Deployment configuration can change after enrollment. A URL probe with the same region
+  // must never receive an enrolled monitor's payload, even after the enrollment is revoked.
+  const owner = "organizationId" in input && "projectId" in input && "id" in input ? input as Monitor : undefined;
+  if (repo && owner && typeof repo.enrolledProbeByRegion === "function") {
+    const enrolled = await repo.enrolledProbeByRegion(owner.organizationId, owner.projectId, region, { includeRevoked: true });
     if (enrolled) {
       if (enrolled.revokedAt) return lost("Private probe is revoked");
-      return runOutboundProbe(region, input, enrolled, repo!, owner!.id, lost, answered);
+      if (probe) return lost("Private probe region conflicts with a configured URL probe");
+      return runOutboundProbe(region, input, enrolled, repo, owner.id, lost, answered);
     }
-    return lost("Region is not configured on this deployment");
   }
+  if (!probe) return lost("Region is not configured on this deployment");
   const body = JSON.stringify({
     nonce: crypto.randomUUID(),
     type: input.type, target: input.target, method: input.method, expectedStatus: input.expectedStatus, timeoutMs: input.timeoutMs,
@@ -347,6 +350,13 @@ export async function measure(m: Monitor, repo?: Repo): Promise<Measured> {
     const out = await runCheck(m, repo);
     if (out.inconclusive) return inconclusive(out);
     return { out, results: [regionResult({ region: AUTO, ...out })] };
+  }
+  // Validate the whole selection before starting any check, including previously imported rows.
+  if (regions.length > 1 && repo && typeof repo.listEnrolledProbes === "function") {
+    const reserved = new Set((await repo.listEnrolledProbes(m.organizationId, m.projectId)).map((p) => p.region));
+    if (regions.some((id) => reserved.has(id)) && regions.some((id) => !reserved.has(id))) {
+      return inconclusive({ ok: false, inconclusive: true, error: "Outbound private probes cannot be mixed with other regions" });
+    }
   }
   const runs = await Promise.all(regions.map((r) => runInRegion(r, m, repo)));
   const unavailable = runs.flatMap((r) => ("unreachable" in r ? [{ region: r.region, reason: r.unreachable }] : []));

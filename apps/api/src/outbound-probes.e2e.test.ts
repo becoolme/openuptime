@@ -5,6 +5,7 @@ import { getRequestListener } from "@hono/node-server";
 import { openDatabase } from "@openuptime/db-pg";
 import type { Database } from "@openuptime/repo";
 import { createApp } from "./app";
+import { configureProbes, measure } from "./probes";
 import { configureNetGuard } from "./netguard";
 import { OutboundProbe } from "../../probe/src/outbound";
 import { parseTargetPolicy } from "../../probe/src/target-policy";
@@ -199,6 +200,62 @@ describe.skipIf(!url)("outbound private probes", () => {
     }
     expect(orgId).toBeTruthy();
     expect(projectId).toBeTruthy();
+  });
+
+  it("keeps spot checks and mixed legacy configurations inside the chosen private regions", async () => {
+    const { call, orgId } = await signUp();
+    const region = "spot-office";
+    const enrollment = await call("POST", "/probes", { name: "Spot", region });
+    const monitor = await call("POST", "/monitors", { name: "Spot", type: "http", target: `${httpBase}/spot`, regions: [region] });
+    expect(monitor.status).toBe(201);
+    await park(monitor.body.id);
+    const check = () => call("POST", `/monitors/${monitor.body.id}/check`, { region: "auto" });
+    expect((await check()).status).toBe(400);
+    const stored = (await admin.repo.getMonitor(orgId, monitor.body.id, null))!;
+    const mixed = await measure({ ...stored, regions: [region, "auto"] }, admin.repo);
+    expect(mixed.out.inconclusive).toBe(true);
+    expect(mixed.results).toEqual([]);
+    expect((await call("DELETE", `/probes/${enrollment.body.probe.id}`)).status).toBe(204);
+    expect((await check()).status).toBe(400);
+    expect(hits.get("/spot") ?? 0).toBe(0);
+  });
+
+  it("does not send an enrolled region's checks to a URL probe configured later with the same name", async () => {
+    const { call, orgId } = await signUp();
+    const region = "same-name";
+    await call("POST", "/probes", { name: "Network", region });
+    const monitor = await call("POST", "/monitors", { name: "Collision", type: "http", target: `${httpBase}/internal`, regions: [region] });
+    expect(monitor.status).toBe(201);
+    await park(monitor.body.id);
+    const stored = (await admin.repo.getMonitor(orgId, monitor.body.id, null))!;
+    configureProbes({ PROBE_REGIONS: JSON.stringify({ [region]: `${httpBase}/static-probe` }), PROBE_SECRET: "fixture-only" });
+    try {
+      expect((await measure(stored, admin.repo)).out.inconclusive).toBe(true);
+      expect(hits.get("/static-probe") ?? 0).toBe(0);
+    } finally {
+      configureProbes({});
+    }
+  });
+
+  it("never changes private imports to auto when a region is mixed, missing, revoked or unsupported", async () => {
+    const { call } = await signUp();
+    const region = "office-import";
+    const enrollment = await call("POST", "/probes", { name: "Office", region });
+    const item = { name: "Imported", type: "http", target: `${httpBase}/import`, regions: [region] };
+    const preview = await call("POST", "/monitors/import/preview", [
+      item, { ...item, name: "Mixed", regions: [region, "auto"] }, { ...item, name: "Method", method: "POST" },
+    ]);
+    expect(preview.body.report.map((r: { status: string }) => r.status)).toEqual(["ready", "skipped", "skipped"]);
+    const created = await call("POST", "/monitors", item);
+    expect(created.status).toBe(201);
+    await park(created.body.id);
+    const backup = (await call("GET", "/monitors/export")).body;
+    expect(backup.monitors[0]).toMatchObject({ outboundOnly: true, regions: [region] });
+    const other = await signUp();
+    expect((await other.call("POST", "/monitors/import", backup)).body.created).toBe(0);
+    expect((await call("DELETE", `/probes/${enrollment.body.probe.id}`)).status).toBe(204);
+    const revoked = await call("POST", "/monitors/import/preview", [item]);
+    expect(revoked.body.report[0].error).toMatch(/outbound/i);
   });
 
   it("restricts targets locally and keeps jobs inside the probe's project", async () => {

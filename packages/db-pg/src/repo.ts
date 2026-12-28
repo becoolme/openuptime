@@ -1164,15 +1164,14 @@ export function createRepo(db: DbExecutor): Repo {
       return row ? enrolledProbeOf(row) : null;
     },
     async enrolledProbeByRegion(orgId, projectId, region, options = {}) {
-      const [active] = await db.select().from(schema.enrolledProbe)
-        .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.projectId, projectId), eq(schema.enrolledProbe.region, region), isNull(schema.enrolledProbe.revokedAt)))
-        .limit(1);
-      if (active) return enrolledProbeOf(active);
-      if (!options.includeRevoked) return null;
-      const [revoked] = await db.select().from(schema.enrolledProbe)
-        .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.projectId, projectId), eq(schema.enrolledProbe.region, region), isNotNull(schema.enrolledProbe.revokedAt)))
+      // PostgreSQL sorts nulls first for DESC: prefer an active row, then the latest revocation.
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(
+          eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.projectId, projectId),
+          eq(schema.enrolledProbe.region, region), options.includeRevoked ? undefined : isNull(schema.enrolledProbe.revokedAt),
+        ))
         .orderBy(desc(schema.enrolledProbe.revokedAt)).limit(1);
-      return revoked ? enrolledProbeOf(revoked) : null;
+      return row ? enrolledProbeOf(row) : null;
     },
     async enrolledProbeByTokenHash(tokenHash) {
       const [row] = await db.select().from(schema.enrolledProbe)
