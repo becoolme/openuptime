@@ -141,7 +141,9 @@ export type Incident = {
   deliveries?: AlertDelivery[];
 };
 
-export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
+export type ChatTemplates = { opened?: string; resolved?: string };
+export type ChannelMessagePreview = { opened: string; resolved: string };
+export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string; templates?: ChatTemplates }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
 export type WorkspaceSettings = { alertLogRetentionDays: number; checkRetentionDays: number; monthlyReport: boolean };
 export type StatusPage = { id: string; projectId?: string | null; slug: string; title: string; theme: "light" | "dark" | "auto"; showLatency: boolean; externalUrl?: string | null; hideBranding?: boolean; uptimeOkPct?: number; uptimeWarnPct?: number; mcpEnabled?: boolean; maintenanceReminderHours?: number; customCss?: string | null; branding?: { allowed: boolean; upgradeUrl?: string }; monitorIds?: string[]; components?: { monitorId: string; groupName: string | null }[] };
 
@@ -366,6 +368,8 @@ export const api = {
   updateChannel: (id: string, b: { name?: string; enabled?: boolean; autoEnable?: boolean; config?: Record<string, unknown> }) => req<Channel>(`/channels/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   rotateChannelSecret: (id: string) => req<Channel>(`/channels/${id}/rotate-secret`, { method: "POST" }),
   testChannel: (id: string) => req<{ ok: boolean }>(`/channels/${id}/test`, { method: "POST" }),
+  previewChannel: (b: { type: "slack" | "lark"; templates: ChatTemplates }) => req<ChannelMessagePreview>("/channels/preview", { method: "POST", body: JSON.stringify(b) }),
+  previewChannelMessages: (id: string, b: { templates?: ChatTemplates } = {}) => req<ChannelMessagePreview>(`/channels/${id}/preview`, { method: "POST", body: JSON.stringify(b) }),
   deleteChannel: (id: string) => req<void>(`/channels/${id}`, { method: "DELETE" }),
   statusPages: () => req<StatusPage[]>("/status-pages"),
   subscribers: (pageId: string) => req<Subscriber[]>(`/status-pages/${pageId}/subscribers`),
