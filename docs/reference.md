@@ -30,7 +30,7 @@ Health, logs and metrics, for operators (and for the hosted edition's own monito
   Docker image's `HEALTHCHECK` points at `/ready`. On Workers the tick check does not apply (each isolate may
   serve HTTP without running the cron tick), so the database answer is the readiness signal there. A probe
   answers the same pair: `GET /live` for liveness and `GET /ready` only when it has a `PROBE_SECRET` and can
-  therefore accept signed checks; its plain `GET /` capability answer is unchanged.
+  therefore accept signed checks; its plain `GET /` capability answer also reports `ready` on the same condition.
 - **Logs** are one JSON object per line (`ts`, `level`, `msg`, plus fields; errors under `err` as name, message
   and stack). Every HTTP request gets an id — a validated incoming `x-request-id`, else a generated one — echoed
   in the `x-request-id` response header and carried by every log line the request causes, so an API error in the

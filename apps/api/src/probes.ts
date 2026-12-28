@@ -72,7 +72,7 @@ function parseRegion(id: string, value: unknown): ParsedRegion | { problems: str
     const previous = urls.get(href);
     if (previous !== undefined) {
       if (previous !== isPrivate) problems.push(`${id}: probe instances must share the same private scope`);
-      else problems.push(`${id}: duplicate probe URL ${href}`);
+      else problems.push(`${id}: duplicate probe URL`);
       continue;
     }
     urls.set(href, isPrivate);
@@ -226,6 +226,7 @@ function safeErrorText(value: string): string {
     .replace(/https?:\/\/[^\s"'<>]+/gi, "[probe]")
     .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "[probe]")
     .replace(/\[[0-9a-f:]{2,}\](?::\d+)?/gi, "[probe]")
+    .replace(/\blocalhost(?::\d+)?\b/gi, "[probe]")
     .replace(/[\u0000-\u001f\u007f]+/g, " ")
     .replace(/\s+/g, " ")
     .trim()

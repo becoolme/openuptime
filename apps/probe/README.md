@@ -73,7 +73,7 @@ Health and metrics: `GET /live` answers whenever the process is up; `GET /ready`
 image's `HEALTHCHECK` uses `/ready`). `GET /metrics`, with `Authorization: Bearer <PROBE_SECRET>`, returns Prometheus text with the checks this probe ran by type
 and outcome (`openuptime_probe_checks_total`) and the requests it refused (`openuptime_probe_refused_total`,
 by reason), reset on restart. Logs are one JSON object per line. The plain `GET /` capability answer the
-scheduler discovers probes with is unchanged.
+scheduler discovers probes with includes `ready` (whether a `PROBE_SECRET` is configured).
 
 ## Deploy to Vercel (several regions)
 
@@ -105,7 +105,8 @@ PROBE_SECRET=<the same secret>
 PROBE_REGIONS='{"us-east":"https://probe.example.app/api/probe/us-east","eu-central":"https://probe.example.app/api/probe/eu-central","ap-southeast":{"url":"https://probe.example.app/api/probe/ap-southeast","name":"Singapore"},"sao-paulo":{"url":"https://probe-sao.example.com/","name":"São Paulo"}}'
 ```
 
-A value is a URL, or `{ "url": …, "name": … }` to label it yourself. Nothing configured means every monitor runs from
+A value is a URL, `{ "url": …, "name": … }` to label it yourself, a list of URLs, or
+`{ "name": …, "private": true, "instances": [ … ] }` for several probe instances in one region. Nothing configured means every monitor runs from
 `auto`, the scheduler's own location, exactly as before. Regions show up in the dashboard and in `GET /api/regions`.
 
 ## Develop

@@ -18,10 +18,14 @@ const env = {
   PROBE_SECRET: "probe-secret", PROBE_REGIONS: JSON.stringify(PROBES),
 };
 
+/** Credits charged through the edition, so tests can verify one regional run is charged once. */
+let spentCredits = 0;
+
 /** A plan that allows two regions per monitor. */
 const edition: Edition = {
   entitlements: () => ({
     ...unmetered,
+    spendCredits: async (_workspaceId, credits) => { spentCredits += credits; return credits; },
     plan: async () => ({ id: "two", name: "Two", maxActiveMonitors: 50, minIntervalSec: 60, maxRegions: 2, upgradeUrl: "https://example.com/upgrade" }),
   }),
 };
@@ -157,8 +161,10 @@ describe.skipIf(!url)("regions", () => {
     answers["multi-a"] = "down";
     answers["multi-b"] = { ok: true, statusCode: 200, latencyMs: 35 };
     try {
+      const before = spentCredits;
       const checked = await call("POST", `/monitors/${m.id}/check`);
       expect(checked.body).toEqual({ ok: true });
+      expect(spentCredits - before).toBe(1);
       const detail = (await call("GET", `/monitors/${m.id}`)).body;
       expect(detail.results).toHaveLength(1);
       expect(detail.results[0]).toMatchObject({ region: "eu-central", ok: true, statusCode: 200 });

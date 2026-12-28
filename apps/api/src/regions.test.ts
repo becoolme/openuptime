@@ -343,6 +343,69 @@ describe("multiple probe instances in one region", () => {
     expect(posts).toEqual(["https://p1.example/"]);
   });
 
+  it("fails over between private probes in the same region and never uses a public region's instance", async () => {
+    configureProbes({
+      PROBE_SECRET: "s",
+      PROBE_REGIONS: JSON.stringify({
+        office: { private: true, instances: ["https://private1.example/", "https://private2.example/"] },
+        public: "https://public.example/",
+      }),
+    });
+    const posts: string[] = [];
+    let private1Up = false;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        if (url.startsWith("https://private1.example/") && !private1Up) throw new Error("connect ECONNREFUSED");
+        return Response.json({ ok: true, ready: true, capabilities: [] });
+      }
+      posts.push(url);
+      return Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const monitor = { id: "m", type: "http", target: "https://internal.example/", method: "GET", expectedStatus: 200, timeoutMs: 1000, regions: ["office"], failureThreshold: 1, minRegionsFailing: 0 } as never;
+    const measured = await measure(monitor);
+    expect(measured.out).toMatchObject({ ok: true });
+    expect(measured.results.map((r) => r.region)).toEqual(["office"]);
+    expect(posts).toEqual(["https://private2.example/"]);
+    expect(posts).not.toContain("https://public.example/");
+    // Now every private probe is down: the public probe and auto are not tried.
+    private1Up = false;
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method === "POST") posts.push(url);
+      throw new Error("connect ECONNREFUSED");
+    });
+    const unavailable = await measure(monitor);
+    expect(unavailable.out).toMatchObject({ ok: false, inconclusive: true });
+    expect(unavailable.out.error).toContain("No private probe was eligible");
+    expect(posts).not.toContain("https://public.example/");
+  });
+
+  it("keeps multi-region thresholds when each region has several probes", async () => {
+    configureProbes({
+      PROBE_SECRET: "s",
+      PROBE_REGIONS: JSON.stringify({
+        "us-east": ["https://us-east-1.example/", "https://us-east-2.example/"],
+        "eu-central": ["https://eu-central-1.example/", "https://eu-central-2.example/"],
+      }),
+    });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ok: true, ready: true, capabilities: [] });
+      posts.push(url);
+      return url.includes("us-east")
+        ? Response.json({ ok: true, statusCode: 200, latencyMs: 5 })
+        : Response.json({ ok: false, statusCode: 503, latencyMs: 5, error: "boom" });
+    });
+    const monitor = { id: "m", type: "http", target: "https://example.com/", method: "GET", expectedStatus: 200, timeoutMs: 1000, regions: ["us-east", "eu-central"], failureThreshold: 1, minRegionsFailing: 0 } as never;
+    const tie = await measure(monitor);
+    expect(tie.out.ok).toBe(true);
+    expect(tie.results.map((r) => r.region).sort()).toEqual(["eu-central", "us-east"]);
+    expect(posts).toHaveLength(2);
+    const one = await measure({ ...monitor, minRegionsFailing: 1 } as never);
+    expect(one.out.ok).toBe(false);
+    expect(one.out.error).toContain("1 of 2 regions");
+    expect(posts).toHaveLength(4);
+  });
+
   it("never moves a private check to a public probe and explains why when no private probe is eligible", async () => {
     configureProbes({
       PROBE_SECRET: "s",
