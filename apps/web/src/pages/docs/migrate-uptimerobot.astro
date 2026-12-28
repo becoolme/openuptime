@@ -45,7 +45,7 @@ curl -s -X POST https://openuptime.app/api/monitors/import \\
   -H "x-api-key: $OPENUPTIME_KEY" -H "Content-Type: application/json" \\
   --data @uptimerobot-0.json`;
 ---
-<Doc title="Migrate from UptimeRobot" titleZh="从 UptimeRobot 迁移" description="Move UptimeRobot monitors to OpenUptime: export them with the v2 API, preview the import, rebuild alerts and run both side by side before you switch." descriptionZh="把 UptimeRobot 监控迁到 OpenUptime：用 v2 API 导出、预览导入、重建告警，并在切换前让两边并行运行。" updated="2026-11-16" toc>
+<Doc title="Migrate from UptimeRobot" titleZh="从 UptimeRobot 迁移" description="Move UptimeRobot monitors to OpenUptime: export them with the v2 API, preview the import, rebuild alerts and run both side by side before you switch." descriptionZh="把 UptimeRobot 监控迁到 OpenUptime：用 v2 API 导出、预览导入、重建告警，并在切换前让两边并行运行。" updated="2026-12-28" toc>
   <div lang="en">
     <h1>Migrate from UptimeRobot</h1>
     <p class="lede">Export your monitors with UptimeRobot's API, import the file as it is, and run both tools side by side until the alerts match. Nothing is created until you confirm the preview, and importing the same file twice creates nothing new.</p>
