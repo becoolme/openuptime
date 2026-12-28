@@ -42,6 +42,13 @@ const monitorTemplateDraftRoute = /^\/api\/monitor-templates\/[a-z0-9][a-z0-9-]{
  */
 export const nonMutatingPost = (method: string, path: string) => method === "POST" && (path === "/api/monitors/import/preview" || monitorTemplateDraftRoute.test(path));
 
+/**
+ * Message previews: they render text and store nothing, and the channel editor asks for one after every pause in typing.
+ * They keep their write scope (only managers may preview) but use the read allowance and are not audited as mutations.
+ */
+const channelPreviewRoute = /^\/api\/channels\/(?:[^/]+\/)?preview$/;
+export const channelPreviewPost = (method: string, path: string) => method === "POST" && channelPreviewRoute.test(path);
+
 /** Stable, non-secret identity of the credential a request was verified with. */
 function credentialKey(c: Context<AppEnv>) {
   const p = c.get("requestPrincipal");
@@ -56,7 +63,7 @@ function credentialKey(c: Context<AppEnv>) {
  * per credential, so one leaked or runaway key cannot hammer list and rollup endpoints without affecting other keys.
  */
 export const credentialRateLimit = createMiddleware<AppEnv>(async (c, next) => {
-  const write = !["GET", "HEAD"].includes(c.req.method) && !(c.req.method === "POST" && monitorTemplateDraftRoute.test(c.req.path));
+  const write = !["GET", "HEAD"].includes(c.req.method) && !(c.req.method === "POST" && monitorTemplateDraftRoute.test(c.req.path)) && !channelPreviewPost(c.req.method, c.req.path);
   const limit = write ? API_WRITE_LIMIT : c.get("requestPrincipal")?.kind === "session" ? API_SESSION_READ_LIMIT : API_READ_LIMIT;
   const key = `api:${write ? "write" : "read"}:${credentialKey(c)}`;
   if (!(await c.get("repo").withinLimit(key, limit, API_RATE_WINDOW_SEC))) {
