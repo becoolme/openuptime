@@ -29,6 +29,19 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "http-response-test", date: "2026-12-27", edition: "community",
+    title: { en: "Test HTTP responses before saving", zh: "保存前测试 HTTP 响应" },
+    summary: { en: "A GET monitor form can run one unsaved request and turn a selected JSON value into an assertion or change alert.", zh: "GET 监控表单可以执行一次未保存的请求，并把选中的 JSON 值生成断言或变化提醒。" },
+    points: [
+      { en: "Test runs one GET from the first selected region, without creating a monitor, recording check history, opening an incident or sending an alert.", zh: "测试会从第一个所选区域执行一次 GET，不会创建监控项、记录检测历史、创建事件或发送告警。" },
+      { en: "The result shows status and latency beside a bounded redacted response body; invalid, empty and truncated bodies are labelled instead of being treated as complete JSON.", zh: "结果会显示状态码、延迟，以及有长度限制且已脱敏的响应体；无效、为空或被截断的响应体会明确标注，不会当作完整 JSON。" },
+      { en: "Select a nested JSON field or array item to add an editable assertion or notify-on-change path; false, 0 and null keep their JSON types.", zh: "选择嵌套 JSON 字段或数组项，即可添加可编辑的断言或变化通知路径；false、0 和 null 会保留各自的 JSON 类型。" },
+      { en: "The POST /api/monitors/http/preview endpoint uses the same target, region, permission, manual-check rate-limit and credit rules; a preview that keeps stored masked headers is limited to owners and admins.", zh: "POST /api/monitors/http/preview 接口遵守相同的目标、区域、权限、手动检测频率限制和额度规则；保留已保存脱敏请求头的预览仅限所有者和管理员。" },
+    ],
+    upgrade: { en: "Update remote probes before using response previews or null-typed assertions with them; older probes keep running ordinary checks and report that an upgrade is required for these previews.", zh: "在远程探针上使用响应预览或 null 类型断言前，请先更新探针；旧版探针仍可执行普通检测，但会提示这些预览需要升级。" },
+    link: { href: "/docs/troubleshoot-200-but-broken", label: { en: "Read the JSON assertion guide", zh: "阅读 JSON 断言指南" } },
+  },
+  {
     id: "d1-storage-provider", date: "2026-12-27", edition: "community",
     title: { en: "Cloudflare D1 storage", zh: "Cloudflare D1 存储" },
     summary: { en: "Self-hosted Workers can choose D1 or PostgreSQL when deploying OpenUptime.", zh: "自托管 Worker 部署时可选择 D1 或 PostgreSQL 作为数据库。" },

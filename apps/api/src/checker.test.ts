@@ -276,3 +276,61 @@ describe("status lists", () => {
     expect((await check("/new", "2xx,3xx", { expectedLocation: "/elsewhere" })).ok).toBe(true);
   });
 });
+
+describe("HTTP response previews", () => {
+  const server = createServer((req, res) => {
+    if (req.url === "/json") {
+      res.setHeader("content-type", "application/json");
+      return res.end(JSON.stringify({ token: "server-token", nested: { secret: "hidden", ok: false, count: 0, deleted: null }, message: "Bearer server-token" }));
+    }
+    if (req.url === "/big") return res.end("x".repeat(40 * 1024));
+    if (req.url === "/large-json") { res.setHeader("content-type", "application/json"); return res.end(JSON.stringify({ pad: "x".repeat(40 * 1024), status: "ok" })); }
+    if (req.url === "/missing") { res.statusCode = 404; return res.end(JSON.stringify({ error: "missing", token: "server-token" })); }
+    res.end("plain server-token");
+  });
+  let base = "";
+  beforeAll(async () => {
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+  afterAll(() => void server.close());
+
+  const check = (path: string, over: Partial<CheckInput> = {}) =>
+    runCheck({ type: "http", target: base + path, method: "GET", expectedStatus: 200, timeoutMs: 3000, captureResponse: true, ...over });
+
+  it("captures a bounded redacted body and preserves false, zero and null values", async () => {
+    const r = await check("/json", { headers: { authorization: "Bearer server-token" } });
+    expect(r.ok).toBe(true);
+    expect(r.responsePreview).toMatchObject({ truncated: false });
+    expect(r.responsePreview!.body).not.toContain("server-token");
+    expect(r.responsePreview!.body).not.toContain("hidden");
+    const parsed = JSON.parse(r.responsePreview!.body);
+    expect(parsed.token).toBe("[redacted]");
+    expect(parsed.nested).toMatchObject({ secret: "[redacted]", ok: false, count: 0, deleted: null });
+  });
+
+  it("captures a failing response body too", async () => {
+    const r = await check("/missing", { headers: { authorization: "Bearer server-token" } });
+    expect(r).toMatchObject({ ok: false, statusCode: 404 });
+    expect(r.responsePreview!.body).toContain("missing");
+    expect(r.responsePreview!.body).not.toContain("server-token");
+  });
+
+  it("marks a long response truncated and keeps the stored copy bounded", async () => {
+    const r = await check("/big");
+    expect(r.responsePreview!.truncated).toBe(true);
+    expect(new TextEncoder().encode(r.responsePreview!.body).byteLength).toBeLessThanOrEqual(16 * 1024);
+  });
+
+  it("still applies assertions to the ordinary response size while marking the preview truncated", async () => {
+    const r = await check("/large-json", { jsonAssertions: [{ path: "$.status", op: "equals", value: "ok" }] });
+    expect(r.ok).toBe(true);
+    expect(r.responsePreview!.truncated).toBe(true);
+  });
+
+  it("does not capture without the explicit flag", async () => {
+    const r = await runCheck({ type: "http", target: `${base}/json`, method: "GET", expectedStatus: 200, timeoutMs: 3000 });
+    expect(r.ok).toBe(true);
+    expect(r.responsePreview).toBeUndefined();
+  });
+});

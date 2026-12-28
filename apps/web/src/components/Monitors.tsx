@@ -5,9 +5,10 @@ import MonitorTemplates from "./MonitorTemplates";
 import { monitorState } from "../lib/domain-expiry";
 import Select from "@openuptime/ui/select";
 import { McpFields, initialMcpForm, mcpConfigForSave, mcpDiscoveryConfig, McpConnectionFields, McpToolCatalog, mcpConnectionKey } from "./McpFields";
+import { assertionForPick, finishHttpPreview, headerRecord, HttpResponsePicker, httpPreviewKey, visibleHttpPreview, type HttpPreviewState } from "./HttpPreview";
 import { t } from "../lib/i18n";
 import { useEffect, useRef, useState } from "react";
-import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
+import { ago, api, everyShort, type Channel, type Incident, type ApiFlow, type HttpPreview, type JsonAssertion, type KeywordMode, type McpPreview, type Monitor, type MonitorTemplateDraft, type ProjectOverview } from "../lib/api";
 import { pollWhileVisible } from "../lib/poll";
 import { toast } from "@openuptime/ui/toast";
 import { regionLocked, toggleRegion } from "../lib/regions";
@@ -430,7 +431,7 @@ const VALUELESS: JsonAssertion["op"][] = ["exists", "not_exists"];
 /** Whether a status list can accept more than one status: a comma, a range, a class such as 2xx, or an exclusion. */
 export const acceptsSeveral = (list: string) => /[,\-!]|xx/i.test(list);
 const TYPED: JsonAssertion["op"][] = ["equals", "not_equals", "contains"];
-const JSON_TYPES: [NonNullable<JsonAssertion["type"]>, string][] = [["any", "Any type"], ["string", "Text"], ["number", "Number"], ["boolean", "Boolean"]];
+const JSON_TYPES: [NonNullable<JsonAssertion["type"]>, string][] = [["any", "Any type"], ["string", "Text"], ["number", "Number"], ["boolean", "Boolean"], ["null", "Null"]];
 const API_FLOW_EXAMPLE = JSON.stringify({
   extract: [{ name: "token", from: "json", path: "$.access_token" }],
   steps: [{ name: "List orders", method: "GET", url: "https://api.example.com/v1/orders?limit=1", headers: { Authorization: "Bearer {{token}}" }, expectedStatus: 200, jsonAssertions: [{ path: "$.data", op: "exists", value: "" }] }],
@@ -438,6 +439,8 @@ const API_FLOW_EXAMPLE = JSON.stringify({
 
 /** Types whose checks can run from a probe region (the API's PROBE_TYPES). */
 const PROBED: readonly Monitor["type"][] = ["http", "tcp", "websocket", "mcp", "ping"];
+
+type HttpPreviewAnswer = { kind: "result"; result: HttpPreview } | { kind: "error"; error: string };
 
 /** Create a monitor, or edit one when `monitor` is given (its type is fixed). */
 export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; onClose: () => void; onSaved: () => void }) {
@@ -462,6 +465,8 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
   const [initialMcp] = useState(() => initialMcpForm(monitor?.mcpConfig));
   const [mcp, setMcp] = useState(initialMcp);
   const [mcpPreview, setMcpPreview] = useState<{ key: string; result: McpPreview } | null>(null);
+  const [httpPreview, setHttpPreview] = useState<HttpPreviewState<HttpPreviewAnswer> | null>(null);
+  const httpPreviewRequest = useRef(0);
   const [discovering, setDiscovering] = useState(false);
   const [discoveryError, setDiscoveryError] = useState("");
   const [tagText, setTagText] = useState((source?.tags ?? []).join(", "));
@@ -512,6 +517,22 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
 
   const previewRegion = f.regions[0] ?? "auto";
   const previewRegionName = places.find((place) => place.id === previewRegion)?.name ?? (previewRegion === "auto" ? t("Auto") : previewRegion);
+  const headersNow = headerRecord(hdrs);
+  const httpPreviewInput = {
+    target: f.target,
+    headers: headersNow,
+    region: previewRegion,
+    timeoutMs: f.timeoutMs,
+    expectedStatus: f.expectedStatus,
+    acceptedStatuses: customStatus && f.acceptedStatuses.trim() ? f.acceptedStatuses.trim() : null,
+    expectedLocation: (customStatus || REDIRECTS.includes(f.expectedStatus)) && f.expectedLocation.trim() ? f.expectedLocation.trim() : null,
+    keyword: f.keyword ? f.keyword : null,
+    keywordMode: f.keywordMode,
+    jsonAssertions: asserts.filter((a) => a.path.trim()).map((a) => ({ ...a, path: a.path.trim(), value: VALUELESS.includes(a.op) ? "" : a.value })),
+  };
+  const httpKey = httpPreviewKey(httpPreviewInput);
+  const currentHttpPreview = visibleHttpPreview(httpPreview, httpKey);
+  const httpTesting = !!httpPreview && httpPreview.key === httpKey && !httpPreview.result;
   const connectionKey = mcpConnectionKey(f.target, f.timeoutMs, hdrs, mcp, previewRegion);
   const currentPreview = mcpPreview?.key === connectionKey ? mcpPreview.result : null;
   const savedConnectionKey = monitor ? mcpConnectionKey(monitor.target, monitor.timeoutMs, Object.entries(monitor.headers ?? {}).map(([k, v]) => ({ k, v })), initialMcp, monitor.regions?.[0] ?? "auto") : null;
@@ -523,10 +544,41 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
       // Preview never submits an enabled call, even when the saved monitor runs tools.
       const config = mcpDiscoveryConfig(mcp, monitor ? { config: savedMcpConfig, initial: initialMcp } : undefined);
       // A rotated refresh token is stored by the server and never returned, so the form never holds a stale copy.
-      const result = await api.previewMcp({ region: previewRegion, ...(monitor ? { monitorId: monitor.id } : {}), target: f.target, timeoutMs: f.timeoutMs, headers: Object.fromEntries(hdrs.filter((h) => h.k.trim()).map((h) => [h.k.trim(), h.v])), mcpConfig: config });
+      const result = await api.previewMcp({ region: previewRegion, ...(monitor ? { monitorId: monitor.id } : {}), target: f.target, timeoutMs: f.timeoutMs, headers: headersNow, mcpConfig: config });
       setMcpPreview({ key, result });
     } catch (error) { setDiscoveryError((error as Error).message); }
     finally { setDiscovering(false); }
+  }
+
+  async function testHttp() {
+    const request = ++httpPreviewRequest.current;
+    const key = httpKey;
+    const input = httpPreviewInput;
+    setHttpPreview({ key, request });
+    try {
+      const result = await api.previewHttp({ ...input, ...(monitor ? { monitorId: monitor.id } : {}) });
+      setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "result", result }));
+    } catch (error) {
+      setHttpPreview((state) => finishHttpPreview(state, request, key, { kind: "error", error: (error as Error).message }));
+    }
+  }
+
+  function pickAssertion({ path, value }: { path: string; value: unknown }) {
+    setAsserts((rows) => {
+      const next = assertionForPick(path, value);
+      const blank = rows.findIndex((a) => !a.path.trim());
+      if (blank >= 0) return rows.map((a, i) => i === blank ? next : a);
+      return rows.length < 10 ? [...rows, next] : rows;
+    });
+  }
+
+  function pickChangePath({ path }: { path: string; value: unknown }) {
+    setChangePaths((rows) => {
+      if (rows.includes(path)) return rows;
+      const blank = rows.findIndex((p) => !p.trim());
+      if (blank >= 0) return rows.map((p, i) => i === blank ? path : p);
+      return rows.length < 10 ? [...rows, path] : rows;
+    });
   }
   const bodyBytes = new TextEncoder().encode(f.requestBody).byteLength;
   const bodyTooLarge = f.type === "http" && !["GET", "HEAD"].includes(f.method) && bodyBytes > 16384;
@@ -542,7 +594,7 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
     setErr("");
     setUpgrade(undefined);
     try {
-      const headers = f.type === "http" || f.type === "websocket" || f.type === "mcp" || f.type === "evm" || f.type === "solana" ? Object.fromEntries(hdrs.filter((r) => r.k.trim()).map((r) => [r.k.trim(), r.v])) : {};
+      const headers = f.type === "http" || f.type === "websocket" || f.type === "mcp" || f.type === "evm" || f.type === "solana" ? headersNow : {};
       const tags = [...new Set(tagText.split(/[,，\n]/).map((x) => x.trim().replace(/^#/, "")).filter(Boolean))];
       const { regions, dnsRecordType, dnsExpectedValue, dnsMatchMode, timeoutMs, ...rest } = f;
       const mcpConfig = f.type === "mcp" && !monitor?.mcpConfigRedacted ? mcpConfigForSave(mcp, monitor ? initialMcp : undefined) : undefined;
@@ -669,9 +721,32 @@ export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onS
             </label>
           </div>
         )}
+        {f.type === "http" && f.method === "GET" && !flowText.trim() && (
+          <div className="fld ht-test">
+            <p>{t("Test region")}: <strong>{previewRegionName}</strong> <code>({previewRegion})</code></p>
+            <small className="muted">{t("Test runs one unsaved GET from the first selected check region. It does not create a monitor, record history or send alerts.")}</small>
+            <div><button type="button" className="btn" disabled={httpTesting || !f.target.trim()} onClick={testHttp}>{httpTesting ? t("Testing…") : t("Test")}</button></div>
+            {currentHttpPreview?.kind === "error" && <p className="err" role="alert">{currentHttpPreview.error}</p>}
+            {currentHttpPreview?.kind === "result" && (() => {
+              const answer = currentHttpPreview.result.result;
+              return (
+                <div className="ht-result">
+                  <p className={answer.ok ? "muted" : "err"} role={answer.ok ? undefined : "alert"}>
+                    {answer.ok ? t("Check passed") : t("Check failed")}
+                    {typeof answer.statusCode === "number" ? ` · ${answer.statusCode}` : ""} · {answer.latencyMs ?? "—"} ms
+                  </p>
+                  {answer.error && <p className="err" role="alert">{answer.error}</p>}
+                  {answer.responsePreview ? (
+                    <HttpResponsePicker key={`${answer.responsePreview.truncated}:${answer.responsePreview.body}`} body={answer.responsePreview.body} truncated={answer.responsePreview.truncated} onAssert={pickAssertion} onWatch={pickChangePath} />
+                  ) : answer.statusCode === undefined ? <p className="muted">{t("No HTTP response was received.")}</p> : null}
+                </div>
+              );
+            })()}
+          </div>
+        )}
         {f.type === "http" && (
           <div className="fld">
-<span>{t("JSON assertions (optional)")} <Hint text={t("Each one reads a value from the JSON body, e.g. $.data.items[0].status, and must hold for the check to pass. Without a value type, 200 also matches the text \"200\" and true matches \"true\"; pick Text, Number or Boolean to compare strictly. When the monitor accepts several statuses, fill Only when the status is (such as 2xx) to skip an assertion for the others. Up to 10.")} /></span>
+<span>{t("JSON assertions (optional)")} <Hint text={t("Each one reads a value from the JSON body, e.g. $.data.items[0].status, and must hold for the check to pass. Without a value type, 200 also matches the text \"200\" and true matches \"true\"; pick Text, Number, Boolean or Null to compare strictly. When the monitor accepts several statuses, fill Only when the status is (such as 2xx) to skip an assertion for the others. Up to 10.")} /></span>
             {asserts.map((a, i) => (
               <div key={i} style={{ display: "flex", gap: 8, marginTop: 6, flexWrap: "wrap" }}>
                 <input className="in mono" style={{ flex: "2 1 160px", minWidth: 0 }} value={a.path} placeholder="$.data.status" aria-label={t("JSON path")} maxLength={256} onChange={(e) => setAssert(i, { path: e.target.value })} />

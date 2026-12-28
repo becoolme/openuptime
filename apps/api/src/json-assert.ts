@@ -10,9 +10,13 @@ import { parseStatusSpec, statusAccepted } from "./status-spec";
 export const JSON_ASSERT_CAPABILITY = "json-assert-v1";
 /** Assertions with a `type` or a `status`: an older probe would drop those fields and check more loosely than asked. */
 export const JSON_ASSERT_V2_CAPABILITY = "json-assert-v2";
-export const JSON_VALUE_TYPES = ["any", "string", "number", "boolean"] as const;
+/** Assertions with type null: an older typed-assertion probe rejects the value instead of comparing it strictly. */
+export const JSON_ASSERT_V3_CAPABILITY = "json-assert-v3";
+export const JSON_VALUE_TYPES = ["any", "string", "number", "boolean", "null"] as const;
 /** Whether an assertion uses what only json-assert-v2 probes understand. */
 export const needsAssertV2 = (a: { type?: string; status?: string }) => Boolean(a.status) || (a.type !== undefined && a.type !== "any");
+/** Whether an assertion uses what only json-assert-v3 probes understand. */
+export const needsAssertV3 = (a: { type?: string }) => a.type === "null";
 export const JSON_ASSERT_OPS = ["equals", "not_equals", "contains", "exists", "not_exists", "greater_than", "less_than"] as const;
 export const MAX_JSON_ASSERTIONS = 10;
 export const NOT_JSON = "Response is not valid JSON";
@@ -86,6 +90,7 @@ export function jsonValueAt(doc: unknown, path: string): { found: boolean; value
  * "true", `null` matches null. A type makes it strict: number only matches a JSON number, string only a JSON string.
  */
 function same(actual: unknown, want: string, type: string = "any"): boolean {
+  if (type === "null") return actual === null && want.trim() === "null";
   if (type === "string") return typeof actual === "string" && actual === want;
   if (type === "number") return typeof actual === "number" && want.trim() !== "" && Number(want) === actual;
   if (type === "boolean") return typeof actual === "boolean" && String(actual) === want.trim();

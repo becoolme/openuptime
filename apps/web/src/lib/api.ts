@@ -13,7 +13,9 @@ export type McpObservation = { toolsComplete?: boolean; id?: string; schemaHash?
 export type McpCheckDiagnostics = Pick<McpObservation, "id" | "schemaHash" | "checkedAt" | "stage" | "timings" | "changes" | "drift" | "protocolVersion" | "transport">;
 export type McpHistory = { results: (CheckResult & { mcp: McpCheckDiagnostics })[]; metrics: { samples: number; p50: number | null; p95: number | null; stages: Record<string, { samples: number; p50: number | null; p95: number | null }> }; changes: { id: string; checkedAt: string; severity: "breaking" | "warning" | "info"; changes: string[]; drift: McpDrift[] }[] };
 export type McpPreview = { ok: boolean; latencyMs?: number; error?: string; mcp: McpObservation };
-export type JsonAssertion = { path: string; op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than"; value: string; type?: "any" | "string" | "number" | "boolean"; status?: string };
+export type JsonAssertion = { path: string; op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than"; value: string; type?: "any" | "string" | "number" | "boolean" | "null"; status?: string };
+export type HttpResponsePreview = { body: string; truncated: boolean };
+export type HttpPreview = { ok: true; region: string; result: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string; responsePreview?: HttpResponsePreview } };
 export type ApiExtract = { name: string; from: "json" | "header"; path: string };
 export type ApiStep = { name: string; method: string; url: string; headers: Record<string, string>; body: string | null; expectedStatus: number; jsonAssertions: JsonAssertion[]; extract: ApiExtract[] };
 export type ApiFlow = { extract: ApiExtract[]; steps: ApiStep[] };
@@ -436,6 +438,7 @@ export const api = {
   bulkMonitors: (b: { ids: string[]; action: "pause" | "resume" | "delete" | "add_channels" | "remove_channels"; channelIds?: string[] }) =>
     req<{ action: string; done: string[]; failed: { id: string; error: string }[] }>("/monitors/bulk", { method: "POST", body: JSON.stringify(b) }),
   previewMcp: (body: { region?: string; monitorId?: string; target: string; headers: Record<string, string>; timeoutMs: number; mcpConfig: McpConfig }) => req<McpPreview>("/monitors/mcp/preview", { method: "POST", body: JSON.stringify(body) }),
+  previewHttp: (body: { region: string; monitorId?: string; target: string; headers: Record<string, string>; timeoutMs: number; expectedStatus: number; acceptedStatuses: string | null; expectedLocation: string | null; keyword: string | null; keywordMode: KeywordMode; jsonAssertions: JsonAssertion[] }) => req<HttpPreview>("/monitors/http/preview", { method: "POST", body: JSON.stringify(body) }),
   mcpHistory: (id: string, days: 7 | 30) => req<McpHistory>(`/monitors/${id}/mcp-history?days=${days}&limit=120`),
   acceptMcpBaseline: (id: string, observationId: string, schemaHash: string) => req<{ ok: true }>(`/monitors/${id}/mcp-baseline/accept`, { method: "POST", body: JSON.stringify({ observationId, schemaHash }) }),
   /** Without `region` the monitor's own check runs and is recorded; with it one request is sent from there and only returned. */
