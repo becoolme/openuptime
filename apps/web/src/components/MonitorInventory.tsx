@@ -4,7 +4,7 @@ import { useConfirm } from "@openuptime/ui/confirm";
 import { t } from "../lib/i18n";
 import { ago, api, type Inventory, type InventoryPreview } from "../lib/api";
 
-const REFRESH_OPTIONS = [[300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"], [21600, "6 hours"], [86400, "1 day"]] as const;
+const REFRESH_OPTIONS = [[60, "1 minute"], [300, "5 minutes"], [900, "15 minutes"], [3600, "1 hour"], [21600, "6 hours"], [86400, "1 day"]] as const;
 
 const valueText = (v: unknown) => v === undefined || v === null ? "—" : typeof v === "string" ? v : JSON.stringify(v);
 

@@ -239,6 +239,7 @@ export const inventories = new Hono<AppEnv>()
           maxActive: plan?.maxActiveMonitors ?? null,
           stateHash: inventoryStateHash,
         });
+        if (noOp.status === "not_found") return c.json({ error: "Not found" }, 404);
         if (noOp.status === "applied") {
           const current = await c.get("repo").getInventory(c.get("orgId"), inventory.id, c.get("projectScope"));
           return c.json({

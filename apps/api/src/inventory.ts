@@ -369,7 +369,7 @@ export async function analyzeInventory(input: {
       report.skipped.push({ index, sourceId, name: displayName, error: "MCP OAuth credentials are not imported; remove mcpConfig.oauth" });
       continue;
     }
-    const normalized = normaliseImport(item) as Record<string, unknown>;
+    const normalized = normaliseImport(r.name === undefined ? { ...r, id: sourceId } : item) as Record<string, unknown>;
     const parsed = monitorCreateSchema.safeParse(normalized);
     if (!parsed.success) {
       report.skipped.push({ index, sourceId, name: displayName, error: parsed.error.issues.map((i) => `${i.path.join(".") || "item"}: ${i.message}`).join("; ") });
