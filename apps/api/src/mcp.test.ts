@@ -130,6 +130,17 @@ describe("openuptime mcp tools", () => {
     expect(bad.result.isError).toBe(true);
   });
 
+  it("maps the read-only incident investigation alongside get_incident", async () => {
+    calls.length = 0;
+    await rpc(1, "tools/call", { name: "investigate_incident", arguments: { id: ID } });
+    expect(calls[0]).toEqual({ method: "GET", path: `/api/incidents/${ID}/investigation` });
+    const { result } = await rpc(2, "tools/list");
+    const tool = result.tools.find((t: any) => t.name === "investigate_incident");
+    expect(tool.annotations.readOnlyHint).toBe(true);
+    expect(tool.inputSchema.required).toEqual(["id"]);
+    expect(result.tools.find((t: any) => t.name === "get_incident").description).toContain("investigate_incident");
+  });
+
   it("describes every discoverable parameter after Zod defaults and partial schemas", async () => {
     const { result } = await rpc(1, "tools/list");
     for (const tool of result.tools) {

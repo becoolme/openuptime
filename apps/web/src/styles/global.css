@@ -783,6 +783,19 @@ a.muted:hover{color:var(--ink)}
 .srv-al-ch{margin:6px 0 0;border-top:1px solid var(--line);padding-top:12px}
 .srv-al-ch small{display:block}
 .srv-al-note{font-size:13px;margin:0}
+.srv-ra{gap:14px}
+.srv-rule{border:1px solid var(--line);border-radius:12px;padding:12px;display:grid;gap:10px;min-width:0}
+.srv-rule-h{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap}
+.srv-rule-h b{font-weight:500}.srv-rule-h .pill{flex:none}.srv-rule-h .mono{margin-left:auto;font-size:12px}.srv-rule-h .mono b{font-weight:500}
+.srv-rule-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.srv-rule-grid .fld{margin:0;min-width:0}
+.srv-rule-ch{margin:0;padding:0;border:0}
+.srv-chks{display:flex;gap:6px 12px;flex-wrap:wrap;margin-top:4px}
+.srv-chk{display:inline-flex;align-items:center;gap:5px;font-size:12.5px;min-width:0}
+.srv-chk small{color:var(--faint);font-size:11px}
+.srv-rule-add{display:flex;align-items:flex-end;gap:8px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:12px}
+.srv-rule-add .fld{margin:0;min-width:130px}.srv-rule-add .in{min-width:0}
+.srv-rule-actions{display:flex;gap:8px;justify-content:flex-end}
 .srv-stack{display:grid;gap:16px;align-content:start}
 .srv-head{overflow-wrap:anywhere}
 @keyframes srv-fade{from{opacity:0}to{opacity:1}}
@@ -829,6 +842,8 @@ a.muted:hover{color:var(--ink)}
 .srv-plot .cursor{stroke:var(--line-2);stroke-width:1;stroke-dasharray:3 3}
 .srv-top{position:absolute;top:0;left:0;font-size:10.5px;pointer-events:none}
 .srv-at{position:absolute;top:0;right:0;font-size:10.5px;pointer-events:none}
+.srv-chart-notes{display:flex;gap:4px 12px;flex-wrap:wrap;margin:0 0 8px;font:11.5px var(--mono);color:var(--muted)}
+.srv-chart-warn{display:grid;gap:4px;margin:0 0 8px;padding:7px 10px;border-radius:9px;font-size:12.5px;line-height:1.4;color:color-mix(in srgb,var(--warn) 78%,var(--ink));background:color-mix(in srgb,var(--warn) 9%,transparent);border:1px solid color-mix(in srgb,var(--warn) 32%,transparent)}
 .srv-chart-empty{height:150px;display:grid;place-items:center;font-size:13px}
 .empty.srv-empty h3{font-size:1.17em}.empty.srv-empty p:not(:last-child){margin:8px auto 18px;max-width:440px}
 .srv-cols{grid-template-columns:repeat(2,minmax(0,1fr));margin-bottom:22px}

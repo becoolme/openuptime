@@ -29,7 +29,7 @@ Verify with `openuptime:run_check` and report the real result, not an assumption
 
 ## When something is down
 
-1. `openuptime:list_incidents` (open ones come first), then `openuptime:get_incident` for the timeline and failed checks.
+1. `openuptime:list_incidents` (open ones come first), then `openuptime:get_incident` for the timeline and failed checks. For correlated evidence around the first failure (regional results, field or MCP contract changes, related incidents and linked server readings), call read-only `openuptime:investigate_incident`; it never runs checks, acknowledges or notifies, and its order alone does not set a root cause.
 2. `openuptime:run_check` on the affected monitor. With `region` it makes a one-off request from there and records nothing, which tells a regional problem from a global one.
 3. `openuptime:acknowledge_incident` when the user is taking it.
 4. `openuptime:post_incident_update` with `status` `investigating`, `identified`, `monitoring` or `resolved`. Public updates (the default) notify subscribers and show on status pages, so write what is known and nothing speculative; pass `visibility` `internal` for notes only your team should see.

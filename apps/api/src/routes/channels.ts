@@ -174,11 +174,18 @@ export const channels = new Hono<AppEnv>()
     const repo = c.get("repo");
     const id = c.req.param("id");
     if (!(await repo.getChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
-    // a channel some monitors still alert through is only removed once they have let go of it
-    const using = await repo.monitorsUsingChannel(c.get("orgId"), id, c.get("projectScope"));
-    if (using.length) {
-      const names = using.slice(0, 5).map((m) => m.name).join(", ") + (using.length > 5 ? ", …" : "");
-      return c.json({ error: `This channel is used by ${using.length} monitor${using.length === 1 ? "" : "s"} (${names}). Turn it off on ${using.length === 1 ? "that monitor" : "those monitors"} before removing it.`, code: "channel_in_use", monitors: using }, 409);
+    // a channel some monitors or server usage rules still alert through is only removed once they have let go of it
+    const [using, servers] = await Promise.all([
+      repo.monitorsUsingChannel(c.get("orgId"), id, c.get("projectScope")),
+      repo.serversUsingChannel(c.get("orgId"), id, c.get("projectScope")),
+    ]);
+    if (using.length || servers.length) {
+      const parts = [
+        using.length ? `${using.length} monitor${using.length === 1 ? "" : "s"}` : "",
+        servers.length ? `${servers.length} server${servers.length === 1 ? "" : "s"}` : "",
+      ].filter(Boolean);
+      const names = [...using, ...servers].slice(0, 5).map((x) => x.name).join(", ") + (using.length + servers.length > 5 ? ", …" : "");
+      return c.json({ error: `This channel is used by ${parts.join(" and ")} (${names}). Turn it off on ${using.length + servers.length === 1 ? "that monitor or server" : "those monitors or servers"} before removing it.`, code: "channel_in_use", monitors: using, servers }, 409);
     }
     if (!(await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     return c.body(null, 204);
