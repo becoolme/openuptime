@@ -140,7 +140,6 @@ export function configureProbes(env: { PROBE_REGIONS?: string; PROBE_SECRET?: st
   const key = `${env.PROBE_REGIONS ?? ""}\u0000${env.PROBE_SECRET ?? ""}`;
   if (key === configured) return;
   configured = key;
-  capable.clear();
   states.clear();
   useSeq = 0;
   const parsed = parseProbeRegions(env.PROBE_REGIONS);
@@ -189,9 +188,8 @@ const CAPABILITY_TTL_MS = 30_000;
 const HEALTH_TTL_MS = 15_000;
 const HEALTH_TIMEOUT_MS = 5000;
 const BUSY_COOLDOWN_MS = 3000;
-const capable = new Map<string, number>();
 /** Forgets positive capability answers and probe health (tests, and a configuration reload). */
-export function resetProbeCapabilities() { capable.clear(); states.clear(); useSeq = 0; }
+export function resetProbeCapabilities() { states.clear(); useSeq = 0; }
 
 export type CapabilityNeed = { capability: string; reason: string };
 export function capabilityNeeds(input: Pick<CheckInput, "type" | "method" | "requestBody" | "acceptedStatuses" | "keyword" | "keywordMode" | "jsonAssertions" | "changePaths" | "apiFlow">): CapabilityNeed[] {
@@ -238,8 +236,7 @@ function fetchFailureReason(error: unknown, timedOut: boolean): { uncertain: boo
   if (timedOut || err?.name === "TimeoutError") return { uncertain: true, reason: "Probe did not answer in time" };
   const code = err?.code ?? err?.cause?.code ?? "";
   const message = `${err?.message ?? ""} ${err?.cause?.message ?? ""}`.trim();
-  const beforeDispatch = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ERR_INVALID_URL"].includes(code)
-    || /ECONNREFUSED|ENOTFOUND|EAI_AGAIN|connect refused|connection refused|bad port|invalid url|unsupported protocol/i.test(message);
+  const beforeDispatch = ["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "EHOSTUNREACH", "ENETUNREACH", "ERR_INVALID_URL"].includes(code);
   const detail = message.includes(code) || !code ? message : code;
   return { uncertain: !beforeDispatch, reason: `Probe unreachable: ${safeErrorText(detail || code || "network error")}` };
 }
@@ -328,25 +325,14 @@ async function ensureCapabilities(instance: ProbeInstance, needs: CapabilityNeed
   if (!needs.length) return { ok: true };
   const state = stateOf(instance);
   const now = Date.now();
-  const unknown = needs.filter(({ capability }) => (capable.get(`${instance.url} ${capability}`) ?? 0) <= now);
-  if (!unknown.length) return { ok: true };
-  // A fresh positive advertisement already observed on this instance saves a second health read; a negative one is
-  // always rechecked so a probe upgraded in place is picked up immediately.
-  if (!preloaded && state.capabilities && now - state.capabilitiesAt <= CAPABILITY_TTL_MS && unknown.every(({ capability }) => state.capabilities!.includes(capability))) {
-    for (const { capability } of unknown) capable.set(`${instance.url} ${capability}`, now + CAPABILITY_TTL_MS);
+  // Keep one capability cache per instance. A new advertisement supersedes every earlier positive answer.
+  if (!preloaded && state.capabilities && now - state.capabilitiesAt <= CAPABILITY_TTL_MS && needs.every(({ capability }) => state.capabilities!.includes(capability))) {
     return { ok: true };
   }
   const health = preloaded ?? await refreshHealth(instance);
   if (!health.ok) return { ok: false, reason: health.reason ?? "Probe unreachable", missingFeature: false };
-  const advertised = health.capabilities ?? [];
-  for (const { capability, reason } of unknown) {
-    if (!advertised.includes(capability)) {
-      capable.delete(`${instance.url} ${capability}`);
-      return { ok: false, reason, missingFeature: true };
-    }
-    capable.set(`${instance.url} ${capability}`, Date.now() + CAPABILITY_TTL_MS);
-  }
-  return { ok: true };
+  const missing = needs.find(({ capability }) => !health.capabilities?.includes(capability));
+  return missing ? { ok: false, reason: missing.reason, missingFeature: true } : { ok: true };
 }
 
 type Attempt =
@@ -354,13 +340,21 @@ type Attempt =
   | { kind: "before"; reason: string; busy?: boolean; notReady?: boolean; refused?: boolean }
   | { kind: "uncertain"; reason: string };
 
-function classifyHttpFailure(status: number): Attempt {
-  if (status === 429) return { kind: "before", reason: "Probe answered 429", busy: true };
-  if (status === 503) return { kind: "before", reason: "Probe answered 503", notReady: true };
-  if (status === 404) return { kind: "before", reason: "Probe answered 404", notReady: true };
-  // A gateway/server error could arrive after the check ran; only a 4xx validation refusal is surely pre-dispatch.
-  if (status >= 500 || status === 408) return { kind: "uncertain", reason: `Probe answered ${status}` };
-  return { kind: "before", reason: `Probe answered ${status}`, refused: true };
+async function classifyHttpFailure(res: Response): Promise<Attempt> {
+  const reason = `Probe answered ${res.status}`;
+  // Gateways can return an error or redirect even after the probe ran the check.
+  // Only a refusal from the probe protocol confirms that a replacement is safe.
+  if (res.status === 429 || res.status === 503 || res.status === 400) {
+    const raw = await readCapped(res, 4096);
+    let code: unknown;
+    try { code = raw && JSON.parse(raw)?.code; } catch { /* unconfirmed */ }
+    if (res.status === 429 && code === "probe_busy") return { kind: "before", reason, busy: true };
+    if (res.status === 503 && code === "probe_not_ready") return { kind: "before", reason, notReady: true };
+    if (res.status === 400 && code === "target_not_allowed") return { kind: "before", reason, refused: true };
+  } else {
+    await res.body?.cancel().catch(() => {});
+  }
+  return { kind: "uncertain", reason };
 }
 
 function checkPayload(input: CheckInput): string {
@@ -379,6 +373,7 @@ function checkPayload(input: CheckInput): string {
 
 async function dispatchTo(instance: ProbeInstance, input: CheckInput): Promise<Attempt> {
   const body = checkPayload(input);
+  let receivedHeaders = false;
   const ts = Math.floor(Date.now() / 1000);
   const controller = new AbortController();
   let timedOut = false;
@@ -398,10 +393,8 @@ async function dispatchTo(instance: ProbeInstance, input: CheckInput): Promise<A
         // the probe enforces timeoutMs itself; this also covers a probe that hangs
         signal: controller.signal,
       });
-      if (!res.ok) {
-        await res.body?.cancel().catch(() => {});
-        return classifyHttpFailure(res.status);
-      }
+      receivedHeaders = true;
+      if (!res.ok) return classifyHttpFailure(res);
       const raw = await readCapped(res, input.type === "mcp" ? 5 * 1024 * 1024 : 64 * 1024);
       if (raw === null) return { kind: "uncertain", reason: "Probe answered with something that is not a result" };
       let answer: unknown;
@@ -414,7 +407,7 @@ async function dispatchTo(instance: ProbeInstance, input: CheckInput): Promise<A
     })(), input.timeoutMs + 8000, () => { timedOut = true; controller.abort(); });
   } catch (e) {
     const failure = fetchFailureReason(e, timedOut);
-    return failure.uncertain ? { kind: "uncertain", reason: failure.reason } : { kind: "before", reason: failure.reason };
+    return receivedHeaders || failure.uncertain ? { kind: "uncertain", reason: failure.reason } : { kind: "before", reason: failure.reason };
   }
 }
 
@@ -453,7 +446,7 @@ function knownMissing(instance: ProbeInstance, needs: CapabilityNeed[]): boolean
   const state = stateOf(instance);
   const now = Date.now();
   if (!state.capabilities || now - state.capabilitiesAt > CAPABILITY_TTL_MS) return false;
-  return needs.some(({ capability }) => (capable.get(`${instance.url} ${capability}`) ?? 0) <= now && !state.capabilities!.includes(capability));
+  return needs.some(({ capability }) => !state.capabilities!.includes(capability));
 }
 
 export async function runInRegion(region: string, input: CheckInput, repo?: Repo): Promise<RegionRun> {
@@ -525,28 +518,29 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     tried.add(instance.id);
     const state = stateOf(instance);
     if (state.ready === false) { lastReason.value = state.lastError ?? "Probe is not ready"; continue; }
-    let preloaded = healthThisRun.get(instance.id);
-    // MCP is always checked against a current advertisement right before a possibly mutating call.
-    if (input.type === "mcp" && (!preloaded || !preloaded.ok)) {
-      preloaded = await refreshHealth(instance);
-      healthThisRun.set(instance.id, preloaded);
-    }
-    if (preloaded && !preloaded.ok) {
-      lastReason.value = preloaded.reason ?? "Probe is not ready";
-      continue;
-    }
-    if (needs.length) {
-      const capabilities = await ensureCapabilities(instance, needs, preloaded);
-      if (!capabilities.ok) {
-        lastReason.value = capabilities.reason;
-        if (capabilities.missingFeature) missingReason ??= capabilities.reason;
-        continue;
-      }
-    }
+    // Reserve before awaiting capability checks so concurrent runs see work already assigned.
     state.inFlight++;
-    state.lastUsedSeq = ++useSeq;
     let attempt: Attempt;
     try {
+      let preloaded = healthThisRun.get(instance.id);
+      // MCP is always checked against a current advertisement right before a possibly mutating call.
+      if (input.type === "mcp" && (!preloaded || !preloaded.ok)) {
+        preloaded = await refreshHealth(instance);
+        healthThisRun.set(instance.id, preloaded);
+      }
+      if (preloaded && !preloaded.ok) {
+        lastReason.value = preloaded.reason ?? "Probe is not ready";
+        continue;
+      }
+      if (needs.length) {
+        const capabilities = await ensureCapabilities(instance, needs, preloaded);
+        if (!capabilities.ok) {
+          lastReason.value = capabilities.reason;
+          if (capabilities.missingFeature) missingReason ??= capabilities.reason;
+          continue;
+        }
+      }
+      state.lastUsedSeq = ++useSeq;
       attempt = await dispatchTo(instance, input);
     } finally {
       state.inFlight = Math.max(0, state.inFlight - 1);

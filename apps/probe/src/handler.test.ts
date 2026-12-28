@@ -68,7 +68,9 @@ describe("probe handler", () => {
   });
 
   it("refuses everything when no secret is configured", async () => {
-    expect((await handleProbe(await signed(check), { secret: undefined })).status).toBe(503);
+    const res = await handleProbe(await signed(check), { secret: undefined });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ code: "probe_not_ready" });
   });
 
   it("refuses a replayed signature, even when its hex case changes", async () => {

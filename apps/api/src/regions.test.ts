@@ -201,6 +201,46 @@ describe("multiple probe instances in one region", () => {
     expect(posts).toEqual(["https://p2.example/", "https://p1.example/", "https://p2.example/"]);
   });
 
+  it.each([302, 404, 429, 503])("does not replay a POST on an unconfirmed HTTP %i from a gateway", async (status) => {
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ready: true, capabilities: [] });
+      posts.push(url);
+      return new Response("Gateway error", { status });
+    });
+    const result = await measure({ ...probeInput({ method: "POST" }), id: "m", regions: ["region"] } as never);
+    expect(posts).toEqual(["https://p1.example/"]);
+    expect(result.out).toMatchObject({ inconclusive: true, error: expect.stringContaining("uncertain") });
+  });
+
+  it("can reassign a POST after an explicit busy refusal", async () => {
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ready: true, capabilities: [] });
+      posts.push(url);
+      return posts.length === 1 ? Response.json({ code: "probe_busy" }, { status: 429 }) : Response.json({ ok: true });
+    });
+    expect(await runInRegion("region", probeInput({ method: "POST" }))).toMatchObject({ outcome: { ok: true } });
+    expect(posts).toEqual(["https://p1.example/", "https://p2.example/"]);
+  });
+
+  it("reserves an instance while parallel checks verify capabilities", async () => {
+    configureProbes({ PROBE_SECRET: "fixture", PROBE_REGIONS: JSON.stringify({ region: ["https://p1.example/", "https://p2.example/"] }) });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") return Response.json({ ready: true, capabilities: ["field-changes-v1"] });
+      posts.push(url);
+      return Response.json({ ok: true });
+    });
+    const feature = probeInput({ changePaths: ["$.value"] });
+    await runInRegion("region", feature);
+    posts.length = 0;
+    await Promise.all([runInRegion("region", feature), runInRegion("region", feature)]);
+    expect(posts.sort()).toEqual(["https://p1.example/", "https://p2.example/"]);
+  });
+
   it("does not retry a real target failure on another probe", async () => {
     configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
     const posts: string[] = [];
