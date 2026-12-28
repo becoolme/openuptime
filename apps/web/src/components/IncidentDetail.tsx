@@ -12,7 +12,7 @@ import { SkeletonPage } from "./Skeleton";
 import LoadProblem, { loadProblemKind, type LoadProblemKind } from "./LoadProblem";
 import { errorMessage } from "../lib/errors";
 
-const KIND: Record<string, string> = { "incident.opened": "Down alert", "incident.resolved": "Recovery alert", "incident.reminder": "Reminder", "incident.escalated": "Escalation", "incident.muted": "Down alert muted" };
+const KIND: Record<string, string> = { "incident.opened": "Down alert", "incident.resolved": "Recovery alert", "incident.reminder": "Reminder", "incident.escalated": "Escalation", "incident.muted": "Down alert muted", "incident.group": "Group update", "incident.group.recovered": "Group recovery" };
 
 const STATES: Incident["status"][] = ["investigating", "identified", "monitoring", "resolved"];
 const utc = (iso: string) => fmtTime(iso, { utc: true });

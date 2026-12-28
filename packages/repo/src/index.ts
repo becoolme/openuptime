@@ -1416,7 +1416,7 @@ export interface Repo {
    * Which kinds of scheduler housekeeping could have work, in one cheap read. Each flag may be true when there turns out to
    * be nothing to do, never false when there is. Optional: without it every housekeeping step runs on every tick.
    */
-  pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; inventories?: boolean; alertGroups?: boolean }>;
+  pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; alertGroups?: boolean; inventories?: boolean }>;
   /**
    * End this app's database sessions whose transaction has been open longer than `transactionSec` (a worker that died
    * mid-transaction keeps its row locks, and claims skip locked monitors), and count unpaused monitors overdue by more than

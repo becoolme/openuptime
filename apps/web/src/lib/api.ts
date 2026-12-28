@@ -341,14 +341,39 @@ export type AlertDelivery = {
   statusMessage?: string | null;
   /** when the incident was acknowledged after this alert went out */
   acknowledgedAt?: string | null;
+  /** preformatted grouped chat summary text */
+  groupMessage?: string | null;
+  /** incidents a grouped summary covered */
+  groupedIncidents?: { id: string; monitorName: string; title: string }[] | null;
 };
 
 export type ProjectAlerting = {
   reminderIntervalMin: number | null;
   reminderEmail: boolean;
   escalation: { channelIds: string[]; escalateAfterMin: number }[];
+  /** chat alert grouping: off, by project, or by one monitor tag */
+  groupingMode?: "off" | "project" | "tag";
+  groupingTag?: string | null;
+  groupingUpdateMin?: number;
+  groupingRepeatMin?: number | null;
   /** a project's rules: true when it has its own, false when it follows the workspace default */
   custom?: boolean;
+};
+
+export type InboundSource = "generic" | "alertmanager" | "grafana";
+export type InboundIntegration = {
+  id: string; organizationId: string; projectId: string; name: string; source: InboundSource;
+  channelIds: string[]; tokenHint: string; enabled: boolean; revokedAt: string | null;
+  lastEventAt: string | null; createdAt: string; updatedAt: string;
+};
+export type InboundAlert = {
+  id: string; identity: string; state: "firing" | "resolved"; startsAt: string; endsAt: string | null;
+  summary: string; labels: Record<string, string>; lastEventAt: string; incidentId: string | null; openingSuppressed: boolean;
+};
+export type InboundIntegrationDetail = {
+  integration: InboundIntegration;
+  alerts: InboundAlert[];
+  deliveries: AlertDelivery[];
 };
 
 export type TimeCoverage = {
@@ -452,8 +477,17 @@ export const api = {
   projectAlerting: (projectId: string) => req<ProjectAlerting>(`/projects/${projectId}/alerting`),
   saveProjectAlerting: (projectId: string, b: ProjectAlerting) => req<ProjectAlerting>(`/projects/${projectId}/alerting`, { method: "PUT", body: JSON.stringify(b) }),
   defaultAlerting: () => req<ProjectAlerting>("/settings/alerting"),
-  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation }) }),
+  saveDefaultAlerting: (b: ProjectAlerting) => req<ProjectAlerting>("/settings/alerting", { method: "PUT", body: JSON.stringify({ reminderIntervalMin: b.reminderIntervalMin, reminderEmail: b.reminderEmail, escalation: b.escalation, groupingMode: b.groupingMode ?? "off", groupingTag: b.groupingTag ?? null, groupingUpdateMin: b.groupingUpdateMin ?? 5, groupingRepeatMin: b.groupingRepeatMin ?? null }) }),
   alertLog: (limit = 30) => req<AlertDelivery[]>(`/alert-log?limit=${limit}`),
+  inboundIntegrations: () => req<InboundIntegration[]>("/inbound"),
+  inboundIntegration: (id: string) => req<InboundIntegrationDetail>(`/inbound/${id}`),
+  createInboundIntegration: (b: { source: InboundSource; name: string; channelIds: string[] }) =>
+    req<InboundIntegration & { token: string }>("/inbound", { method: "POST", body: JSON.stringify(b) }),
+  updateInboundIntegration: (id: string, b: { name?: string; channelIds?: string[]; enabled?: boolean }) =>
+    req<InboundIntegration>(`/inbound/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  rotateInboundToken: (id: string) => req<InboundIntegration & { token: string }>(`/inbound/${id}/rotate-token`, { method: "POST" }),
+  revokeInboundIntegration: (id: string) => req<InboundIntegration>(`/inbound/${id}/revoke`, { method: "POST" }),
+  deleteInboundIntegration: (id: string) => req<void>(`/inbound/${id}`, { method: "DELETE" }),
   settings: () => req<WorkspaceSettings>("/settings"),
   updateSettings: (b: Partial<WorkspaceSettings>) =>
     req<WorkspaceSettings>("/settings", { method: "PATCH", body: JSON.stringify(b) }),

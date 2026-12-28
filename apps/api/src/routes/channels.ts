@@ -174,18 +174,20 @@ export const channels = new Hono<AppEnv>()
     const repo = c.get("repo");
     const id = c.req.param("id");
     if (!(await repo.getChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
-    // a channel some monitors or server usage rules still alert through is only removed once they have let go of it
-    const [using, servers] = await Promise.all([
+    // a channel something still alerts through is only removed once it has let go of it
+    const [using, servers, inbound] = await Promise.all([
       repo.monitorsUsingChannel(c.get("orgId"), id, c.get("projectScope")),
       repo.serversUsingChannel(c.get("orgId"), id, c.get("projectScope")),
+      repo.inboundUsingChannel(c.get("orgId"), id, c.get("projectScope")),
     ]);
-    if (using.length || servers.length) {
-      const parts = [
-        using.length ? `${using.length} monitor${using.length === 1 ? "" : "s"}` : "",
-        servers.length ? `${servers.length} server${servers.length === 1 ? "" : "s"}` : "",
-      ].filter(Boolean);
-      const names = [...using, ...servers].slice(0, 5).map((x) => x.name).join(", ") + (using.length + servers.length > 5 ? ", …" : "");
-      return c.json({ error: `This channel is used by ${parts.join(" and ")} (${names}). Turn it off on ${using.length + servers.length === 1 ? "that monitor or server" : "those monitors or servers"} before removing it.`, code: "channel_in_use", monitors: using, servers }, 409);
+    const all = [...using, ...servers, ...inbound];
+    if (all.length) {
+      const names = all.slice(0, 5).map((x) => x.name).join(", ") + (all.length > 5 ? ", …" : "");
+      const uses = [{ n: using.length, what: "monitor" }, { n: servers.length, what: "server" }, { n: inbound.length, what: "inbound alert source" }].filter((u) => u.n);
+      const list = (items: string[]) => (items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+      const parts = list(uses.map((u) => `${u.n} ${u.what}${u.n === 1 ? "" : "s"}`));
+      const them = list(uses.map((u) => (u.n === 1 ? `that ${u.what}` : `those ${u.what}s`)));
+      return c.json({ error: `This channel is used by ${parts} (${names}). Turn it off on ${them} before removing it.`, code: "channel_in_use", monitors: using, servers, inbound }, 409);
     }
     if (!(await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     return c.body(null, 204);

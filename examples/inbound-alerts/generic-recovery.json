@@ -1,0 +1,17 @@
+{
+  "alerts": [
+    {
+      "id": "payments-api-high-errors",
+      "state": "resolved",
+      "startsAt": "2026-12-01T10:00:00Z",
+      "endsAt": "2026-12-01T10:15:00Z",
+      "summary": "High 5xx rate on payments-api",
+      "labels": {
+        "alertname": "PaymentsApiHighErrors",
+        "service": "payments-api",
+        "severity": "critical",
+        "environment": "production"
+      }
+    }
+  ]
+}
