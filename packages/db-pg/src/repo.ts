@@ -1628,6 +1628,12 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
         .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.monitor.projectId))),
+    serversUsingChannel: (orgId, channelId, scope) =>
+      db
+        .selectDistinct({ id: schema.server.id, name: schema.server.name })
+        .from(schema.server)
+        .innerJoin(schema.serverAlertRule, eq(schema.serverAlertRule.serverId, schema.server.id))
+        .where(and(eq(schema.server.organizationId, orgId), sql`${schema.serverAlertRule.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.server.projectId))),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
