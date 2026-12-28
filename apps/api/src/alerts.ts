@@ -357,6 +357,33 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
       await repo.finishDelivery(delivery.id, { status: "skipped", error: why, message: why }).catch((e) => log.error("delivery could not be marked skipped", e));
       continue;
     }
+    if (inboundSource) {
+      // A retry may outlive the occurrence, its source or the original choice of destinations.
+      let skip: string | undefined;
+      try {
+        const integration = inbound
+          ? await repo.getInboundIntegration(incident.organizationId, inbound.integrationId, [incident.projectId])
+          : null;
+        if (!integration?.enabled || integration.revokedAt || !integration.channelIds.includes(channel.id)) {
+          skip = "skipped: inbound source or destination no longer active";
+        } else if (await repo.projectUnderMaintenance(incident.organizationId, incident.projectId)) {
+          skip = "suppressed: maintenance";
+        }
+      } catch (e) {
+        log.error("inbound retry policy lookup failed", { err: e, deliveryId: delivery.id });
+        const waiting = !delivery.createdAt || Date.now() - delivery.createdAt.getTime() < ROUTING_WINDOW_SEC * 1000;
+        // Preserve any pending authorization marker without charging another provider attempt.
+        await repo.finishDelivery(delivery.id, {
+          status: "failed", error: delivery.error ?? null, message: "inbound retry policy unavailable",
+          retryInSec: waiting ? ROUTING_RETRY_SEC : null, keepAttempts: true,
+        }).catch((err) => log.error("could not defer inbound retry", err));
+        continue;
+      }
+      if (skip) {
+        await repo.finishDelivery(delivery.id, { status: "skipped", error: skip, message: skip }).catch((e) => log.error("delivery could not be marked skipped", e));
+        continue;
+      }
+    }
     // A reopened incident alerts again as "down again". Which of its down alerts this is follows from the order they were
     // queued in: a later one makes this a stale original, an earlier one makes this the "again".
     let reopened = false;

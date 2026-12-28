@@ -70,11 +70,24 @@ describe("inbound payload normalization", () => {
     expect(first.summary).toBe(first.identity);
   });
 
+  it("derives distinct identities before trimming labels for display", async () => {
+    const labels = Object.fromEntries(Array.from({ length: MAX_LABELS }, (_, i) => [`a${i}`, "common"]));
+    const alerts = ["one", "two"].map(host => ({ status: "firing", startsAt: "2026-12-01T10:00:00Z", labels: { ...labels, host } }));
+    const [one, two] = await parseInboundPayload("alertmanager", { alerts });
+    expect(one.labels).toEqual(two.labels);
+    expect(one.identity).not.toEqual(two.identity);
+    const [single] = await parseInboundPayload("grafana", { commonLabels: { service: "billing" }, alerts: [{ ...alerts[0], labels: undefined }] });
+    expect(single.labels).toEqual({ service: "billing" });
+  });
+
   it("rejects malformed, empty and oversized batches", async () => {
     const rejects = async (source: "generic" | "alertmanager" | "grafana", body: unknown, pattern: RegExp) => {
       await expect(parseInboundPayload(source, body)).rejects.toThrow(InboundPayloadError);
       await expect(parseInboundPayload(source, body)).rejects.toThrow(pattern);
     };
+    const alert = { status: "firing", startsAt: "2026-12-01T10:00:00Z" };
+    await rejects("generic", { ...alert, id: "a".repeat(201) }, /id exceeds/);
+    await rejects("grafana", { alerts: [{ ...alert, fingerprint: "b".repeat(129) }] }, /fingerprint exceeds/);
     await rejects("generic", {}, /alerts array/);
     await rejects("generic", { alerts: [] }, /no alerts/);
     await rejects("generic", { alerts: [{ state: "firing", startsAt: "2026-12-01T10:00:00Z" }] }, /id is required/);

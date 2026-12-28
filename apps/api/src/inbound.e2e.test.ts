@@ -165,6 +165,17 @@ describe.skipIf(!url)("inbound alert integrations", () => {
     expect(sent).toHaveLength(2);
     expect((await owner.call("GET", "/incidents")).body).toHaveLength(1);
 
+    // A second recovery can arrive before its matching firing. It must advance the replay cutoff.
+    const late = { ...firingWithExtras.alerts[0], startsAt: "2026-12-01T10:30:00Z" };
+    const recoveryFirst = await postWebhook("generic", token, { ...late, state: "resolved", endsAt: "2026-12-01T10:40:00Z" });
+    expect(recoveryFirst.status).toBe(200);
+    const replayed = await postWebhook("generic", token, late);
+    expect((await replayed.json() as any).results[0]).toMatchObject({ action: "ignored" });
+    const latest = (await owner.call("GET", `/inbound/${id}`)).body.alerts[0];
+    expect(latest).toMatchObject({ state: "resolved", endsAt: "2026-12-01T10:40:00.000Z" });
+    expect(sent).toHaveLength(2);
+    expect((await owner.call("GET", "/incidents")).body).toHaveLength(1);
+
     // A later occurrence with a newer startsAt can fire again as a new incident.
     const next = JSON.parse(fixture("generic-firing"));
     next.alerts[0].startsAt = "2026-12-01T11:00:00Z";

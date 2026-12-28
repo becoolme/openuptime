@@ -2012,11 +2012,20 @@ export function createRepo(db: DbExecutor): Repo {
           }
           return { action: "resolved", alert: row, incident, notify: incident ? "resolved" : null };
         }
-        // existing alert is resolved
-        if (alert.state === "resolved") {
-          return { action: "duplicate", alert: existing, incident: null, notify: null };
-        }
         const resolvedAt = existing.endsAt ?? existing.lastEventAt;
+        if (alert.state === "resolved") {
+          // Recovery can arrive first for a later occurrence. Remember its end even when there
+          // is nothing to close, so a delayed firing cannot open an incident for it.
+          if (alert.startsAt < existing.startsAt || alert.eventAt <= resolvedAt) {
+            return { action: "duplicate", alert: existing, incident: null, notify: null };
+          }
+          const [row] = await tx.update(schema.inboundAlert).set({
+            startsAt: alert.startsAt, endsAt: alert.eventAt, lastEventAt: alert.eventAt, updatedAt: now,
+            summary: alert.summary, labels: alert.labels,
+            incidentId: alert.startsAt > resolvedAt ? null : existing.incidentId,
+          }).where(eq(schema.inboundAlert.id, existing.id)).returning();
+          return { action: "ignored", reason: "recovery without an active firing", alert: row, incident: null, notify: null };
+        }
         if (alert.startsAt.getTime() <= resolvedAt.getTime()) {
           return { action: "ignored", reason: "older event cannot reopen a resolved alert", alert: existing, incident: null, notify: null };
         }

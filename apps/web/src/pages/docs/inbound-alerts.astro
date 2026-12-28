@@ -58,11 +58,11 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
     <p>Sanitized firing and recovery fixtures for all three formats are in <a href="https://github.com/becoolme/openuptime/tree/main/examples/inbound-alerts">examples/inbound-alerts</a>.</p>
     <h2 id="behaviour">State, lifecycle and delivery</h2>
     <ul>
-      <li>Each member of a batch is normalized to its source, stable identity, state, start and end times, summary and bounded labels (at most 32 labels, keys up to 64 characters and values up to 200).</li>
+      <li>Generic IDs are limited to 200 characters and fingerprints to 128. Each member of a batch is normalized to its source, stable identity, state, start and end times, summary and bounded labels (at most 32 labels, keys up to 64 characters and values up to 200).</li>
       <li>Replaying the same event does nothing: no new incident and no second notification. An older event cannot reopen an alert that is already resolved; a later firing with a new <code>startsAt</code> after the resolution can open a new occurrence and notify again.</li>
       <li>A firing transition opens an internal automatic incident; a resolution closes that same incident. Routing policy, selected channels, disabled-channel skips and the delivery log work as they do for monitor alerts.</li>
       <li>A project-wide maintenance window (no monitors selected) suppresses notification for inbound transitions while keeping the current state and recording a skipped delivery with <code>suppressed: maintenance</code>.</li>
-      <li>When chat alert grouping is enabled for the project, inbound transitions go through the same grouping policy as monitor incidents.</li>
+      <li>Retries check that the source and destination are still active and respect the current maintenance window.</li>
       <li>Inbound events never touch monitor uptime or public status pages, and an outbound webhook that points back at an inbound endpoint cannot loop because the outbound payload is not an accepted inbound format.</li>
     </ul>
     <h2 id="limits">Limits and security</h2>
@@ -140,11 +140,11 @@ curl -X POST https://openuptime.example.com/api/inbound/webhook/grafana/oui_... 
     <p>三种格式的脱敏触发和恢复样例位于 <a href="https://github.com/becoolme/openuptime/tree/main/examples/inbound-alerts">examples/inbound-alerts</a>。</p>
     <h2 id="behaviour-zh">状态、生命周期与发送</h2>
     <ul>
-      <li>批次中的每条告警都会规范化为来源、稳定标识、状态、开始和结束时间、摘要和有长度上限的标签（最多 32 个标签，键最长 64 字符，值最长 200 字符）。</li>
+      <li>通用告警的 ID 最长 200 个字符，指纹最长 128 个字符。批次中的每条告警都会规范化为来源、稳定标识、状态、开始和结束时间、摘要和有长度上限的标签（最多 32 个标签，键最长 64 字符，值最长 200 字符）。</li>
       <li>重放同一事件不会产生任何效果：不会新建事件，也不会重复通知。较旧的事件不能重新打开已经恢复的告警；恢复之后带有更新 <code>startsAt</code> 的新一轮触发会创建新的事件并再次通知。</li>
       <li>触发状态变化会创建内部自动事件，恢复会关闭同一事件。路由策略、已选渠道、渠道停用时的跳过记录和发送日志都与监控告警一致。</li>
       <li>项目级维护窗口（未选择任何监控项）会抑制入站状态变化的通知，同时保留当前状态，并记录状态为跳过、原因为 <code>suppressed: maintenance</code> 的发送记录。</li>
-      <li>项目开启聊天告警分组时，入站状态变化也会经过与监控事件相同的分组策略。</li>
+      <li>重试前会确认来源和所选渠道仍然有效，并检查当前维护窗口。</li>
       <li>入站事件不会影响监控可用率或公开状态页；即使出站 webhook 指回入站端点，由于出站载荷不是接受的入站格式，也不会形成循环。</li>
     </ul>
     <h2 id="limits-zh">限制与安全</h2>

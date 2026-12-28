@@ -223,15 +223,28 @@ describe("retryDeliveries", () => {
           reminderCount: 0, escalationLevel: 0,
         },
         monitor: null,
-        inbound: { identity: "fp:abc", summary: "High 5xx rate", labels: { service: "payments" }, state: "firing" },
+        inbound: { integrationId: "integration", identity: "fp:abc", summary: "High 5xx rate", labels: { service: "payments" }, state: "firing" },
         channel: { id: "c1", organizationId: "o", type: "slack", name: "ops", config: { url: "https://hooks.example/ext" }, enabled: true },
       }],
+      getInboundIntegration: vi.fn(async () => ({ enabled: true, revokedAt: null, channelIds: ["c1"] })),
+      projectUnderMaintenance: vi.fn(async () => false),
       finishDelivery: async (_id: string, r: Record<string, unknown>) => void done.push(r),
     };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (_u, init) => (bodies.push(JSON.parse(String(init?.body))), new Response("", { status: 200 })));
     await retryDeliveries(repo as never);
     expect(done[0]).toEqual({ status: "sent", error: null, message: null });
     expect((bodies[0] as { text: string }).text).toContain("Grafana: High 5xx rate");
+
+    repo.getInboundIntegration.mockResolvedValueOnce({ enabled: true, revokedAt: null, channelIds: ["c2"] });
+    await retryDeliveries(repo as never);
+    expect(done[1]).toMatchObject({ status: "skipped" });
+    repo.projectUnderMaintenance.mockResolvedValueOnce(true);
+    await retryDeliveries(repo as never);
+    expect(done[2]).toMatchObject({ status: "skipped" });
+    repo.getInboundIntegration.mockRejectedValueOnce(new Error("unavailable"));
+    await retryDeliveries(repo as never);
+    expect(done[3]).toMatchObject({ status: "failed", keepAttempts: true, retryInSec: expect.any(Number) });
+    expect(bodies).toHaveLength(1);
     vi.restoreAllMocks();
   });
 });

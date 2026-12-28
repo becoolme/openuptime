@@ -36,7 +36,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "Create a project-scoped source with a token that can be rotated or revoked and only works for its configured format and project.", zh: "创建项目级来源，令牌可以轮换或撤销，并且只对配置的格式和项目有效。" },
       { en: "Replaying an event makes no duplicate incident, an older event cannot reopen a resolved alert, and a new occurrence after recovery opens a new internal incident.", zh: "重放同一事件不会重复创建事件，较旧的事件不能重新打开已恢复的告警，恢复后的新一轮触发会创建新的内部事件。" },
       { en: "External alerts stay internal: they never change monitor uptime or public status pages, and their payload cannot choose channels.", zh: "外部告警保持内部可见：不会改变监控可用率或公开状态页，载荷也不能选择渠道。" },
-      { en: "Selected channels, disabled channels, maintenance windows, delivery logs and alert grouping apply as they do to monitor alerts, and operators can inspect state and delivery results without viewing credentials.", zh: "已选渠道、停用渠道、维护窗口、发送日志和告警分组都与监控告警一致；运维人员无需查看凭证即可查看状态和发送结果。" },
+      { en: "Retries respect the current channel selection and maintenance windows, and operators can inspect delivery results without seeing credentials.", zh: "重试发送前会重新检查当前渠道和维护窗口，运维人员无需查看凭据即可查看发送结果。" },
     ],
     link: { href: "/docs/inbound-alerts", label: { en: "Read the inbound alert guide", zh: "阅读外部告警接入指南" } },
   },

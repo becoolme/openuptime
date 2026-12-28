@@ -82,7 +82,12 @@ function readState(raw: unknown): "firing" | "resolved" | null {
 
 const canonicalLabels = (labels: Record<string, string>) => JSON.stringify(Object.keys(labels).sort().map((k) => [k, labels[k]]));
 
-async function labelsIdentity(labels: Record<string, string>): Promise<string | null> {
+async function labelsIdentity(raw: unknown): Promise<string | null> {
+  // Hash the full label set within the request size limit. Display limits must not merge distinct alerts.
+  if (!isObject(raw)) return null;
+  const labels = Object.fromEntries(Object.entries(raw)
+    .filter(([key, value]) => key.trim() && ["string", "boolean", "number"].includes(typeof value))
+    .map(([key, value]) => [key, String(value)]));
   if (!Object.keys(labels).length) return null;
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonicalLabels(labels)));
   return `labels:${[...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("")}`;
@@ -120,13 +125,15 @@ async function normalizeOne(
   if (source === "generic") {
     const id = stringField(raw, "id", "identity");
     if (!id) throw new InboundPayloadError(`${path}.id is required`);
+    if (id.length > MAX_IDENTITY) throw new InboundPayloadError(`${path}.id exceeds ${MAX_IDENTITY} characters`);
     identity = clean(id, MAX_IDENTITY);
     if (!identity) throw new InboundPayloadError(`${path}.id is required`);
   } else {
     const fingerprint = stringField(raw, "fingerprint");
+    if (fingerprint.length > 128) throw new InboundPayloadError(`${path}.fingerprint exceeds 128 characters`);
     if (fingerprint) identity = `fp:${clean(fingerprint, 128)}`;
     else {
-      const hashed = await labelsIdentity(labels);
+      const hashed = await labelsIdentity(raw.labels ?? fallback.commonLabels);
       if (!hashed) throw new InboundPayloadError(`${path} needs a fingerprint or labels`);
       identity = hashed;
     }
@@ -168,7 +175,7 @@ export async function parseInboundPayload(source: InboundSource, payload: unknow
     status: payload.status,
     summary: stringField(payload, "title", "message", "ruleName"),
     // Top-level commonLabels are only a fallback for a single alert; per-alert labels always take precedence.
-    commonLabels: undefined,
+    commonLabels: list.length === 1 ? payload.commonLabels : undefined,
   };
   return Promise.all(list.map((raw, index) => normalizeOne(source, raw, index, fallback)));
 }
