@@ -5,12 +5,12 @@ export type ShareableTemplateInputs = Record<string, string | number | boolean |
 const INPUT_PARAM_PREFIX = "input.";
 const inputParam = (key: string) => `${INPUT_PARAM_PREFIX}${key}`;
 
-/** URLs may be shared only in the form template expansion accepts: absolute http(s), without embedded credentials. */
-function shareableUrl(value: unknown): value is string {
+/** Queries and fragments can contain credentials. Never share a truncated URL pointing at a different resource. */
+export function shareableUrl(value: unknown): value is string {
   if (typeof value !== "string") return false;
   try {
     const url = new URL(value);
-    return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password;
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password && !url.search && !url.hash;
   } catch {
     return false;
   }

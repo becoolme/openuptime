@@ -13,7 +13,7 @@ import Doc from "../../layouts/Doc.astro";
       <li><strong>Spring Boot Actuator health</strong> checks an Actuator health endpoint and requires <code>$.status</code> to be the string <code>UP</code>, with an optional bearer token.</li>
     </ul>
     <h2 id="sharing">Sharing a filled template</h2>
-    <p><strong>Copy share link</strong> creates a dashboard address such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Opening it asks for the same inputs again. Only non-secret input values are encoded, and a URL input is included only when it is a valid credential-free HTTP(S) URL. Secret inputs are never put in the link, never have defaults in a template, and are sent only when you prepare and then save the draft yourself.</p>
+    <p><strong>Copy share link</strong> creates a dashboard address such as <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code>. Opening it asks for the same inputs again. Only non-secret input values are encoded, and sharing requires HTTP(S) URLs without credentials, queries or fragments. You can still use queries and fragments in unshared drafts. Secret inputs are never put in the link, never have defaults in a template, and are sent only when you prepare and then save the draft yourself.</p>
     <h2 id="api-mcp">API and MCP</h2>
     <p>The REST catalog is <code>GET /api/monitor-templates</code>, <code>GET /api/monitor-templates/:id</code> and <code>POST /api/monitor-templates/:id/draft</code>. MCP exposes the same catalog as the read-only tools <code>list_monitor_templates</code>, <code>get_monitor_template</code> and <code>prepare_monitor_template</code>. Neither browsing nor preparation creates a monitor, resolves the target's DNS or sends a request to the target. Creation is a separate explicit <code>POST /api/monitors</code> or <code>create_monitor</code> call with the reviewed draft.</p>
     <h2 id="format">Template format, version 1</h2>
@@ -55,7 +55,7 @@ import Doc from "../../layouts/Doc.astro";
       <li><strong>Spring Boot Actuator 健康检查</strong>检测 Actuator 健康端点，要求 <code>$.status</code> 是字符串 <code>UP</code>，并可选用 Bearer 令牌。</li>
     </ul>
     <h2 id="sharing-zh">分享已填写的模板</h2>
-    <p><strong>复制分享链接</strong>会生成类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code> 的控制台地址。打开链接的人会看到同样的输入值。链接只编码非密钥输入，且 URL 输入只有在是有效且不含凭据的 HTTP(S) 地址时才会包含；密钥输入绝不会进入链接，模板也不能为密钥设置默认值，只有你自己准备并保存草稿时才会发送。</p>
+    <p><strong>复制分享链接</strong>会生成类似 <code>/app?template=spring-boot-actuator-health&amp;input.healthUrl=https%3A%2F%2Fapi.example.com%2Factuator%2Fhealth</code> 的控制台地址。打开链接的人会看到同样的输入值。链接只编码非密钥输入，分享时 HTTP(S) 地址不能包含凭据、查询参数或片段。未分享的草稿仍可使用查询参数和片段。密钥输入绝不会进入链接，模板也不能为密钥设置默认值，只有你自己准备并保存草稿时才会发送。</p>
     <h2 id="api-mcp-zh">API 与 MCP</h2>
     <p>REST 目录包含 <code>GET /api/monitor-templates</code>、<code>GET /api/monitor-templates/:id</code> 和 <code>POST /api/monitor-templates/:id/draft</code>。MCP 通过只读工具 <code>list_monitor_templates</code>、<code>get_monitor_template</code> 和 <code>prepare_monitor_template</code> 暴露同一个目录。浏览和准备都不会创建监控、解析目标 DNS 或向目标发送请求。审阅草稿后，必须通过独立的 <code>POST /api/monitors</code> 或 <code>create_monitor</code> 显式创建。</p>
     <h2 id="format-zh">模板格式版本 1</h2>

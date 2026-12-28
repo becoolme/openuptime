@@ -33,6 +33,12 @@ describe("shareable monitor-template links", () => {
     expect(monitorTemplateInputsFromQuery("template=template&input.host=https%3A%2F%2Fuser%3Apass%40example.com%2Fprivate", inputs)).toEqual({});
   });
 
+  it.each(["?token=fixture", "#access_token=fixture"])("keeps URL credentials out of shared inputs (%s)", (suffix) => {
+    const host = "https://example.com/health" + suffix;
+    expect(monitorTemplateQuery("template", inputs, { host })).toBe("template=template");
+    expect(monitorTemplateInputsFromQuery(new URLSearchParams({ "input.host": host }).toString(), inputs)).toEqual({});
+  });
+
   it("namespaces input parameters so keys cannot collide with the template selector", () => {
     const keyCollision: MonitorTemplateInput[] = [{ key: "template", type: "string", label: { en: "Template", zh: "模板" }, required: false }];
     const query = monitorTemplateQuery("spring-boot-actuator-health", keyCollision, { template: "input value" });

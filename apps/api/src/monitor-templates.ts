@@ -281,6 +281,12 @@ function substituteJson(value: unknown, values: InputValues, path: string[] = []
 
 /** Validation of the finished draft that does not resolve DNS or contact the target. */
 function draftProblem(draft: MonitorCreateInput): string | null {
+  // Check the final header values after substitution. Fetch errors can include the value, so keep them private.
+  try {
+    new Headers(draft.headers);
+  } catch {
+    return "Invalid request header name or value";
+  }
   const invalid = creationProblem(draft);
   if (invalid) return invalid;
   try {

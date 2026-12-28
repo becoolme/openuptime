@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Modal from "@openuptime/ui/modal";
 import { api, type MonitorTemplate, type MonitorTemplateDraft, type MonitorTemplateInput, type MonitorTemplateText } from "../lib/api";
 import { t } from "../lib/i18n";
-import { monitorTemplateInputsFromQuery, monitorTemplateQuery } from "../lib/monitor-template-link";
+import { monitorTemplateInputsFromQuery, monitorTemplateQuery, shareableUrl } from "../lib/monitor-template-link";
 
 const zh = () => typeof document !== "undefined" && document.documentElement.lang === "zh-CN";
 const text = (value: MonitorTemplateText) => (zh() ? value.zh : value.en) || value.en;
@@ -87,12 +87,10 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
   }, [templates, initialSearch]);
 
   async function copyLink() {
-    if (!detail) return;
+    if (!shareUrl) return;
     setCopied(false); setError("");
     try {
-      const query = monitorTemplateQuery(detail.id, detail.inputs, values as Record<string, string | number | boolean | undefined>);
-      const url = `${window.location.origin}${window.location.pathname}?${query}`;
-      await navigator.clipboard.writeText(url);
+      await navigator.clipboard.writeText(shareUrl);
       setCopied(true);
     } catch { setError(t("The link could not be copied. Copy the share link shown below.")); }
   }
@@ -106,17 +104,16 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
     } catch (e) { setError((e as Error).message); setBusy(false); }
   }
 
-  const hasSecret = detail?.inputs.some((input) => input.type === "secret") ?? false;
-  const shareUrl = detail && typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?${monitorTemplateQuery(detail.id, detail.inputs, values as Record<string, string | number | boolean | undefined>)}` : "";
+  const unsafeUrl = detail?.inputs.some(({ type, key }) => type === "url" && values[key] && !shareableUrl(values[key]));
+  const shareUrl = detail && !unsafeUrl && typeof window !== "undefined" ? `${window.location.origin}${window.location.pathname}?${monitorTemplateQuery(detail.id, detail.inputs, values as Record<string, string | number | boolean | undefined>)}` : "";
   return <Modal onClose={onClose} title={t("Monitor templates")} closeLabel={t("Close")} dismissable={!busy} backdropClose={false} style={{ maxWidth: 760 }} footer={
     <div className="mbtns">
       {detail && <button className="btn" disabled={busy} onClick={() => { setDetail(null); setValues({}); setError(""); setCopied(false); }}>{t("Back")}</button>}
-      {detail && <button className="btn" disabled={busy} onClick={copyLink}>{copied ? t("Copied") : t("Copy share link")}</button>}
+      {detail && <button className="btn" disabled={busy || !shareUrl} onClick={copyLink}>{copied ? t("Copied") : t("Copy share link")}</button>}
       {detail && <button className="btn primary" disabled={busy} onClick={prepare}>{busy ? t("Preparing…") : t("Review draft")}</button>}
       <button className="btn" disabled={busy} onClick={onClose}>{t("Close")}</button>
     </div>
   }>
-    <p className="muted" style={{ margin: 0 }}>{t("Templates expand into an editable draft. Nothing is created and no target is contacted until you save the monitor.")}</p>
     {error && <p className="err" role="alert">{error}</p>}
     {!detail && <>
       {templates === null && !error && <p className="muted">{t("Loading…")}</p>}
@@ -137,13 +134,12 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
       </div>
       {detail.inputs.map((input) => <InputField key={input.key} input={input} value={values[input.key]} disabled={busy} onChange={(value) => { setValues((current) => ({ ...current, [input.key]: value })); setCopied(false); }} />)}
       {detail.inputs.length === 0 && <p className="muted">{t("This template has no inputs.")}</p>}
-      <label className="fld">{t("Share link")}<input className="in mono" readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} /></label>
-      {hasSecret && <p className="muted">{t("Secret values are sent only to prepare and save the draft. They are never included in share links.")}</p>}
+      {unsafeUrl ? <p className="muted">{t("Share links require URLs without credentials, queries or fragments.")}</p> :
+        <label className="fld">{t("Share link")}<input className="in mono" readOnly value={shareUrl} onFocus={(e) => e.currentTarget.select()} /></label>}
       <details>
         <summary>{t("Template definition")}</summary>
         <pre className="mono" style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", fontSize: 12, background: "var(--surface-2)", padding: 12, borderRadius: 8 }}>{JSON.stringify(detail.monitor, null, 2)}</pre>
       </details>
-      <p className="muted">{t("The next step opens the standard monitor form with these values, so you can review and change every setting before creating it.")}</p>
     </>}
   </Modal>;
 }

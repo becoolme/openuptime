@@ -35,7 +35,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
     points: [
       { en: "The dashboard has a Templates picker with OpenUptime readiness and Spring Boot Actuator health examples.", zh: "控制台新增模板选择器，内置 OpenUptime 就绪检查和 Spring Boot Actuator 健康检查示例。" },
       { en: "REST and MCP expose the same read-only catalog and draft preparation; saving still uses the normal monitor creation permissions, limits and target validation.", zh: "REST 和 MCP 使用同一套只读目录与草稿准备接口；保存仍沿用正常的监控创建权限、套餐限制和目标校验。" },
-      { en: "Share links can carry non-secret input values, while secret inputs are never written into templates or links.", zh: "分享链接可携带非密钥输入值，密钥输入绝不会写入模板或链接。" },
+      { en: "Share links omit secret inputs and require URLs without credentials, queries or fragments.", zh: "分享链接不包含密钥输入，网址也不能包含凭据、查询参数或片段。" },
     ],
     link: { href: "/docs/monitor-templates", label: { en: "Read the monitor template guide", zh: "阅读监控模板指南" } },
   },

@@ -57,6 +57,16 @@ describe("monitor template catalog", () => {
     expect(withSecret.headers).toEqual({ Authorization: "Bearer fixture-token" });
   });
 
+  it("rejects unusable expanded headers without echoing credentials", () => {
+    const template = byId("spring-boot-actuator-health");
+    const error = messages(() => prepareTemplateDraft(template, { healthUrl: "https://example.com", accessToken: "fixture\r\nvalue" }));
+    expect(error).toMatch(/header/i);
+    expect(error).not.toContain("fixture");
+    const invalid = copy(template);
+    invalid.monitor.headers = { "Bad name": "{{accessToken}}" };
+    expect(messages(() => validateTemplateCatalog([invalid]))).toMatch(/header/i);
+  });
+
   it("requires missing inputs, including a required secret", () => {
     expect(problems(() => prepareTemplateDraft(byId("spring-boot-actuator-health"), {}))[0]).toMatchObject({ path: "inputs.healthUrl" });
     const template = copy(byId("spring-boot-actuator-health"));
