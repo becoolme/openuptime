@@ -40,6 +40,7 @@ const MATRIX = [
 
   ["GET", "/incidents", "member"],
   ["GET", "/incidents/:id", "member"],
+  ["GET", "/incidents/:id/investigation", "member"],
   ["POST", "/incidents", "member"],
   ["PATCH", "/incidents/:id", "member"],
   ["POST", "/incidents/:id/updates", "member"],
@@ -49,6 +50,8 @@ const MATRIX = [
 
   ["GET", "/channels", "member"],
   ["POST", "/channels", "manager"],
+  ["POST", "/channels/preview", "manager"],
+  ["POST", "/channels/:id/preview", "manager"],
   ["PATCH", "/channels/:id", "member"],
   ["POST", "/channels/:id/rotate-secret", "manager"],
   ["POST", "/channels/:id/test", "manager"],
@@ -84,6 +87,7 @@ const MATRIX = [
   ["GET", "/servers/:id", "member"],
   ["POST", "/servers/agent-key/rotate", "manager"],
   ["POST", "/servers/install", "manager"],
+  ["PUT", "/servers/:id/alert-rules", "member"],
   ["POST", "/servers/:id/mute", "manager"],
   ["DELETE", "/servers/:id/mute", "manager"],
   ["PATCH", "/servers/:id", "member"],

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { api, type Channel, type ServerAlerts } from "../lib/api";
+import { api, type Channel, type ServerAlerts, type ServerAlertMetric, type ServerResourceRule, type ServerResourceRuleInput } from "../lib/api";
 import { t } from "../lib/i18n";
 import { fmtDateTime } from "../lib/time";
 import { toast } from "@openuptime/ui/toast";
@@ -88,6 +88,136 @@ export function OfflineAlerts({ serverId, monitorId, alerts, onChange, footerMut
                 onChange={() => setChannelIds(on ? alerts.channelIds.filter((x) => x !== c.id) : [...alerts.channelIds, c.id])} />
             );
           })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type DraftRule = ServerResourceRuleInput & { key: string };
+const toDraft = (rules: ServerResourceRule[]): DraftRule[] => rules.map((r) => ({
+  key: r.id, metric: r.metric, mount: r.mount, threshold: r.threshold, consecutiveReports: r.consecutiveReports, recoveryReports: r.recoveryReports, channelIds: [...r.channelIds],
+}));
+const draftValid = (rules: DraftRule[]) => rules.every((r) =>
+  Number.isInteger(r.threshold) && r.threshold >= 1 && r.threshold <= 100
+  && Number.isInteger(r.consecutiveReports) && r.consecutiveReports >= 1 && r.consecutiveReports <= 20
+  && Number.isInteger(r.recoveryReports) && r.recoveryReports >= 1 && r.recoveryReports <= 20
+  && (r.metric !== "disk" || r.mount.length > 0));
+
+/**
+ * Optional CPU, memory and per-mount disk rules of one server. Each rule warns after its threshold is reached for the
+ * chosen number of consecutive reports, recovers after the configured low reports, and sends to its own channels.
+ */
+export function ResourceAlerts({ serverId, rules, disks, onChange }: {
+  serverId: string; rules: ServerResourceRule[]; disks: { mount: string }[]; onChange: (rules: ServerResourceRule[]) => void;
+}) {
+  const [channels, setChannels] = useState<Channel[] | null>(null);
+  const [draft, setDraft] = useState<DraftRule[]>(() => toDraft(rules));
+  const [dirty, setDirty] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [metric, setMetric] = useState<ServerAlertMetric>("cpu");
+  const [mount, setMount] = useState(disks[0]?.mount ?? "");
+  useEffect(() => { loadChannels().then(setChannels).catch(() => setChannels([])); }, []);
+  useEffect(() => { if (!dirty) setDraft(toDraft(rules)); }, [rules, dirty]);
+  useEffect(() => { if (!disks.some((d) => d.mount === mount)) setMount(disks[0]?.mount ?? ""); }, [disks, mount]);
+
+  const enabled = channels?.filter((c) => c.enabled) ?? [];
+  const keyOf = (r: Pick<ServerResourceRuleInput, "metric" | "mount">) => `${r.metric}:${r.mount}`;
+  const change = (next: DraftRule[]) => { setDraft(next); setDirty(true); };
+  const update = (index: number, patch: Partial<DraftRule>) => change(draft.map((r, i) => (i === index ? { ...r, ...patch } : r)));
+  const already = (m: string, target: string) => draft.some((r) => r.metric === m && r.mount === target);
+  const canAdd = metric === "cpu" || metric === "memory" ? !already(metric, "") : !!mount && !already("disk", mount);
+  const number = (value: string) => { const n = Number(value); return Number.isFinite(n) ? n : 0; };
+  const add = () => {
+    if (!canAdd) return;
+    change([...draft, { key: `new-${crypto.randomUUID()}`, metric, mount: metric === "disk" ? mount : "", threshold: 90, consecutiveReports: 3, recoveryReports: 2, channelIds: [] }]);
+  };
+  const valid = draftValid(draft);
+  async function save() {
+    if (busy || !valid) return;
+    setBusy(true);
+    try {
+      const r = await api.updateServerResourceRules(serverId, draft.map(({ key: _key, ...input }) => input));
+      setDraft(toDraft(r.rules));
+      setDirty(false);
+      onChange(r.rules);
+      toast(t("Saved"));
+    } catch (e) { toast((e as Error).message, "err"); }
+    finally { setBusy(false); }
+  }
+  const label = (r: Pick<ServerResourceRuleInput, "metric" | "mount">) =>
+    r.metric === "cpu" ? t("CPU") : r.metric === "memory" ? t("Memory") : `${t("Disk")} ${r.mount}`;
+  const reading = (r: DraftRule) => rules.find((saved) => keyOf(saved) === keyOf(r));
+
+  return (
+    <div className="srv-al srv-ra">
+      {draft.length === 0 && <p className="faint srv-al-note">{t("No usage rules yet. Add a limit to get a warning when it stays high.")}</p>}
+      {draft.map((r, i) => {
+        const saved = reading(r);
+        return (
+          <div className="srv-rule" key={r.key}>
+            <div className="srv-rule-h">
+              <b>{label(r)}</b>
+              {saved?.active && <span className="pill warn">{t("Warning active")}</span>}
+              <span className="faint mono">{t("Current reading")}: <b>{saved?.current == null ? "—" : `${saved.current.toFixed(1)}%`}</b></span>
+              <button type="button" className="btn sm" disabled={busy} onClick={() => change(draft.filter((_, j) => j !== i))}>{t("Remove rule")}</button>
+            </div>
+            <div className="srv-rule-grid">
+              <label className="fld"><span>{t("Threshold (%)")}</span>
+                <input className="in" type="number" min={1} max={100} step={1} value={r.threshold} onChange={(e) => update(i, { threshold: number(e.target.value) })} />
+              </label>
+              <label className="fld"><span>{t("Consecutive reports")}</span>
+                <input className="in" type="number" min={1} max={20} step={1} value={r.consecutiveReports} onChange={(e) => update(i, { consecutiveReports: number(e.target.value) })} />
+              </label>
+              <label className="fld"><span>{t("Recovery reports")}</span>
+                <input className="in" type="number" min={1} max={20} step={1} value={r.recoveryReports} onChange={(e) => update(i, { recoveryReports: number(e.target.value) })} />
+              </label>
+            </div>
+            <div className="fld srv-rule-ch">
+              <span>{t("Send to")} <span className="faint">({t("none selected = all channels")})</span></span>
+              {channels === null && <SkeletonLines widths={[180]} height={12} />}
+              {channels !== null && enabled.length === 0 && (
+                <small className="faint">{t("This project has no alert channels yet.")} <a href="/app/alerting">{t("Add a channel")}</a></small>
+              )}
+              {enabled.length > 0 && (
+                <div className="srv-chks">
+                  {enabled.map((c) => {
+                    const on = r.channelIds.includes(c.id);
+                    return (
+                      <label key={c.id} className="srv-chk">
+                        <input type="checkbox" checked={on} disabled={busy}
+                          onChange={() => update(i, { channelIds: on ? r.channelIds.filter((x) => x !== c.id) : [...r.channelIds, c.id] })} />
+                        <span>{c.name}</span><small>{c.type}</small>
+                      </label>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })}
+      <div className="srv-rule-add">
+        <label className="fld"><span>{t("Resource")}</span>
+          <select className="in" value={metric} onChange={(e) => setMetric(e.target.value as ServerAlertMetric)}>
+            <option value="cpu">{t("CPU")}</option>
+            <option value="memory">{t("Memory")}</option>
+            <option value="disk" disabled={!disks.length}>{t("Disk")}</option>
+          </select>
+        </label>
+        {metric === "disk" && (
+          <label className="fld"><span>{t("Disk mount")}</span>
+            <select className="in" value={mount} onChange={(e) => setMount(e.target.value)}>
+              {disks.map((d) => <option key={d.mount} value={d.mount}>{d.mount}</option>)}
+            </select>
+          </label>
+        )}
+        <button type="button" className="btn" disabled={busy || !canAdd} onClick={add}>{t("Add rule")}</button>
+      </div>
+      {dirty && (
+        <div className="srv-rule-actions">
+          <button type="button" className="btn primary" disabled={busy || !valid} onClick={save}>{busy ? t("Saving…") : t("Save rules")}</button>
+          <button type="button" className="btn" disabled={busy} onClick={() => { setDraft(toDraft(rules)); setDirty(false); }}>{t("Cancel")}</button>
         </div>
       )}
     </div>
