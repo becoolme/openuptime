@@ -2,13 +2,14 @@ import { mcpConfigSchema, mcpToolsSchema } from "../../api/src/mcp-config";
 import { HTTP_METHODS, HTTP_REQUEST_CAPABILITY, requestBodyProblem } from "../../api/src/http-request";
 import { runCheck, type CheckInput } from "../../api/src/checker";
 import { BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, changePathsSchema, fieldConfigProblem } from "../../api/src/field-changes";
-import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, jsonAssertionsSchema } from "../../api/src/json-assert";
+import { JSON_ASSERT_CAPABILITY, JSON_ASSERT_V2_CAPABILITY, JSON_ASSERT_V3_CAPABILITY, jsonAssertionsSchema } from "../../api/src/json-assert";
 import { KEYWORD_MODES, KEYWORD_REGEX_CAPABILITY, keywordProblem, MAX_KEYWORD_LENGTH } from "../../api/src/keyword";
 import { API_FLOW_CAPABILITY, apiFlowSchema } from "../../api/src/api-flow";
 import { targetProblem } from "../../api/src/netguard";
 import { parseStatusSpec, STATUS_SPEC_CAPABILITY } from "../../api/src/status-spec";
 import { ICMP_PING_CAPABILITY, pingAvailable } from "../../api/src/ping";
 import { ENVELOPE_HEADER, MAX_SKEW_SEC, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, probeHeadersPlausible, verifyProbe, verifyProbeEnvelope } from "../../api/src/probe-protocol";
+import { HTTP_RESPONSE_PREVIEW_CAPABILITY } from "../../api/src/response-preview";
 import { metrics } from "@openuptime/kit/metrics";
 import { PROBE_VERSION } from "./version";
 
@@ -60,7 +61,7 @@ const json = (status: number, body: unknown) => new Response(JSON.stringify(body
 export async function probeCapabilities(): Promise<string[]> {
   return [
     BODY_CHANGES_CAPABILITY, FIELD_CHANGES_CAPABILITY, HTTP_REQUEST_CAPABILITY, MCP_MONITOR_CAPABILITY, JSON_ASSERT_CAPABILITY,
-    JSON_ASSERT_V2_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY,
+    JSON_ASSERT_V2_CAPABILITY, JSON_ASSERT_V3_CAPABILITY, STATUS_SPEC_CAPABILITY, KEYWORD_REGEX_CAPABILITY, API_FLOW_CAPABILITY, HTTP_RESPONSE_PREVIEW_CAPABILITY,
     ...(await pingAvailable() ? [ICMP_PING_CAPABILITY] : []),
   ];
 }
@@ -98,6 +99,8 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
   if (typeof headers !== "object" || Array.isArray(headers) || headers === null) return { error: "headers must be an object" };
   const entries = Object.entries(headers as Record<string, unknown>);
   if (entries.length > 50 || entries.some(([k, v]) => typeof v !== "string" || k.length > 100 || v.length > (o.type === "mcp" && k.toLowerCase() === "authorization" ? 8200 : 2000))) return { error: "headers are not acceptable" };
+  const captureResponse = o.captureResponse ?? false;
+  if (typeof captureResponse !== "boolean" || (captureResponse && o.type !== "http")) return { error: "captureResponse must be a boolean for an HTTP check" };
   const wsMessage = o.wsMessage ?? null;
   if (wsMessage !== null && (typeof wsMessage !== "string" || wsMessage.length > 2000)) return { error: "wsMessage must be a string" };
   const changePaths = changePathsSchema.safeParse(o.changePaths ?? []);
@@ -119,6 +122,7 @@ export function parseCheck(raw: unknown): { input: CheckInput } | { error: strin
       type: o.type, target: o.target, method, expectedStatus: expectedStatus as number, acceptedStatuses: acceptedStatuses as string | null, timeoutMs: timeoutMs as number,
       keyword: keyword as string | null, keywordMode, expectedLocation: expectedLocation as string | null, headers: Object.fromEntries(entries) as Record<string, string>,
       wsMessage: wsMessage as string | null, requestBody, jsonAssertions: jsonAssertions.data, changePaths: changePaths.data,
+      ...(captureResponse ? { captureResponse: true } : {}),
       ...(apiFlow?.success ? { apiFlow: apiFlow.data } : {}),
       ...(mcpConfig?.success ? { mcpConfig: mcpConfig.data } : {}),
       ...(mcpBaseline?.success ? { mcpBaseline: mcpBaseline.data } : {}),

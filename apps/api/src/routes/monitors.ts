@@ -1,6 +1,6 @@
 import { zValidator } from "@hono/zod-validator";
 import type { Repo, McpConfig } from "@openuptime/repo";
-import { Hono, type Context } from "hono";
+import { Hono, type Context, type Next } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
 import type { AppEnv } from "../env";
@@ -8,6 +8,8 @@ import { ALL_PROJECTS, cookieValue, isManager, listedProjects, requireManager, u
 import { creditCost, type Plan } from "../entitlements";
 import { targetProblem } from "../netguard";
 import { MASK, maskHeaders, restoreHeaders, sameJson } from "../secrets";
+import { redactText, secretsOf } from "../diagnosis";
+import { responsePreviewOf } from "../response-preview";
 import { checkOne, nextAfter } from "../scheduler";
 import { isRegionConfigured, outboundRegion, regionConfiguredFor, runInRegion, usesOnlyPrivateRegions } from "../probes";
 import { AUTO, PROBE_TYPES, REGION_ID } from "../regions";
@@ -31,6 +33,25 @@ const bulkBody = z.object({
   action: z.enum(["pause", "resume", "delete", "add_channels", "remove_channels"]).describe("pause and resume act like pause_monitor/resume_monitor; delete needs an owner or admin; add_channels and remove_channels change which alert channels each monitor uses."),
   channelIds: z.array(z.string().uuid()).max(50).default([]).describe("Alert-channel UUIDs for add_channels and remove_channels."),
 });
+
+const httpPreviewSchema = z.object({
+  monitorId: z.string().uuid().optional().describe("Existing HTTP monitor being edited; masked headers refer to its stored values."),
+  target: fields.target.describe("Absolute http(s) URL to GET once."),
+  headers: fields.headers.default({}),
+  timeoutMs: fields.timeoutMs.default(10000),
+  expectedStatus: fields.expectedStatus.default(200),
+  acceptedStatuses: fields.acceptedStatuses.default(null),
+  expectedLocation: fields.expectedLocation.default(null),
+  keyword: fields.keyword.default(null),
+  keywordMode: fields.keywordMode.default("contains"),
+  jsonAssertions: fields.jsonAssertions.default([]),
+  region: z.string().regex(REGION_ID).default(AUTO).describe("Region to run the single GET from; auto uses this deployment."),
+}).strict();
+
+async function noStore(c: Context<AppEnv>, next: Next) {
+  c.header("cache-control", "no-store");
+  await next();
+}
 
 const IMPORT_MAX = 500;
 export const sourceSchema = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._:-]+$/);
@@ -458,6 +479,64 @@ export const monitors = new Hono<AppEnv>()
       outcome = run.outcome;
     } else outcome = await mcpCheck(prepared.input);
     return c.json(addOAuthTiming(outcome, prepared.elapsedMs));
+  })
+  .post("/http/preview", noStore, bodyLimit({ maxSize: 128 * 1024 }), zValidator("json", httpPreviewSchema), async (c) => {
+    const v = c.req.valid("json"), repo = c.get("repo");
+    if (v.keyword) {
+      const invalid = keywordProblem(v.keyword, v.keywordMode);
+      if (invalid) return c.json({ error: invalid }, 400);
+    }
+    const stored = v.monitorId ? await repo.getMonitor(c.get("orgId"), v.monitorId, c.get("projectScope")) : null;
+    if (v.monitorId && (!stored || stored.type !== "http")) return c.json({ error: "Not found" }, 404);
+    const projectId = stored?.projectId ?? c.get("projectId");
+    const blocked = await refuseTarget(c, "http", v.target, [v.region], projectId);
+    if (blocked) return blocked;
+    const badRegion = await regionProblem(c, "http", [v.region], "GET", false, projectId);
+    if (badRegion) return badRegion;
+
+    const headers = stored ? restoreHeaders(v.headers, stored.headers) : v.headers;
+    const retainsStored = stored ? Object.entries(stored.headers).some(([key, value]) => headers[key] === value) : false;
+    if (retainsStored && !(await isManager(c))) {
+      return c.json({ error: "Only workspace owners and admins can preview a request that keeps stored headers", code: "protected_request_headers" }, 403);
+    }
+    // a preview makes an outbound request at the caller's choosing, in the same allowance as a manual spot check
+    if (!(await repo.withinLimit(`manualcheck:${c.get("userId")}`, 20, 600))) {
+      return c.json({ error: "Too many manual checks, try again in a few minutes" }, 429);
+    }
+    const cost = 1;
+    const entitlements = c.get("entitlements");
+    const balance = await entitlements.creditBalance(c.get("orgId")).catch(() => null);
+    if (balance && balance.limit - balance.used < cost) {
+      return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
+    }
+    const input = {
+      type: "http" as const, target: v.target, method: "GET", requestBody: null,
+      expectedStatus: v.expectedStatus, acceptedStatuses: v.acceptedStatuses, expectedLocation: v.expectedLocation,
+      timeoutMs: v.timeoutMs, keyword: v.keyword, keywordMode: v.keywordMode,
+      jsonAssertions: v.jsonAssertions, changePaths: [], apiFlow: null,
+      captureResponse: true, headers,
+    };
+    const run = await runInRegion(v.region, input, repo, {
+      organizationId: stored?.organizationId ?? c.get("orgId"), projectId, monitorId: null,
+    });
+    // an unreachable region attempted no check, so it is not charged
+    if ("unreachable" in run) return c.json({ error: run.unreachable, code: "probe_unreachable", region: v.region }, 502);
+    if ((await entitlements.spendCredits(c.get("orgId"), cost)) < cost) {
+      return c.json({ error: "No credits left this period", code: "credits_exhausted" }, 402);
+    }
+    const secrets = secretsOf(v.target, headers);
+    const preview = run.outcome.responsePreview;
+    const cleanPreview = preview ? responsePreviewOf(preview.body, secrets) : undefined;
+    return c.json({
+      ok: true, region: v.region,
+      result: {
+        ok: run.outcome.ok,
+        ...(typeof run.outcome.statusCode === "number" ? { statusCode: run.outcome.statusCode } : {}),
+        ...(typeof run.outcome.latencyMs === "number" ? { latencyMs: run.outcome.latencyMs } : {}),
+        ...(run.outcome.error ? { error: redactText(run.outcome.error, secrets).slice(0, 500) } : {}),
+        ...(preview && cleanPreview ? { responsePreview: { body: cleanPreview.body, truncated: cleanPreview.truncated || preview.truncated } } : {}),
+      },
+    });
   })
   // JSON backup of this project's monitors; feed it back to POST /import (here or in another workspace)
   .get("/export", async (c) => {

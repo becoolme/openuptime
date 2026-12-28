@@ -88,7 +88,7 @@ export type McpConfig = {
  * contains strict about the JSON type (absent or "any" keeps the loose text match); `status` limits the check to responses
  * whose status matches that list (absent means every status the monitor accepts).
  */
-export type JsonAssertion = { path: string; op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than"; value: string; type?: "any" | "string" | "number" | "boolean"; status?: string };
+export type JsonAssertion = { path: string; op: "equals" | "not_equals" | "contains" | "exists" | "not_exists" | "greater_than" | "less_than"; value: string; type?: "any" | "string" | "number" | "boolean" | "null"; status?: string };
 export type McpToolSchema = { name: string; inputSchema: Record<string, unknown>; outputSchema?: Record<string, unknown>; description?: string; annotations?: Record<string, unknown> };
 export type McpDrift = { severity: "breaking" | "warning" | "info"; kind: string; tool: string; path?: string; message: string };
 /** Bounded diagnostics, never raw tool results or server error messages. */
@@ -1100,7 +1100,10 @@ export interface EnrolledProbe {
 }
 export type NewEnrolledProbe = Pick<EnrolledProbe, "organizationId" | "projectId" | "name" | "region" | "tokenHint"> & { tokenHash: string };
 export type ProbeJobState = "pending" | "leased" | "completed" | "expired" | "cancelled";
-/** The bounded outcome a probe may submit for a job; never carries raw response bodies or credentials beyond diagnostics. */
+/**
+ * The bounded outcome a probe may submit for a job; it never carries raw response bodies or credentials beyond
+ * diagnostics, except for the small redacted preview explicitly requested by a one-shot HTTP response test.
+ */
 export type ProbeJobOutcome = {
   ok: boolean;
   statusCode?: number;
@@ -1111,6 +1114,7 @@ export type ProbeJobOutcome = {
   diagnosis?: CheckDiagnosis;
   steps?: ApiStepResult[];
   fieldValues?: Record<string, FieldValue>;
+  responsePreview?: { body: string; truncated: boolean };
 };
 export interface ProbeJob {
   id: string;

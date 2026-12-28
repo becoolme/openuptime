@@ -80,8 +80,8 @@ export function redactText(text: string, secrets: string[] = []): string {
     .replace(/("([^"\\]{0,60})"\s*:\s*)"(?:[^"\\]|\\.)*"/g, (all, head: string, key: string) => (SECRET_NAME.test(key) ? `${head}"${R}"` : all))
     // secret=value / secret: value in forms, query strings and header-like lines
     .replace(/\b([A-Za-z0-9_.-]{0,40})(\s*[=:]\s*)([^\s&;,"'<>]{1,})/g, (all, key: string, sep: string) => (SECRET_NAME.test(key) ? `${key}${sep}${R}` : all))
-    // email addresses
-    .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, "[email]")
+    // email addresses; the length caps keep a long non-match linear instead of backtracking through the whole input at every position
+    .replace(/[A-Za-z0-9._%+-]{1,254}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,}/g, "[email]")
     // long opaque strings: keys, hashes and tokens without a name
     .replace(/[A-Za-z0-9_+/=-]{40,}/g, R);
   return out;
