@@ -296,5 +296,33 @@ export const migrations = [
       "CREATE UNIQUE INDEX `server_metric_report_idx` ON `server_metric` (`server_id`,`report_id`) WHERE \"server_metric\".\"report_id\" is not null;",
       "UPDATE monitor SET change_history_since = cast(unixepoch('subsec') * 1000 as integer) WHERE change_baseline IS NOT NULL;"
     ]
+  },
+  {
+    "tag": "0003_skinny_mimic",
+    "statements": [
+      "CREATE TABLE `alert_group` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`organization_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`channel_id` text NOT NULL,\n\t`group_key` text NOT NULL,\n\t`label` text DEFAULT '' NOT NULL,\n\t`status` text DEFAULT 'active' NOT NULL,\n\t`cycle` integer DEFAULT 1 NOT NULL,\n\t`update_interval_min` integer DEFAULT 5 NOT NULL,\n\t`repeat_interval_min` integer,\n\t`started_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\t`last_sent_at` integer,\n\t`next_update_at` integer,\n\t`next_repeat_at` integer,\n\t`closed_at` integer,\n\t`created_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\t`updated_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\tFOREIGN KEY (`organization_id`) REFERENCES `organization`(`id`) ON UPDATE no action ON DELETE cascade,\n\tFOREIGN KEY (`organization_id`,`project_id`) REFERENCES `project`(`organization_id`,`id`) ON UPDATE no action ON DELETE cascade\n);",
+      "CREATE UNIQUE INDEX `alert_group_destination_idx` ON `alert_group` (`organization_id`,`project_id`,`channel_id`,`group_key`);",
+      "CREATE INDEX `alert_group_due_idx` ON `alert_group` (`status`,`next_update_at`,`next_repeat_at`);",
+      "CREATE TABLE `alert_group_member` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`group_id` text NOT NULL,\n\t`incident_id` text NOT NULL,\n\t`monitor_id` text,\n\t`monitor_name` text NOT NULL,\n\t`incident_title` text NOT NULL,\n\t`cycle` integer DEFAULT 1 NOT NULL,\n\t`active` integer DEFAULT true NOT NULL,\n\t`notified_active` integer DEFAULT false NOT NULL,\n\t`first_delivery_id` text,\n\t`created_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\t`updated_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\tFOREIGN KEY (`group_id`) REFERENCES `alert_group`(`id`) ON UPDATE no action ON DELETE cascade\n);",
+      "CREATE UNIQUE INDEX `alert_group_member_incident_idx` ON `alert_group_member` (`group_id`,`incident_id`);",
+      "CREATE INDEX `alert_group_member_cycle_idx` ON `alert_group_member` (`group_id`,`cycle`);",
+      "CREATE TABLE `inbound_alert` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`organization_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`integration_id` text NOT NULL,\n\t`source` text NOT NULL,\n\t`identity` text NOT NULL,\n\t`state` text NOT NULL,\n\t`starts_at` integer NOT NULL,\n\t`ends_at` integer,\n\t`summary` text DEFAULT '' NOT NULL,\n\t`labels` text DEFAULT '{}' NOT NULL,\n\t`last_event_at` integer NOT NULL,\n\t`incident_id` text,\n\t`opening_suppressed` integer DEFAULT false NOT NULL,\n\t`created_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\t`updated_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\tFOREIGN KEY (`organization_id`) REFERENCES `organization`(`id`) ON UPDATE no action ON DELETE cascade,\n\tFOREIGN KEY (`integration_id`) REFERENCES `inbound_integration`(`id`) ON UPDATE no action ON DELETE cascade,\n\tFOREIGN KEY (`incident_id`) REFERENCES `incident`(`id`) ON UPDATE no action ON DELETE set null,\n\tFOREIGN KEY (`organization_id`,`project_id`) REFERENCES `project`(`organization_id`,`id`) ON UPDATE no action ON DELETE cascade\n);",
+      "CREATE UNIQUE INDEX `inbound_alert_identity_idx` ON `inbound_alert` (`integration_id`,`identity`);",
+      "CREATE INDEX `inbound_alert_org_project_idx` ON `inbound_alert` (`organization_id`,`project_id`);",
+      "CREATE INDEX `inbound_alert_incident_idx` ON `inbound_alert` (`incident_id`);",
+      "CREATE TABLE `inbound_integration` (\n\t`id` text PRIMARY KEY NOT NULL,\n\t`organization_id` text NOT NULL,\n\t`project_id` text NOT NULL,\n\t`name` text NOT NULL,\n\t`source` text NOT NULL,\n\t`channel_ids` text DEFAULT '[]' NOT NULL,\n\t`token_hash` text NOT NULL,\n\t`token_hint` text DEFAULT '' NOT NULL,\n\t`enabled` integer DEFAULT true NOT NULL,\n\t`revoked_at` integer,\n\t`last_event_at` integer,\n\t`created_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\t`updated_at` integer DEFAULT (cast(unixepoch('subsec') * 1000 as integer)) NOT NULL,\n\tFOREIGN KEY (`organization_id`) REFERENCES `organization`(`id`) ON UPDATE no action ON DELETE cascade,\n\tFOREIGN KEY (`organization_id`,`project_id`) REFERENCES `project`(`organization_id`,`id`) ON UPDATE no action ON DELETE cascade\n);",
+      "CREATE UNIQUE INDEX `inbound_integration_token_hash_idx` ON `inbound_integration` (`token_hash`);",
+      "CREATE INDEX `inbound_integration_org_project_idx` ON `inbound_integration` (`organization_id`,`project_id`);",
+      "ALTER TABLE `alert_delivery` ADD `group_message` text;",
+      "ALTER TABLE `alert_delivery` ADD `grouped_incidents` text;",
+      "ALTER TABLE `project` ADD `grouping_mode` text DEFAULT 'off' NOT NULL;",
+      "ALTER TABLE `project` ADD `grouping_tag` text;",
+      "ALTER TABLE `project` ADD `grouping_update_min` integer DEFAULT 5 NOT NULL;",
+      "ALTER TABLE `project` ADD `grouping_repeat_min` integer;",
+      "ALTER TABLE `workspace_setting` ADD `grouping_mode` text DEFAULT 'off' NOT NULL;",
+      "ALTER TABLE `workspace_setting` ADD `grouping_tag` text;",
+      "ALTER TABLE `workspace_setting` ADD `grouping_update_min` integer DEFAULT 5 NOT NULL;",
+      "ALTER TABLE `workspace_setting` ADD `grouping_repeat_min` integer;"
+    ]
   }
 ] as const;

@@ -1,6 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import { type AnySQLiteColumn, sqliteTable, integer, real, text, index, uniqueIndex, primaryKey, foreignKey, check } from "drizzle-orm/sqlite-core";
-import type { ApiFlow, RedactedFieldChange, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, InboundSource, RedactedFieldChange, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = (name: string) => text(name, { enum: ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"] });
@@ -24,6 +24,11 @@ export const project = sqliteTable(
     reminderEmail: integer("reminder_email", { mode: "boolean" }).notNull().default(false),
     /** Ordered escalation steps: [{ channelIds, escalateAfterMin }], minutes counted from the start of the incident. */
     escalation: text("escalation", { mode: "json" }).$type<{ channelIds: string[]; escalateAfterMin: number }[]>().notNull().default([]),
+    /** Chat alert grouping, its monitor tag, and the minutes between updates and repeats (null = off). */
+    groupingMode: text("grouping_mode").$type<AlertGroupingMode>().notNull().default("off"),
+    groupingTag: text("grouping_tag"),
+    groupingUpdateMin: integer("grouping_update_min").notNull().default(5),
+    groupingRepeatMin: integer("grouping_repeat_min"),
     /** true = the three settings above apply; false = the project follows the workspace default in workspace_setting. */
     alertingCustom: integer("alerting_custom", { mode: "boolean" }).notNull().default(false),
     /** Last incident number handed out in this project; bumped atomically when an incident is created. */
@@ -317,6 +322,10 @@ export const alertDelivery = sqliteTable(
     attempts: integer("attempts").notNull().default(1),
     /** set while a failed incident alert is waiting for another attempt */
     nextAttemptAt: integer("next_attempt_at", { mode: "timestamp_ms" }),
+    /** Preformatted grouped chat summary, kept so retries send the same text. */
+    groupMessage: text("group_message"),
+    /** Incidents a grouped summary covered, shown in the delivery log. */
+    groupedIncidents: text("grouped_incidents", { mode: "json" }).$type<GroupedIncident[]>(),
     createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
   },
   (t) => [foreignKey({ name: "alert_delivery_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"), index("alert_delivery_org_time_idx").on(t.organizationId, t.createdAt), index("alert_delivery_retry_idx").on(t.nextAttemptAt), index("alert_delivery_status_idx").on(t.status, t.claimedAt), index("alert_delivery_incident_idx").on(t.incidentId)],
@@ -359,6 +368,10 @@ export const workspaceSetting = sqliteTable("workspace_setting", {
   reminderEmail: integer("reminder_email", { mode: "boolean" }).notNull().default(false),
   /** Only workspace-wide channels: the default applies to every project. */
   escalation: text("escalation", { mode: "json" }).$type<{ channelIds: string[]; escalateAfterMin: number }[]>().notNull().default([]),
+  groupingMode: text("grouping_mode").$type<AlertGroupingMode>().notNull().default("off"),
+  groupingTag: text("grouping_tag"),
+  groupingUpdateMin: integer("grouping_update_min").notNull().default(5),
+  groupingRepeatMin: integer("grouping_repeat_min"),
 });
 
 /** While a window is active, monitors it covers keep being checked but open no incidents and send no alerts. */
@@ -688,6 +701,123 @@ export const probeJob = sqliteTable(
     index("probe_job_claim_idx").on(t.probeId, t.state, t.leaseUntil),
     index("probe_job_expiry_idx").on(t.expiresAt),
     foreignKey({ name: "probe_job_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** A project-scoped inbound alert source. Its credential is stored only as a SHA-256 hash and can be rotated or revoked. */
+export const inboundIntegration = sqliteTable(
+  "inbound_integration",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: projectRef().notNull(),
+    name: text("name").notNull(),
+    /** Which webhook format this credential accepts; a token never authorizes another source. */
+    source: text("source").$type<InboundSource>().notNull(),
+    /** Channels selected by an operator; a payload cannot add or change them. */
+    channelIds: text("channel_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    tokenHash: text("token_hash").notNull(),
+    /** A short non-secret hint so operators can tell credentials apart without viewing them. */
+    tokenHint: text("token_hint").notNull().default(""),
+    enabled: integer("enabled", { mode: "boolean" }).notNull().default(true),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    lastEventAt: integer("last_event_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+  },
+  (t) => [
+    uniqueIndex("inbound_integration_token_hash_idx").on(t.tokenHash),
+    index("inbound_integration_org_project_idx").on(t.organizationId, t.projectId),
+    foreignKey({ name: "inbound_integration_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Current state of one external alert identity, linked to the internal incident of its latest occurrence. */
+export const inboundAlert = sqliteTable(
+  "inbound_alert",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: projectRef().notNull(),
+    integrationId: text("integration_id").notNull().references(() => inboundIntegration.id, { onDelete: "cascade" }),
+    source: text("source").$type<InboundSource>().notNull(),
+    identity: text("identity").notNull(),
+    state: text("state").$type<"firing" | "resolved">().notNull(),
+    startsAt: integer("starts_at", { mode: "timestamp_ms" }).notNull(),
+    endsAt: integer("ends_at", { mode: "timestamp_ms" }),
+    summary: text("summary").notNull().default(""),
+    labels: text("labels", { mode: "json" }).$type<Record<string, string>>().notNull().default({}),
+    lastEventAt: integer("last_event_at", { mode: "timestamp_ms" }).notNull(),
+    /** The internal incident of the latest fired occurrence, kept for inspection and delivery retries. */
+    incidentId: text("incident_id").references(() => incident.id, { onDelete: "set null" }),
+    /** Maintenance held back the opening of the current occurrence: the first repeat after the window sends it. */
+    openingSuppressed: integer("opening_suppressed", { mode: "boolean" }).notNull().default(false),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+  },
+  (t) => [
+    uniqueIndex("inbound_alert_identity_idx").on(t.integrationId, t.identity),
+    index("inbound_alert_org_project_idx").on(t.organizationId, t.projectId),
+    index("inbound_alert_incident_idx").on(t.incidentId),
+    foreignKey({ name: "inbound_alert_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** One active (or recently closed) grouped alert per project, grouping key and destination channel. */
+export const alertGroup = sqliteTable(
+  "alert_group",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: text("project_id").notNull(),
+    channelId: text("channel_id").notNull(),
+    /** "project" or "tag:<name>": groups never cross projects or destinations. */
+    groupKey: text("group_key").notNull(),
+    /** Human label shown in summaries (project name or tag). */
+    label: text("label").notNull().default(""),
+    status: text("status").$type<"active" | "resolved">().notNull().default("active"),
+    /** Incremented whenever a closed group starts a new failure cycle. */
+    cycle: integer("cycle").notNull().default(1),
+    updateIntervalMin: integer("update_interval_min").notNull().default(5),
+    repeatIntervalMin: integer("repeat_interval_min"),
+    startedAt: integer("started_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    lastSentAt: integer("last_sent_at", { mode: "timestamp_ms" }),
+    nextUpdateAt: integer("next_update_at", { mode: "timestamp_ms" }),
+    nextRepeatAt: integer("next_repeat_at", { mode: "timestamp_ms" }),
+    closedAt: integer("closed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+  },
+  (t) => [
+    uniqueIndex("alert_group_destination_idx").on(t.organizationId, t.projectId, t.channelId, t.groupKey),
+    index("alert_group_due_idx").on(t.status, t.nextUpdateAt, t.nextRepeatAt),
+    foreignKey({ name: "alert_group_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Incidents an alert group includes in its current cycle, and whether the last message reported them active. */
+export const alertGroupMember = sqliteTable(
+  "alert_group_member",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    groupId: text("group_id").notNull().references(() => alertGroup.id, { onDelete: "cascade" }),
+    incidentId: text("incident_id").notNull(),
+    monitorId: text("monitor_id"),
+    monitorName: text("monitor_name").notNull(),
+    incidentTitle: text("incident_title").notNull(),
+    cycle: integer("cycle").notNull().default(1),
+    /** currently failing as far as the latest event says */
+    active: integer("active", { mode: "boolean" }).notNull().default(true),
+    /** active state the last sent first alert or summary reported */
+    notifiedActive: integer("notified_active", { mode: "boolean" }).notNull().default(false),
+    /** Immediate delivery row for the first failure of a cycle, reused by routing retries. */
+    firstDeliveryId: text("first_delivery_id"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+  },
+  (t) => [
+    uniqueIndex("alert_group_member_incident_idx").on(t.groupId, t.incidentId),
+    index("alert_group_member_cycle_idx").on(t.groupId, t.cycle),
   ],
 );
 

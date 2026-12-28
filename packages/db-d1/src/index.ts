@@ -14,6 +14,8 @@ import { cacheRepo } from "./cache";
 import { probeRepo } from "./probes";
 import { investigationRepo } from "./investigation";
 import { inventoryRepo } from "./inventories";
+import { alertGroupRepo } from "./alert-groups";
+import { inboundRepo } from "./inbound";
 import { migrate } from "./migrate";
 import * as schema from "./schema";
 
@@ -23,7 +25,7 @@ export * as schema from "./schema";
 export * from "drizzle-orm";
 
 export function createRepo(db: Db): Repo {
-  const repo: Repo = { ...baseRepo(db), ...defaultChannelRepo(db), ...falseAlarmRepo(db), ...writeRepo(db), ...readRepo(db), ...historyRepo(db), ...incidentRepo(db), ...maintenanceRepo(db), ...cacheRepo(db), ...probeRepo(db), ...investigationRepo(db), ...inventoryRepo(db), ...mcpRepo(db, () => repo) };
+  const repo: Repo = { ...baseRepo(db), ...defaultChannelRepo(db), ...falseAlarmRepo(db), ...writeRepo(db), ...readRepo(db), ...historyRepo(db), ...incidentRepo(db), ...maintenanceRepo(db), ...cacheRepo(db), ...probeRepo(db), ...investigationRepo(db), ...inventoryRepo(db), ...alertGroupRepo(db), ...inboundRepo(db), ...mcpRepo(db, () => repo) };
   return repo;
 }
 

@@ -390,11 +390,11 @@ it("inherits workspace alert rules and stores browser subscription keys", async 
   const id = "defaults-browser";
   await test.db.insert(s.organization).values({ id, name: id, slug: id, createdAt: new Date() });
   const p = await test.repo.createProject(id, "Default rules");
-  await test.repo.saveDefaultAlerting(id, { reminderIntervalMin: 5, reminderEmail: true, escalation: [] });
-  expect(await test.repo.getProjectAlerting(id, p.id)).toEqual({ reminderIntervalMin: 5, reminderEmail: true, escalation: [], custom: false });
-  await test.repo.saveProjectAlerting(id, p.id, { reminderIntervalMin: 10, reminderEmail: false, escalation: [] });
+  await test.repo.saveDefaultAlerting(id, { reminderIntervalMin: 5, reminderEmail: true, escalation: [], groupingMode: "off" as const, groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null });
+  expect(await test.repo.getProjectAlerting(id, p.id)).toEqual({ reminderIntervalMin: 5, reminderEmail: true, escalation: [], groupingMode: "off" as const, groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null, custom: false });
+  await test.repo.saveProjectAlerting(id, p.id, { reminderIntervalMin: 10, reminderEmail: false, escalation: [], groupingMode: "off" as const, groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null });
   expect((await test.repo.getProjectAlerting(id, p.id))?.custom).toBe(true);
-  await test.repo.saveProjectAlerting(id, p.id, { reminderIntervalMin: null, reminderEmail: false, escalation: [], custom: false });
+  await test.repo.saveProjectAlerting(id, p.id, { reminderIntervalMin: null, reminderEmail: false, escalation: [], groupingMode: "off" as const, groupingTag: null, groupingUpdateMin: 5, groupingRepeatMin: null, custom: false });
   expect((await test.repo.getProjectAlerting(id, p.id))?.reminderIntervalMin).toBe(5);
   await test.db.insert(s.user).values({ id: "browser-fixture", name: "Browser", email: "browser@example.test", emailVerified: true });
   const device = await test.repo.upsertPushDevice("browser-fixture", { platform: "web", token: "https://push.example.test/fixture", environment: "production", p256dh: "fixture-public-key", auth: "fixture-auth" });

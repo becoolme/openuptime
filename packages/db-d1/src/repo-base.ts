@@ -14,7 +14,7 @@ import {
   type Scope,
 } from "@openuptime/repo";
 import { log } from "@openuptime/kit/logger";
-import { and, asc, count, desc, eq, gt, gte, isNotNull, isNull, lt, lte, ne, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, gte, isNotNull, isNull, lt, lte, ne, or, sql, getTableColumns, type SQL, type SQLWrapper } from "drizzle-orm";
 import { type Db, inArray, notInArray, batch, clock, insertWhere, decode } from "./client";
 import { defaultChannelRepo } from "./default-channels";
 import { ensureDefaultProject } from "./writes";
@@ -22,12 +22,19 @@ import * as schema from "./schema";
 import { recordHeartbeatObservation, recordObservation, timeCoverage } from "./coverage";
 
 import { serverRepo } from "./servers";
+import { alertGroupDue, retireAlertGroups } from "./alert-groups";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** `col in (scope)` for a limited API key, nothing otherwise; spread into `and(...)`. */
-type AlertingRow = { reminderIntervalMin: number | null; reminderEmail: boolean; escalation: { channelIds: string[]; escalateAfterMin: number }[] };
-const pickAlerting = (r: AlertingRow): ProjectAlerting => ({ reminderIntervalMin: r.reminderIntervalMin, reminderEmail: r.reminderEmail, escalation: r.escalation });
+type AlertingRow = {
+  reminderIntervalMin: number | null; reminderEmail: boolean; escalation: { channelIds: string[]; escalateAfterMin: number }[];
+  groupingMode: ProjectAlerting["groupingMode"]; groupingTag: string | null; groupingUpdateMin: number; groupingRepeatMin: number | null;
+};
+const pickAlerting = (r: AlertingRow): ProjectAlerting => ({
+  reminderIntervalMin: r.reminderIntervalMin, reminderEmail: r.reminderEmail, escalation: r.escalation,
+  groupingMode: r.groupingMode, groupingTag: r.groupingTag, groupingUpdateMin: r.groupingUpdateMin, groupingRepeatMin: r.groupingRepeatMin,
+});
 /** The repeat and escalation rules in force for a project: its own, or else the workspace default (no row = none). */
 const alertingOf = (p: AlertingRow & { alertingCustom: boolean }, ws: AlertingRow | null | undefined): ProjectAlerting =>
   p.alertingCustom ? pickAlerting(p) : ws ? pickAlerting(ws) : NO_FOLLOW_UPS;
@@ -827,30 +834,40 @@ export function baseRepo(db: Db) {
         .where(inArray(t.id, sql`(select id from alert_delivery where ${due} order by next_attempt_at limit ${limit} )`))
         .returning();
       const out: DeliveryRetry[] = [];
+      const send = async (retry: Omit<DeliveryRetry, "channel">, channel: typeof schema.alertChannel.$inferSelect | undefined, gone = false) => {
+        if (!gone && channel?.enabled) { out.push({ ...retry, channel }); return; }
+        // nothing left to deliver: say why instead of leaving the row hanging
+        const why = gone ? "skipped: the incident or monitor was removed" : !channel ? "skipped: the channel was removed" : "skipped: channel disabled";
+        await db.update(t).set({ status: "skipped", ok: false, statusMessage: why, error: why }).where(and(eq(t.id, retry.delivery.id), eq(t.status, "sending")));
+      };
       for (const delivery of claimed as AlertDelivery[]) {
+        const [channel] = delivery.channelId ? await db.select().from(schema.alertChannel).where(eq(schema.alertChannel.id, delivery.channelId)) : [];
+        if (delivery.kind === "incident.group" || delivery.kind === "incident.group.recovered") {
+          await send({ delivery, incident: null, monitor: null }, channel);
+          continue;
+        }
         const [incident] = delivery.incidentId ? await db.select().from(schema.incident).where(eq(schema.incident.id, delivery.incidentId)) : [];
         const [monitor] = incident?.monitorId ? await db.select().from(schema.monitor).where(eq(schema.monitor.id, incident.monitorId)) : [];
-        const [channel] = delivery.channelId ? await db.select().from(schema.alertChannel).where(eq(schema.alertChannel.id, delivery.channelId)) : [];
-        if (incident && monitor && channel?.enabled) out.push({ delivery, incident, monitor, channel });
-        else {
-          // nothing left to deliver: say why instead of leaving the row hanging
-          const why = !incident || !monitor ? "skipped: the incident or monitor was removed" : !channel ? "skipped: the channel was removed" : "skipped: channel disabled";
-          await db.update(t).set({ status: "skipped", ok: false, statusMessage: why, error: why }).where(and(eq(t.id, delivery.id), eq(t.status, "sending")));
-        }
+        if (incident && !incident.monitorId && incident.auto && incident.evaluationNote?.startsWith("inbound:")) {
+          const [inbound] = await db.select().from(schema.inboundAlert)
+            .where(and(eq(schema.inboundAlert.organizationId, incident.organizationId), eq(schema.inboundAlert.incidentId, incident.id))).limit(1);
+          await send({ delivery, incident, monitor: null, inbound: inbound ?? null }, channel);
+        } else await send({ delivery, incident: incident ?? null, monitor: monitor ?? null }, channel, !incident || !monitor);
       }
       return out;
     },
     async pendingHousekeeping() {
       // Supersets of what the claim queries below select, each answered from an index, so an idle tick costs one round trip.
-      const [row] = await db.all<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; inventories: boolean }>(sql`select
+      const [row] = await db.all<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; inventories: boolean; alert_groups: boolean }>(sql`select
         exists (select 1 from mcp_alert_outbox where status in ('pending', 'leased')) as mcp_alerts,
         exists (select 1 from alert_delivery where status in ('pending', 'sending'))
           or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= ${clock}) as deliveries,
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
           and (next_reminder_at <= ${clock} or next_escalation_at <= ${clock})) as follow_ups,
         exists (select 1 from monitor_inventory where refresh_enabled = 1
-          and (next_refresh_at is null or next_refresh_at <= ${clock})) as inventories`);
-      return { mcpAlerts: !!row.mcp_alerts, deliveries: !!row.deliveries, followUps: !!row.follow_ups, inventories: !!row.inventories };
+          and (next_refresh_at is null or next_refresh_at <= ${clock})) as inventories,
+        exists (select 1 from alert_group where ${alertGroupDue}) as alert_groups`);
+      return { mcpAlerts: !!row.mcp_alerts, deliveries: !!row.deliveries, followUps: !!row.follow_ups, inventories: !!row.inventories, alertGroups: !!row.alert_groups };
     },
     async sweepStuckDeliveries(o) {
       const t = schema.alertDelivery;
@@ -873,14 +890,24 @@ export function baseRepo(db: Db) {
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
-    incidentDeliveries: (orgId, incidentId, scope) =>
-      db
-        .select({ delivery: schema.alertDelivery })
-        .from(schema.alertDelivery)
-        .innerJoin(schema.incident, and(eq(schema.incident.id, schema.alertDelivery.incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
-        .where(and(eq(schema.alertDelivery.organizationId, orgId), eq(schema.alertDelivery.incidentId, incidentId)))
-        .orderBy(asc(schema.alertDelivery.createdAt))
-        .then((rows) => rows.map((r) => r.delivery) as AlertDelivery[]),
+    async incidentDeliveries(orgId, incidentId, scope) {
+      const t = schema.alertDelivery;
+      // a grouped summary has no incident of its own: it lists the ones it covered, none older than the incident
+      return await db.select(getTableColumns(t)).from(t)
+        .innerJoin(schema.incident, and(eq(schema.incident.id, incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
+        .where(and(eq(t.organizationId, orgId), or(eq(t.incidentId, incidentId),
+          and(gte(t.createdAt, schema.incident.startedAt), inArray(t.kind, ["incident.group", "incident.group.recovered"]),
+            sql`exists (select 1 from json_each(${t.groupedIncidents}) where json_extract(value, '$.id') = ${incidentId})`))))
+        .orderBy(asc(t.createdAt)) as AlertDelivery[];
+    },
+    async openIncidentIds(orgId, ids) {
+      const rows = await db.select({ id: schema.incident.id }).from(schema.incident)
+        .where(and(eq(schema.incident.organizationId, orgId), inArray(schema.incident.id, ids), isNull(schema.incident.resolvedAt)));
+      return rows.map((r) => r.id);
+    },
+    async rewriteGroupDelivery(id, v) {
+      await db.update(schema.alertDelivery).set(v).where(and(eq(schema.alertDelivery.id, id), eq(schema.alertDelivery.status, "sending")));
+    },
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
@@ -990,9 +1017,12 @@ export function baseRepo(db: Db) {
     },
     async saveDefaultAlerting(orgId, v) {
       const set = pickAlerting(v);
-      const [row] = await db.insert(schema.workspaceSetting).values({ organizationId: orgId, ...set })
-        .onConflictDoUpdate({ target: schema.workspaceSetting.organizationId, set }).returning();
-      return pickAlerting(row);
+      const [rows] = await batch(db, [
+        db.insert(schema.workspaceSetting).values({ organizationId: orgId, ...set })
+          .onConflictDoUpdate({ target: schema.workspaceSetting.organizationId, set }).returning().getSQL(),
+        retireAlertGroups(orgId),
+      ]);
+      return pickAlerting(decode(schema.workspaceSetting, rows)[0]);
     },
     async getProjectAlerting(orgId, projectId) {
       const [row] = await db.select({ p: schema.project, ws: schema.workspaceSetting }).from(schema.project)
@@ -1001,9 +1031,10 @@ export function baseRepo(db: Db) {
       return row ? { ...alertingOf(row.p, row.ws), custom: row.p.alertingCustom } : null;
     },
     async saveProjectAlerting(orgId, projectId, { custom = true, ...v }) {
-      const [p] = await db.update(schema.project).set(custom ? { ...pickAlerting(v), alertingCustom: true } : { alertingCustom: false })
-        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId))).returning({ id: schema.project.id });
-      return p ? this.getProjectAlerting(orgId, projectId) : null;
+      const [rows] = await batch(db, [db.update(schema.project).set(custom ? { ...pickAlerting(v), alertingCustom: true } : { alertingCustom: false })
+        .where(and(eq(schema.project.id, projectId), eq(schema.project.organizationId, orgId))).returning({ id: schema.project.id }).getSQL(),
+        retireAlertGroups(orgId, projectId)]);
+      return rows.length ? this.getProjectAlerting(orgId, projectId) : null;
     },
     listDeliveries: (orgId, projectId, o) =>
       db
@@ -1332,6 +1363,6 @@ export function baseRepo(db: Db) {
       const [page] = await db.select({ slug: schema.statusPage.slug }).from(schema.statusPage).where(eq(schema.statusPage.id, r.pageId));
       return page?.slug ?? null;
     },
-  } satisfies Pick<Repo, "isMember" | "hasPendingInvitation" | "memberRole" | "anyWorkspaceOf" | "hasOAuthConsent" | "ensureOAuthResource" | "workspacesOf" | "organization" | "userProfile" | "setUserLocale" | "localeByEmail" | "ownerLocale" | "exportAccount" | "counts" | "activeMonitorCount" | "ownedWorkspaces" | "deleteWorkspaces" | "createPersonalWorkspace" | "preferredWorkspace" | "listProjects" | "countProjects" | "projectOverview" | "createProject" | "renameProject" | "deleteProject" | "resolveProject" | "exportMonitors" | "getMonitor" | "createMonitor" | "ownedMonitorIds" | "monitorByHeartbeatToken" | "recordRecoveryProgress" | "claimDue" | "monitorsByIds" | "beginRuns" | "releaseClaims" | "recordObservation" | "recordHeartbeatObservation" | "timeCoverage" | "acceptDomainExpiry" | "rotateMcpRefreshToken" | "renewMcpAlertLease" | "settleMcpAlertQuota" | "markMcpAlertQuota" | "setMonitorState" | "underMaintenance" | "claimPeriodicWork" | "finishPeriodicWork" | "claimIdempotencyKey" | "completeIdempotencyKey" | "releaseIdempotencyKey" | "withinLimit" | "listIncidents" | "incidentVisible" | "incidentDetail" | "updateIncidentWriteUp" | "acknowledgeIncident" | "hasOpenIncident" | "hadIncidentSince" | "outageHandledByPerson" | "openIncidents" | "listChannels" | "getChannel" | "createChannel" | "updateChannel" | "deleteChannel" | "autoEnabledChannelIds" | "monitorsUsingChannel" | "serversUsingChannel" | "upsertPushDevice" | "listPushDevices" | "deletePushDevice" | "pushDevicesForOrganization" | "deletePushDeviceByToken" | "managedOrgsWithoutPushChannel" | "channelsToAlert" | "channelsByIds" | "logDeliveries" | "queueDeliveries" | "claimDelivery" | "markDeliveryEmailQuotaAttempt" | "finishDelivery" | "claimRetries" | "pendingHousekeeping" | "sweepStuckDeliveries" | "incidentDeliveries" | "scheduleFollowUps" | "claimReminders" | "claimEscalations" | "getDefaultAlerting" | "saveDefaultAlerting" | "getProjectAlerting" | "saveProjectAlerting" | "listDeliveries" | "subscribersFor" | "getSettings" | "saveSettings" | "listMaintenance" | "endMaintenance" | "deleteMaintenance" | "listStatusPages" | "getStatusPage" | "slugTaken" | "createStatusPage" | "updateStatusPage" | "deleteStatusPage" | "pageComponents" | "setPageComponents" | "listSubscribers" | "deleteSubscriber" | "statusPageBySlug" | "pageIncidents" | "subscriberCount" | "addSubscriber" | "pageMaintenance" | "claimMaintenanceReminders" | "releaseMaintenanceReminder" | "claimMonthlyReports" | "monthlyReport" | "ownerContacts" | "confirmSubscriber" | "removeSubscriber">;
+  } satisfies Pick<Repo, "isMember" | "hasPendingInvitation" | "memberRole" | "anyWorkspaceOf" | "hasOAuthConsent" | "ensureOAuthResource" | "workspacesOf" | "organization" | "userProfile" | "setUserLocale" | "localeByEmail" | "ownerLocale" | "exportAccount" | "counts" | "activeMonitorCount" | "ownedWorkspaces" | "deleteWorkspaces" | "createPersonalWorkspace" | "preferredWorkspace" | "listProjects" | "countProjects" | "projectOverview" | "createProject" | "renameProject" | "deleteProject" | "resolveProject" | "exportMonitors" | "getMonitor" | "createMonitor" | "ownedMonitorIds" | "monitorByHeartbeatToken" | "recordRecoveryProgress" | "claimDue" | "monitorsByIds" | "beginRuns" | "releaseClaims" | "recordObservation" | "recordHeartbeatObservation" | "timeCoverage" | "acceptDomainExpiry" | "rotateMcpRefreshToken" | "renewMcpAlertLease" | "settleMcpAlertQuota" | "markMcpAlertQuota" | "setMonitorState" | "underMaintenance" | "claimPeriodicWork" | "finishPeriodicWork" | "claimIdempotencyKey" | "completeIdempotencyKey" | "releaseIdempotencyKey" | "withinLimit" | "listIncidents" | "incidentVisible" | "incidentDetail" | "updateIncidentWriteUp" | "acknowledgeIncident" | "hasOpenIncident" | "hadIncidentSince" | "outageHandledByPerson" | "openIncidents" | "listChannels" | "getChannel" | "createChannel" | "updateChannel" | "deleteChannel" | "autoEnabledChannelIds" | "monitorsUsingChannel" | "serversUsingChannel" | "upsertPushDevice" | "listPushDevices" | "deletePushDevice" | "pushDevicesForOrganization" | "deletePushDeviceByToken" | "managedOrgsWithoutPushChannel" | "channelsToAlert" | "channelsByIds" | "logDeliveries" | "queueDeliveries" | "claimDelivery" | "markDeliveryEmailQuotaAttempt" | "finishDelivery" | "claimRetries" | "pendingHousekeeping" | "sweepStuckDeliveries" | "incidentDeliveries" | "openIncidentIds" | "rewriteGroupDelivery" | "scheduleFollowUps" | "claimReminders" | "claimEscalations" | "getDefaultAlerting" | "saveDefaultAlerting" | "getProjectAlerting" | "saveProjectAlerting" | "listDeliveries" | "subscribersFor" | "getSettings" | "saveSettings" | "listMaintenance" | "endMaintenance" | "deleteMaintenance" | "listStatusPages" | "getStatusPage" | "slugTaken" | "createStatusPage" | "updateStatusPage" | "deleteStatusPage" | "pageComponents" | "setPageComponents" | "listSubscribers" | "deleteSubscriber" | "statusPageBySlug" | "pageIncidents" | "subscriberCount" | "addSubscriber" | "pageMaintenance" | "claimMaintenanceReminders" | "releaseMaintenanceReminder" | "claimMonthlyReports" | "monthlyReport" | "ownerContacts" | "confirmSubscriber" | "removeSubscriber">;
   return repo;
 }
