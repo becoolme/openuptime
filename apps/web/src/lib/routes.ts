@@ -24,7 +24,7 @@ export const ROUTES: Route[] = [
   { re: /^\/app\/servers$/, name: "Servers", key: "servers", title: "Servers", data: () => ["/servers"] },
   { re: /^\/app\/servers\/([^/]+)$/, name: "ServerDetail", key: "servers", title: "Server", data: ([id]) => [`/servers/${id}?range=1h`] },
   { re: /^\/app\/incidents$/, name: "Incidents", key: "incidents", title: "Incidents", data: () => ["/incidents"] },
-  { re: /^\/app\/incidents\/([^/]+)$/, name: "IncidentDetail", key: "incidents", title: "Incident", data: ([id]) => [`/incidents/${id}`] },
+  { re: /^\/app\/incidents\/([^/]+)$/, name: "IncidentDetail", key: "incidents", title: "Incident", data: ([id]) => [`/incidents/${id}`, `/incidents/${id}/investigation`] },
   { re: /^\/app\/status-pages$/, name: "StatusPages", key: "status-pages", title: "Status pages", data: () => ["/status-pages"] },
   { re: /^\/app\/status-pages\/([^/]+)$/, name: "StatusPageEditor", key: "status-pages", title: "Status page", data: ([id]) => [`/status-pages/${id}`, "/monitors", `/status-pages/${id}/subscribers`] },
   { re: /^\/app\/alerting$/, name: "Alerting", key: "alerting", title: "Alerting", data: () => ["/channels", "/inbound"] },
