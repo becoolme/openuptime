@@ -482,10 +482,10 @@ export async function analyzeInventory(input: {
   return { report, creates, updates, stateHash, feedHash, previewToken };
 }
 
-/** Readable error text stored on an inventory and returned to callers; never includes headers or response bodies. */
+/** Readable error text stored on an inventory and returned to callers; never includes headers, bodies or internals. */
 export function inventoryFailureMessage(e: unknown): string {
   if (e instanceof InventoryFetchError || e instanceof InventoryDocumentError || e instanceof InventoryApplyError) return clean(e.message);
-  return clean(e instanceof Error ? e.message : "The inventory sync failed");
+  return "The inventory sync failed";
 }
 
 export type InventoryRefreshSummary = { checked: number; applied: number; failed: number };

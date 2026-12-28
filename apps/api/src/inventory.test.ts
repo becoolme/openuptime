@@ -111,6 +111,11 @@ describe("bounded inventory retrieval", () => {
     await expect(fetchInventoryDocument("https://1.1.1.1/services.json", {}, { timeoutMs: 25 })).rejects.toThrow(/timed out/i);
   });
 
+  it("still times out when a fetch ignores the abort signal", async () => {
+    vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+    await expect(fetchInventoryDocument("https://1.1.1.1/services.json", {}, { timeoutMs: 20 })).rejects.toThrow(/timed out/i);
+  });
+
   it("reports a blocked public URL as unreadable destination", async () => {
     await expect(fetchInventoryDocument("https://127.0.0.1/services.json", {})).rejects.toThrow(InventoryFetchError);
     await expect(fetchInventoryDocument("https://127.0.0.1/services.json", {})).rejects.toThrow(/not allowed/i);

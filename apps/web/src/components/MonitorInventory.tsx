@@ -10,7 +10,8 @@ const valueText = (v: unknown) => v === undefined || v === null ? "—" : typeof
 
 function parseHeaders(raw: string): Record<string, string> {
   if (!raw.trim()) return {};
-  const parsed = JSON.parse(raw);
+  let parsed: unknown;
+  try { parsed = JSON.parse(raw); } catch { throw new Error("Headers must be a JSON object of string values"); }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || Object.values(parsed).some((v) => typeof v !== "string")) {
     throw new Error("Headers must be a JSON object of string values");
   }
@@ -136,11 +137,12 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
                 busyLabel: t("Removing…"),
                 cancelLabel: t("Cancel"),
                 onConfirm: async () => {
-                  setBusy(true);
+                  setBusy(true); setError("");
                   try {
                     await api.deleteInventory(inv.id);
                     setList((rows) => rows?.filter((r) => r.id !== inv.id) ?? rows);
-                  } finally { setBusy(false); }
+                  } catch (x) { setError((x as Error).message); }
+                  finally { setBusy(false); }
                 },
               })}>{t("Delete")}</button>
             </div>
