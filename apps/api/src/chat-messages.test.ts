@@ -51,7 +51,7 @@ describe("chat message templates", () => {
   });
 
   it("prevents substituted data from triggering Slack and Lark mentions and escapes special characters", () => {
-    const sneaky: ChatMessageEvent = { ...opened, monitor: { name: "<!channel> @here <@U123> R&D <at user_id=\"all\">all</at>" } };
+    const sneaky: ChatMessageEvent = { ...opened, monitor: { name: "<!channel> [@here] <@U123> R&D <at user_id=\"all\">all</at>" } };
     const slack = renderChatAlert({ type: "slack", template: "{{monitor}}", builtin: "b", ev: sneaky, link: "" });
     expect(slack).toContain("&lt;!channel&gt;");
     expect(slack).toContain("R&amp;D");

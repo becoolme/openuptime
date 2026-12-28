@@ -97,7 +97,7 @@ export const duration = (ms: number, lang: Lang = "en") => {
 
 /** Neutralize plain-text mention tokens in data as well as provider markup. */
 const breakMentions = (value: string) =>
-  value.replace(/(^|[\s(])@(channel|here|everyone|all|_all)\b/gi, "$1@\u200B$2");
+  value.replace(/(^|[^\w])@(channel|here|everyone|all|_all)\b/gi, "$1@\u200B$2");
 /** Slack mentions use <!channel>, <@U…> and <#C…>; escaping &, < and > keeps them literal. */
 const escapeSlack = (value: string) => breakMentions(value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
 /** Lark / Feishu mentions use <at …>…</at>; fullwidth-like angle brackets keep data from forming the tag. */
@@ -127,10 +127,20 @@ export function chatTemplateValues(ev: ChatMessageEvent, lang: Lang, link: strin
   };
 }
 
-const cutChars = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, Math.max(0, max - 1)).replace(/[\uD800-\uDBFF]$/, "")}…`);
+const cutChars = (text: string, max: number) => {
+  if (text.length <= max) return text;
+  if (max <= 0) return "";
+  if (max === 1) return "…";
+  return `${text.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
+};
 const cutBytes = (text: string, max: number) => {
   if (new TextEncoder().encode(text).length <= max) return text;
-  const target = Math.max(0, max - 3);
+  if (max <= 0) return "";
+  if (max < 3) {
+    const first = Array.from(text)[0] ?? "";
+    return new TextEncoder().encode(first).length <= max ? first : "";
+  }
+  const target = max - 3;
   let out = "";
   let bytes = 0;
   for (const ch of text) {
