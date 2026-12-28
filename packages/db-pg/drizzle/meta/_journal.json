@@ -477,6 +477,13 @@
       "when": 1798426957514,
       "tag": "0067_familiar_unicorn",
       "breakpoints": true
+    },
+    {
+      "idx": 68,
+      "version": "7",
+      "when": 1798427083335,
+      "tag": "0068_flippant_proteus",
+      "breakpoints": true
     }
   ]
 }

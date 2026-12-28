@@ -42,6 +42,33 @@ export type Monitor = {
   /** several regions: how many must fail before it goes down; 0 = a majority of those that answered */
   minRegionsFailing?: number;
 };
+export type Inventory = {
+  id: string; organizationId: string; projectId: string; source: string; name: string; url: string; headers: Record<string, string>;
+  refreshEnabled: boolean; refreshIntervalSec: number;
+  lastAttemptAt: string | null; lastFetchedAt: string | null; lastSyncedAt: string | null;
+  lastError: string | null; lastErrorAt: string | null; nextRefreshAt: string | null; createdAt: string; updatedAt: string;
+};
+export type InventoryChange = { field: string; from: unknown; to: unknown };
+export type InventoryReport = {
+  additions: { sourceId: string; name: string; type: "http"; target: string; intervalSec: number; regions: string[]; fields: string[]; warnings: string[] }[];
+  edits: { sourceId: string; monitorId: string; name: string; target: string; changes: InventoryChange[]; warnings: string[] }[];
+  missing: { sourceId: string; monitorId: string; name: string; target: string }[];
+  conflicts: { index: number; sourceId: string; monitorId?: string; name?: string; error: string }[];
+  skipped: { index: number; sourceId?: string; name?: string | null; error: string }[];
+  unchanged: { sourceId: string; monitorId: string; name: string }[];
+  capacity: { active: number; max: number; requested: number } | null;
+  canApply: boolean;
+};
+export type InventoryPreview = InventoryReport & {
+  inventory: Inventory;
+  destination: { organizationId: string; projectId: string; projectName: string | null };
+  preview: boolean; previewToken: string; fetchedAt: string; autoChannelCount: number;
+};
+export type InventoryApplyResult = InventoryReport & {
+  inventory: Inventory;
+  destination: { organizationId: string; projectId: string; projectName: string | null };
+  preview: false; applied: true; created: number; updated: number; removed: number; unchangedCount?: number;
+};
 export type MonitorTemplateText = { en: string; zh: string };
 export type MonitorTemplateInput = {
   key: string; type: "string" | "number" | "boolean" | "url" | "secret";
@@ -365,6 +392,15 @@ export const api = {
   monitors: () => req<Monitor[]>("/monitors"),
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
+  inventories: () => req<Inventory[]>("/monitors/inventories"),
+  createInventory: (b: { name: string; source: string; url: string; headers?: Record<string, string>; refreshEnabled?: boolean; refreshIntervalSec?: number }) =>
+    req<Inventory>("/monitors/inventories", { method: "POST", body: JSON.stringify(b) }),
+  updateInventory: (id: string, b: Partial<Pick<Inventory, "name" | "url" | "headers" | "refreshEnabled" | "refreshIntervalSec">>) =>
+    req<Inventory>(`/monitors/inventories/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  deleteInventory: (id: string) => req<void>(`/monitors/inventories/${id}`, { method: "DELETE" }),
+  previewInventory: (id: string) => req<InventoryPreview>(`/monitors/inventories/${id}/preview`, { method: "POST" }),
+  applyInventory: (id: string, b: { destination: { organizationId: string; projectId: string }; previewToken: string; remove?: string[] }) =>
+    req<InventoryApplyResult>(`/monitors/inventories/${id}/apply`, { method: "POST", body: JSON.stringify(b) }),
   probes: () => req<ProbeHealth>("/probes"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
   listMonitorTemplates: () => req<MonitorTemplateList>("/monitor-templates"),
