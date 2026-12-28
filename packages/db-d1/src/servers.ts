@@ -1,15 +1,25 @@
-import { SERVER_METRIC_RETENTION_DAYS, type Repo, type Server, type ServerMetricPoint } from "@openuptime/repo";
-import { and, asc, eq, sql } from "drizzle-orm";
-import { type Db, inArray, insertWhere, batch } from "./client";
+import { SERVER_METRIC_RETENTION_DAYS, type Repo, type Server, type ServerAlertRule, type ServerAlertTransition, type ServerMetricPoint } from "@openuptime/repo";
+import { serverUsageReading } from "@openuptime/kit/server-usage";
+import { advanceThreshold } from "@openuptime/kit/threshold";
+import { and, asc, eq, sql, type SQL } from "drizzle-orm";
+import { type Db, assertion, batch, clearAssertion, decode, inArray, insertWhere, isConflict } from "./client";
 import * as schema from "./schema";
 
 type ServerMethods = Pick<Repo,
-  | "serverAgentKey" | "rotateServerAgentKey" | "serverAgentKeyOwner" | "serverByMachine" | "createServer" | "recordServerReport"
+  | "serverAlertRules" | "replaceServerAlertRules" | "serverAgentKey" | "rotateServerAgentKey" | "serverAgentKeyOwner" | "serverByMachine" | "createServer" | "recordServerReport"
   | "listServers" | "serverCount" | "serverRank" | "serverMonitorIds" | "serverCpuSeries" | "server" | "updateServer" | "deleteServer" | "serverMetrics">;
 
 const newKey = () => `oua_${crypto.randomUUID().replace(/-/g, "")}${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
 const S = schema.server;
 const M = schema.serverMetric;
+const A = schema.serverAlertRule;
+/** Reports and rule edits for one server rarely overlap; each lost race re-reads and evaluates again. */
+const ATTEMPTS = 8;
+
+/** Everything a rule evaluation reads, as one comparable value: a write commits only while it is unchanged. */
+const evaluated = (serverId: string) => sql`(select json_array(s.last_seen_at, s.interval_sec, json_extract(s.snapshot, '$.reportId'),
+  (select json_group_array(json_array(id, metric, mount, threshold, consecutive_reports, recovery_reports, above_streak, below_streak, active, active_since, last_report_id))
+    from (select * from server_alert_rule where server_id = s.id order by id))) from server s where s.id = ${serverId})`;
 
 /** Storage of agent-reported servers and their metrics. */
 export function serverRepo(db: Db): ServerMethods {
@@ -49,17 +59,83 @@ export function serverRepo(db: Db): ServerMethods {
       const [existing] = await db.select().from(S).where(and(eq(S.projectId, projectId), eq(S.machineId, s.machineId)));
       return { server: existing as Server, created: false };
     },
-    async recordServerReport(serverId, host, snapshot, diskUsed, diskTotal) {
-      const m = snapshot.metrics;
-      // SQLite changes() belongs to this batch's preceding update, including a duplicate that touched no rows.
-      const update = db.update(S).set({ ...host, snapshot, lastSeenAt: new Date(snapshot.at) })
-        .where(and(eq(S.id, serverId), snapshot.reportId ? sql`json_extract(${S.snapshot}, '$.reportId') is not ${snapshot.reportId}` : undefined));
-      const metric = insertWhere(M, {
-        serverId, ts: new Date(snapshot.at), cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
-        diskReadBps: m.diskReadBps, diskWriteBps: m.diskWriteBps, netRxBps: m.netRxBps, netTxBps: m.netTxBps, load1: m.load1, load5: m.load5, load15: m.load15,
-      }, sql`changes() = 1`);
-      const [, rows] = await batch(db, [update.getSQL(), metric]);
-      return rows.length > 0;
+    async recordServerReport(serverId, host, snapshot, diskUsed, diskTotal, muted = false) {
+      const m = snapshot.metrics; const at = new Date(snapshot.at); const reportId = snapshot.reportId ?? null;
+      const replayed = reportId ? sql`exists (select 1 from server_metric where server_id = ${serverId} and report_id = ${reportId})` : sql`0`;
+      for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+        const [servers, ruleRows, [seen]] = await batch(db, [
+          db.select().from(S).where(eq(S.id, serverId)).getSQL(),
+          db.select().from(A).where(eq(A.serverId, serverId)).orderBy(asc(A.createdAt), asc(A.id)).getSQL(),
+          sql`select ${evaluated(serverId)} as fence, ${replayed} as replayed`,
+        ]);
+        const [current] = decode(S, servers);
+        if (!current || seen.replayed || (reportId && current.snapshot?.reportId === reportId)) return { stored: false, transitions: [] };
+        const transitions: ServerAlertTransition[] = []; const writes: SQL[] = [];
+        if (muted) {
+          // A warning already open stays open; only the streaks toward a change are dropped.
+          writes.push(db.update(A).set({ aboveStreak: 0, belowStreak: 0 }).where(eq(A.serverId, serverId)).getSQL());
+        } else {
+          const previous = current.lastSeenAt?.getTime();
+          const gap = previous !== undefined && (at.getTime() - previous > Math.max(1, current.intervalSec) * 3000 || at.getTime() < previous);
+          for (const rule of decode(A, ruleRows) as ServerAlertRule[]) {
+            if (reportId && rule.lastReportId === reportId) continue;
+            const value = serverUsageReading(rule.metric, rule.mount, snapshot, host.memTotal);
+            const next = advanceThreshold({ above: gap ? 0 : rule.aboveStreak, below: gap ? 0 : rule.belowStreak, active: rule.active }, value,
+              { threshold: rule.threshold, consecutive: rule.consecutiveReports, recovery: rule.recoveryReports });
+            const patch = { aboveStreak: next.state.above, belowStreak: next.state.below, active: next.state.active, lastReportId: reportId,
+              activeSince: !rule.active && next.state.active ? at : rule.active && !next.state.active ? null : rule.activeSince };
+            writes.push(db.update(A).set(patch).where(eq(A.id, rule.id)).getSQL());
+            if (next.triggered || next.recovered) transitions.push({ rule: { ...rule, ...patch }, kind: next.triggered ? "triggered" : "recovered", value: value!, at });
+          }
+        }
+        try {
+          await batch(db, [
+            assertion(sql`${evaluated(serverId)} is ${seen.fence} and not ${replayed}`),
+            insertWhere(M, {
+              serverId, reportId, ts: at, cpu: m.cpu, memUsed: m.memUsed, memCached: m.memCached, swapUsed: m.swapUsed, diskUsed, diskTotal,
+              diskReadBps: m.diskReadBps, diskWriteBps: m.diskWriteBps, netRxBps: m.netRxBps, netTxBps: m.netTxBps, load1: m.load1, load5: m.load5, load15: m.load15,
+            }),
+            db.update(S).set({ ...host, snapshot, lastSeenAt: at }).where(eq(S.id, serverId)).getSQL(),
+            ...writes, clearAssertion,
+          ]);
+          return { stored: true, transitions };
+        } catch (error) { if (!isConflict(error)) throw error; }
+      }
+      throw new Error("Server changed concurrently; retry the report");
+    },
+    async serverAlertRules(serverId) {
+      return await db.select().from(A).where(eq(A.serverId, serverId)).orderBy(asc(A.createdAt), asc(A.id)) as ServerAlertRule[];
+    },
+    async replaceServerAlertRules(orgId, projectId, serverId, rules) {
+      const key = (r: { metric: string; mount: string }) => JSON.stringify([r.metric, r.mount]);
+      const wanted = new Set(rules.map(key));
+      for (let attempt = 0; attempt < ATTEMPTS; attempt++) {
+        const [servers, ruleRows, [seen]] = await batch(db, [
+          db.select().from(S).where(mine(orgId, projectId, serverId)).getSQL(),
+          db.select().from(A).where(eq(A.serverId, serverId)).getSQL(),
+          sql`select ${evaluated(serverId)} as fence`,
+        ]);
+        if (!servers.length) return null;
+        const current = decode(A, ruleRows); const byKey = new Map(current.map((r) => [key(r), r]));
+        const removed = current.filter((r) => !wanted.has(key(r))).map((r) => r.id);
+        const writes = rules.map((r) => {
+          const old = byKey.get(key(r));
+          if (!old) return insertWhere(A, { ...r, serverId });
+          const same = old.threshold === r.threshold && old.consecutiveReports === r.consecutiveReports && old.recoveryReports === r.recoveryReports;
+          return db.update(A).set({ threshold: r.threshold, consecutiveReports: r.consecutiveReports, recoveryReports: r.recoveryReports, channelIds: r.channelIds,
+            // New numbers start counting afresh; an open warning stays open until reports clear it.
+            ...(same ? {} : { aboveStreak: 0, belowStreak: 0, lastReportId: null }) }).where(eq(A.id, old.id)).getSQL();
+        });
+        try {
+          const results = await batch(db, [
+            assertion(sql`${evaluated(serverId)} is ${seen.fence}`),
+            db.delete(A).where(inArray(A.id, removed)).getSQL(), ...writes, clearAssertion,
+            db.select().from(A).where(eq(A.serverId, serverId)).orderBy(asc(A.createdAt), asc(A.id)).getSQL(),
+          ]);
+          return decode(A, results[results.length - 1]) as ServerAlertRule[];
+        } catch (error) { if (!isConflict(error)) throw error; }
+      }
+      throw new Error("Server changed concurrently; retry the update");
     },
     async listServers(orgId, projectId) {
       const rows = await db.select().from(S).where(and(eq(S.organizationId, orgId), inArray(S.projectId, ([] as string[]).concat(projectId)))).orderBy(asc(S.name));

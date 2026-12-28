@@ -15,6 +15,13 @@
       "when": 1798411745974,
       "tag": "0001_absent_fenris",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798427383664,
+      "tag": "0002_tan_puma",
+      "breakpoints": true
     }
   ]
 }

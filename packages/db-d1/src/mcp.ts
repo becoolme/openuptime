@@ -39,7 +39,7 @@ export function mcpRepo(db: Db, repo: () => Repo): Pick<Repo,
     withMonitorResult: (snapshot, apply) => commitResult(snapshot, apply, "monitor"),
     withFieldResult: (snapshot, apply) => commitResult(snapshot, apply, "fields"),
     async setFieldBaseline(id, values, generation) {
-      await db.update(s.monitor).set({ changeBaseline: values, changeGeneration: generation + 1 })
+      await db.update(s.monitor).set({ changeBaseline: values, changeGeneration: generation + 1, changeHistorySince: sql`coalesce(${s.monitor.changeHistorySince}, ${clock})` })
         .where(and(eq(s.monitor.id, id), eq(s.monitor.changeGeneration, generation)));
     },
     async enqueueFieldAlerts(tasks) { await batch(db, await outboxQueries(db, tasks)); },

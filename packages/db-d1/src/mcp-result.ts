@@ -6,6 +6,7 @@ import * as s from "./schema";
 import { completeMcpDiscovery, mcpSchemaHash } from "./mcp-data";
 import { outboxQueries } from "./mcp";
 import { checkQueries, regionQueries } from "./history";
+import { fieldChangeQueries } from "./investigation";
 
 const comparable = (v: unknown) => JSON.stringify(v, (_key, part) => part && typeof part === "object" && !Array.isArray(part)
   ? Object.fromEntries(Object.entries(part).sort(([a], [b]) => a.localeCompare(b))) : part);
@@ -136,7 +137,11 @@ async function applyResult<T>(db: Db, root: Repo, snapshot: Monitor, apply: Appl
       },
       async setFieldBaseline(id, values, generation) {
         assertMonitor(id);
-        current = { ...current, changeBaseline: values, changeGeneration: generation + 1 };
+        current = { ...current, changeBaseline: values, changeGeneration: generation + 1, changeHistorySince: current.changeHistorySince ?? new Date(at) };
+      },
+      async recordFieldChange(orgId, projectId, id, changedAt, generation, changes) {
+        assertMonitor(id);
+        queries.push(...fieldChangeQueries(orgId, projectId, id, changedAt, generation, changes));
       },
       async enqueueFieldAlerts(values) {
         for (const value of values) assertMonitor(value.monitorId);

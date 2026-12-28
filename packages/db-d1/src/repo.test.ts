@@ -281,7 +281,7 @@ describe("D1 server metrics", () => {
     expect(created.created).toBe(true); expect((await test.repo.createServer(org, projectId, input)).created).toBe(false);
     const snapshot = { reportId: "server-report-1", at: new Date().toISOString(), metrics: { cpu: 20, memUsed: 500, memCached: 50, swapUsed: 0, diskReadBps: 0, diskWriteBps: 0, netRxBps: 0, netTxBps: 0, load1: 1, load5: 1, load15: 1 }, disks: [], interfaces: [] };
     const store = () => test.repo.recordServerReport(created.server.id, host, snapshot, 200, 1000);
-    expect((await Promise.all([store(), store()])).sort()).toEqual([false, true]);
+    expect(((await Promise.all([store(), store()])).map((r) => r.stored)).sort()).toEqual([false, true]);
     expect(await test.db.select().from(s.serverMetric).where(eq(s.serverMetric.serverId, created.server.id))).toHaveLength(1);
     const metrics = await test.repo.serverMetrics(created.server.id, new Date(Date.now() - 60000), 60);
     expect(metrics).toHaveLength(1); expect(metrics[0].cpu).toBe(20); expect(metrics[0].t).toBeInstanceOf(Date);

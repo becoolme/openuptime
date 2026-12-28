@@ -1,6 +1,6 @@
 import { relations, sql } from "drizzle-orm";
 import { type AnySQLiteColumn, sqliteTable, integer, real, text, index, uniqueIndex, primaryKey, foreignKey, check } from "drizzle-orm/sqlite-core";
-import type { ApiFlow, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
+import type { ApiFlow, RedactedFieldChange, ServerAlertMetric, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = (name: string) => text(name, { enum: ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"] });
@@ -88,6 +88,8 @@ export const monitor = sqliteTable(
     /** http: assertions on the JSON response body, all of which must hold */
     changePaths: text("change_paths", { mode: "json" }).$type<string[]>().notNull().default([]),
     changeBaseline: text("change_baseline", { mode: "json" }).$type<Record<string, import("@openuptime/repo").FieldValue>>(),
+    /** When field-change history started for the current baseline; null until a baseline is recorded. */
+    changeHistorySince: integer("change_history_since", { mode: "timestamp_ms" }),
     changeGeneration: integer("change_generation").notNull().default(0),
     jsonAssertions: text("json_assertions", { mode: "json" }).$type<JsonAssertion[]>().notNull().default([]),
     /** http: further requests made after the first one, using values read from earlier answers */
@@ -511,9 +513,182 @@ export const serverMetric = sqliteTable(
     load1: real("load1").notNull().default(0),
     load5: real("load5").notNull().default(0),
     load15: real("load15").notNull().default(0),
+    /** Deduplicate delayed retries for as long as the metric is retained. Older agents omit this id. */
+    reportId: text("report_id"),
   },
   // the second index serves the retention purge, which deletes by age across all servers
-  (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_expiry_idx").on(t.ts), index("server_metric_ts_idx").on(t.ts)],
+  (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_expiry_idx").on(t.ts), index("server_metric_ts_idx").on(t.ts),
+    uniqueIndex("server_metric_report_idx").on(t.serverId, t.reportId).where(sql`${t.reportId} is not null`)],
+);
+
+/**
+ * A bounded HTTPS JSON inventory of HTTP monitors. Each connection owns a dedicated source namespace in its project;
+ * its monitors keep their usual import source/id identity. Periodic refresh only adds rows or edits fields the
+ * inventory supplies, never removes anything.
+ */
+export const monitorInventory = sqliteTable(
+  "monitor_inventory",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: projectRef().notNull(),
+    source: text("source").notNull(),
+    name: text("name").notNull(),
+    url: text("url").notNull(),
+    headers: text("headers", { mode: "json" }).$type<Record<string, string>>().notNull().default({}),
+    refreshEnabled: integer("refresh_enabled", { mode: "boolean" }).notNull().default(false),
+    refreshIntervalSec: integer("refresh_interval_sec").notNull().default(3600),
+    lastAttemptAt: integer("last_attempt_at", { mode: "timestamp_ms" }),
+    lastFetchedAt: integer("last_fetched_at", { mode: "timestamp_ms" }),
+    lastSyncedAt: integer("last_synced_at", { mode: "timestamp_ms" }),
+    lastError: text("last_error"),
+    lastErrorAt: integer("last_error_at", { mode: "timestamp_ms" }),
+    nextRefreshAt: integer("next_refresh_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+  },
+  (t) => [
+    uniqueIndex("monitor_inventory_source_unique").on(t.organizationId, t.projectId, t.source),
+    index("monitor_inventory_refresh_idx").on(t.nextRefreshAt).where(sql`${t.refreshEnabled} = 1`),
+    foreignKey({ name: "monitor_inventory_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/** Redacted, bounded history of watched HTTP field changes, recorded independently of notification delivery. */
+export const fieldChangeEvent = sqliteTable(
+  "field_change_event",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: projectRef().notNull(),
+    monitorId: text("monitor_id").notNull().references(() => monitor.id, { onDelete: "cascade" }),
+    changedAt: integer("changed_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    /** The monitor's change generation this event belongs to; makes concurrent records idempotent. */
+    generation: integer("generation").notNull(),
+    changes: text("changes", { mode: "json" }).$type<RedactedFieldChange[]>().notNull(),
+  },
+  (t) => [
+    uniqueIndex("field_change_event_monitor_generation_idx").on(t.monitorId, t.generation),
+    index("field_change_event_monitor_time_idx").on(t.monitorId, t.changedAt),
+    index("field_change_event_project_time_idx").on(t.organizationId, t.projectId, t.changedAt),
+    foreignKey({ name: "field_change_event_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/**
+ * Bounded operator record for remote probes: one row per configured probe endpoint (the configured set bounds the table).
+ * `instance` is a digest of the endpoint, so a row follows its probe when the list is reordered and never holds a URL.
+ * Written by whichever API process or Worker ran the check, with per-field newest-wins merges so out-of-order workers
+ * cannot replace a newer contact time, failure or capability answer with an older one. No target, payload or credential
+ * ever reaches this table.
+ */
+export const probeStatus = sqliteTable("probe_status", {
+  region: text("region").notNull(),
+  instance: text("instance").notNull(),
+  lastAttemptAt: integer("last_attempt_at", { mode: "timestamp_ms" }),
+  lastSuccessAt: integer("last_success_at", { mode: "timestamp_ms" }),
+  lastFailureAt: integer("last_failure_at", { mode: "timestamp_ms" }),
+  lastFailureReason: text("last_failure_reason"),
+  version: text("version"),
+  capabilities: text("capabilities", { mode: "json" }).$type<string[] | null>(),
+  infoObservedAt: integer("info_observed_at", { mode: "timestamp_ms" }),
+  updatedAt: integer("updated_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+}, (t) => [primaryKey({ columns: [t.region, t.instance] })]);
+
+/** Optional per-server rules that warn when CPU, memory or a disk mount stays above a threshold. */
+export const serverAlertRule = sqliteTable(
+  "server_alert_rule",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    serverId: text("server_id").notNull().references(() => server.id, { onDelete: "cascade" }),
+    metric: text("metric").$type<ServerAlertMetric>().notNull(),
+    /** the mount for disk rules, empty for CPU and memory */
+    mount: text("mount").notNull().default(""),
+    /** percentage at or above which a report counts as high */
+    threshold: integer("threshold").notNull(),
+    /** consecutive high reports that open a warning */
+    consecutiveReports: integer("consecutive_reports").notNull().default(1),
+    /** consecutive low reports that clear an active warning */
+    recoveryReports: integer("recovery_reports").notNull().default(1),
+    /** empty = every channel of the project and workspace */
+    channelIds: text("channel_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
+    aboveStreak: integer("above_streak").notNull().default(0),
+    belowStreak: integer("below_streak").notNull().default(0),
+    active: integer("active", { mode: "boolean" }).notNull().default(false),
+    activeSince: integer("active_since", { mode: "timestamp_ms" }),
+    /** report identifier last evaluated, so a replay cannot advance a streak */
+    lastReportId: text("last_report_id"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+  },
+  (t) => [
+    uniqueIndex("server_alert_rule_target_idx").on(t.serverId, t.metric, t.mount),
+    index("server_alert_rule_server_idx").on(t.serverId),
+  ],
+);
+
+/**
+ * A probe that polls the API over an outbound HTTPS connection to claim checks for a private region. It belongs to one
+ * project: its region and credential can only receive that project's jobs. A revoked row stays for connection history.
+ */
+export const enrolledProbe = sqliteTable(
+  "enrolled_probe",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: projectRef().notNull(),
+    name: text("name").notNull(),
+    /** Region id monitors in its project select; private to that project while active. */
+    region: text("region").notNull(),
+    /** SHA-256 of the bearer token; the token itself is only shown once at enrollment or rotation. */
+    tokenHash: text("token_hash").notNull(),
+    tokenHint: text("token_hint").notNull(),
+    capabilities: text("capabilities", { mode: "json" }).$type<string[]>().notNull().default([]),
+    version: text("version").notNull().default(""),
+    lastSeenAt: integer("last_seen_at", { mode: "timestamp_ms" }),
+    lastClaimAt: integer("last_claim_at", { mode: "timestamp_ms" }),
+    lastResultAt: integer("last_result_at", { mode: "timestamp_ms" }),
+    lastError: text("last_error"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    rotatedAt: integer("rotated_at", { mode: "timestamp_ms" }),
+    revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    uniqueIndex("enrolled_probe_token_idx").on(t.tokenHash),
+    uniqueIndex("enrolled_probe_region_active_idx").on(t.organizationId, t.projectId, t.region).where(sql`${t.revokedAt} is null`),
+    index("enrolled_probe_org_project_idx").on(t.organizationId, t.projectId),
+    foreignKey({ name: "enrolled_probe_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/**
+ * One check leased to an enrolled probe. A lease is time-limited; an expired lease may be claimed again, while a
+ * result is accepted only for the current lease before expiry. The payload is cleared once the job finishes so
+ * monitor headers and bodies are not kept longer than needed.
+ */
+export const probeJob = sqliteTable(
+  "probe_job",
+  {
+    id: text("id").primaryKey().$defaultFn(() => crypto.randomUUID()),
+    probeId: text("probe_id").notNull().references(() => enrolledProbe.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id").notNull(),
+    projectId: projectRef().notNull(),
+    monitorId: text("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
+    region: text("region").notNull(),
+    payload: text("payload", { mode: "json" }).$type<Record<string, unknown>>().notNull().default({}),
+    state: text("state").$type<"pending" | "leased" | "completed" | "expired" | "cancelled">().notNull().default("pending"),
+    leaseToken: text("lease_token"),
+    leaseUntil: integer("lease_until", { mode: "timestamp_ms" }),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: integer("expires_at", { mode: "timestamp_ms" }).notNull(),
+    result: text("result", { mode: "json" }).$type<Record<string, unknown> | null>(),
+    createdAt: integer("created_at", { mode: "timestamp_ms" }).notNull().default(sql`(cast(unixepoch('subsec') * 1000 as integer))`),
+    completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("probe_job_claim_idx").on(t.probeId, t.state, t.leaseUntil),
+    index("probe_job_expiry_idx").on(t.expiresAt),
+    foreignKey({ name: "probe_job_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
 );
 
 export const monitorRelations = relations(monitor, ({ many }) => ({

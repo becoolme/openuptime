@@ -1,5 +1,5 @@
 import type { Repo } from "@openuptime/repo";
-import { SERVER_METRIC_RETENTION_DAYS, DEFAULT_ALERT_LOG_DAYS, DEFAULT_CHECK_RETENTION_DAYS, PUSH_DEVICE_STALE_DAYS, ROLLUP_RETENTION_DAYS } from "@openuptime/repo";
+import { FIELD_CHANGE_HISTORY_RETENTION_DAYS, SERVER_METRIC_RETENTION_DAYS, DEFAULT_ALERT_LOG_DAYS, DEFAULT_CHECK_RETENTION_DAYS, PUSH_DEVICE_STALE_DAYS, ROLLUP_RETENTION_DAYS } from "@openuptime/repo";
 import { sql } from "drizzle-orm";
 import { type Db, batch, clock, insertWhere } from "./client";
 import * as s from "./schema";
@@ -66,6 +66,8 @@ export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionRes
         sql`delete from rdap_cache where key in (select key from rdap_cache where expires_at < ${clock} - 604800000 limit 10000)`,
         sql`delete from push_device where id in (select id from push_device where last_seen_at < ${clock} - ${PUSH_DEVICE_STALE_DAYS * 86400000} limit 10000)`,
         sql`delete from server_metric where id in (select id from server_metric where ts < ${clock} - ${SERVER_METRIC_RETENTION_DAYS * 86400000} order by ts limit 10000)`,
+        sql`delete from probe_job where id in (select id from probe_job where expires_at < ${clock} - 86400000 limit 10000)`,
+        sql`delete from field_change_event where id in (select id from field_change_event where changed_at < ${clock} - ${FIELD_CHANGE_HISTORY_RETENTION_DAYS * 86400000} limit 10000)`,
       ]) await db.run(query);
     },
     async endStuckWork(o) {

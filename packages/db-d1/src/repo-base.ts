@@ -112,7 +112,7 @@ export function baseRepo(db: Db) {
       return m?.role ?? null;
     },
     async anyWorkspaceOf(userId) {
-      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member).where(eq(schema.member.userId, userId)).limit(1);
+      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member).where(eq(schema.member.userId, userId)).orderBy(asc(schema.member.createdAt), asc(schema.member.organizationId)).limit(1);
       return m?.id ?? null;
     },
     async hasOAuthConsent(userId, clientId) {
@@ -704,6 +704,12 @@ export function baseRepo(db: Db) {
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
         .where(and(eq(schema.monitor.organizationId, orgId), inScope(scope, schema.monitor.projectId), sql`exists (select 1 from json_each(${schema.monitor.channelIds}) where value = ${channelId})`)),
+    serversUsingChannel: (orgId, channelId, scope) =>
+      db
+        .selectDistinct({ id: schema.server.id, name: schema.server.name })
+        .from(schema.server)
+        .innerJoin(schema.serverAlertRule, eq(schema.serverAlertRule.serverId, schema.server.id))
+        .where(and(eq(schema.server.organizationId, orgId), inScope(scope, schema.server.projectId), sql`exists (select 1 from json_each(${schema.serverAlertRule.channelIds}) where value = ${channelId})`)),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db
@@ -836,13 +842,15 @@ export function baseRepo(db: Db) {
     },
     async pendingHousekeeping() {
       // Supersets of what the claim queries below select, each answered from an index, so an idle tick costs one round trip.
-      const [row] = await db.all<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean }>(sql`select
+      const [row] = await db.all<{ mcp_alerts: boolean; deliveries: boolean; follow_ups: boolean; inventories: boolean }>(sql`select
         exists (select 1 from mcp_alert_outbox where status in ('pending', 'leased')) as mcp_alerts,
         exists (select 1 from alert_delivery where status in ('pending', 'sending'))
           or exists (select 1 from alert_delivery where status is null and ok = false and next_attempt_at <= ${clock}) as deliveries,
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
-          and (next_reminder_at <= ${clock} or next_escalation_at <= ${clock})) as follow_ups`);
-      return { mcpAlerts: !!row.mcp_alerts, deliveries: !!row.deliveries, followUps: !!row.follow_ups };
+          and (next_reminder_at <= ${clock} or next_escalation_at <= ${clock})) as follow_ups,
+        exists (select 1 from monitor_inventory where refresh_enabled = 1
+          and (next_refresh_at is null or next_refresh_at <= ${clock})) as inventories`);
+      return { mcpAlerts: !!row.mcp_alerts, deliveries: !!row.deliveries, followUps: !!row.follow_ups, inventories: !!row.inventories };
     },
     async sweepStuckDeliveries(o) {
       const t = schema.alertDelivery;
@@ -1324,6 +1332,6 @@ export function baseRepo(db: Db) {
       const [page] = await db.select({ slug: schema.statusPage.slug }).from(schema.statusPage).where(eq(schema.statusPage.id, r.pageId));
       return page?.slug ?? null;
     },
-  } satisfies Pick<Repo, "isMember" | "hasPendingInvitation" | "memberRole" | "anyWorkspaceOf" | "hasOAuthConsent" | "ensureOAuthResource" | "workspacesOf" | "organization" | "userProfile" | "setUserLocale" | "localeByEmail" | "ownerLocale" | "exportAccount" | "counts" | "activeMonitorCount" | "ownedWorkspaces" | "deleteWorkspaces" | "createPersonalWorkspace" | "preferredWorkspace" | "listProjects" | "countProjects" | "projectOverview" | "createProject" | "renameProject" | "deleteProject" | "resolveProject" | "exportMonitors" | "getMonitor" | "createMonitor" | "ownedMonitorIds" | "monitorByHeartbeatToken" | "recordRecoveryProgress" | "claimDue" | "monitorsByIds" | "beginRuns" | "releaseClaims" | "recordObservation" | "recordHeartbeatObservation" | "timeCoverage" | "acceptDomainExpiry" | "rotateMcpRefreshToken" | "renewMcpAlertLease" | "settleMcpAlertQuota" | "markMcpAlertQuota" | "setMonitorState" | "underMaintenance" | "claimPeriodicWork" | "finishPeriodicWork" | "claimIdempotencyKey" | "completeIdempotencyKey" | "releaseIdempotencyKey" | "withinLimit" | "listIncidents" | "incidentVisible" | "incidentDetail" | "updateIncidentWriteUp" | "acknowledgeIncident" | "hasOpenIncident" | "hadIncidentSince" | "outageHandledByPerson" | "openIncidents" | "listChannels" | "getChannel" | "createChannel" | "updateChannel" | "deleteChannel" | "autoEnabledChannelIds" | "monitorsUsingChannel" | "upsertPushDevice" | "listPushDevices" | "deletePushDevice" | "pushDevicesForOrganization" | "deletePushDeviceByToken" | "managedOrgsWithoutPushChannel" | "channelsToAlert" | "channelsByIds" | "logDeliveries" | "queueDeliveries" | "claimDelivery" | "markDeliveryEmailQuotaAttempt" | "finishDelivery" | "claimRetries" | "pendingHousekeeping" | "sweepStuckDeliveries" | "incidentDeliveries" | "scheduleFollowUps" | "claimReminders" | "claimEscalations" | "getDefaultAlerting" | "saveDefaultAlerting" | "getProjectAlerting" | "saveProjectAlerting" | "listDeliveries" | "subscribersFor" | "getSettings" | "saveSettings" | "listMaintenance" | "endMaintenance" | "deleteMaintenance" | "listStatusPages" | "getStatusPage" | "slugTaken" | "createStatusPage" | "updateStatusPage" | "deleteStatusPage" | "pageComponents" | "setPageComponents" | "listSubscribers" | "deleteSubscriber" | "statusPageBySlug" | "pageIncidents" | "subscriberCount" | "addSubscriber" | "pageMaintenance" | "claimMaintenanceReminders" | "releaseMaintenanceReminder" | "claimMonthlyReports" | "monthlyReport" | "ownerContacts" | "confirmSubscriber" | "removeSubscriber">;
+  } satisfies Pick<Repo, "isMember" | "hasPendingInvitation" | "memberRole" | "anyWorkspaceOf" | "hasOAuthConsent" | "ensureOAuthResource" | "workspacesOf" | "organization" | "userProfile" | "setUserLocale" | "localeByEmail" | "ownerLocale" | "exportAccount" | "counts" | "activeMonitorCount" | "ownedWorkspaces" | "deleteWorkspaces" | "createPersonalWorkspace" | "preferredWorkspace" | "listProjects" | "countProjects" | "projectOverview" | "createProject" | "renameProject" | "deleteProject" | "resolveProject" | "exportMonitors" | "getMonitor" | "createMonitor" | "ownedMonitorIds" | "monitorByHeartbeatToken" | "recordRecoveryProgress" | "claimDue" | "monitorsByIds" | "beginRuns" | "releaseClaims" | "recordObservation" | "recordHeartbeatObservation" | "timeCoverage" | "acceptDomainExpiry" | "rotateMcpRefreshToken" | "renewMcpAlertLease" | "settleMcpAlertQuota" | "markMcpAlertQuota" | "setMonitorState" | "underMaintenance" | "claimPeriodicWork" | "finishPeriodicWork" | "claimIdempotencyKey" | "completeIdempotencyKey" | "releaseIdempotencyKey" | "withinLimit" | "listIncidents" | "incidentVisible" | "incidentDetail" | "updateIncidentWriteUp" | "acknowledgeIncident" | "hasOpenIncident" | "hadIncidentSince" | "outageHandledByPerson" | "openIncidents" | "listChannels" | "getChannel" | "createChannel" | "updateChannel" | "deleteChannel" | "autoEnabledChannelIds" | "monitorsUsingChannel" | "serversUsingChannel" | "upsertPushDevice" | "listPushDevices" | "deletePushDevice" | "pushDevicesForOrganization" | "deletePushDeviceByToken" | "managedOrgsWithoutPushChannel" | "channelsToAlert" | "channelsByIds" | "logDeliveries" | "queueDeliveries" | "claimDelivery" | "markDeliveryEmailQuotaAttempt" | "finishDelivery" | "claimRetries" | "pendingHousekeeping" | "sweepStuckDeliveries" | "incidentDeliveries" | "scheduleFollowUps" | "claimReminders" | "claimEscalations" | "getDefaultAlerting" | "saveDefaultAlerting" | "getProjectAlerting" | "saveProjectAlerting" | "listDeliveries" | "subscribersFor" | "getSettings" | "saveSettings" | "listMaintenance" | "endMaintenance" | "deleteMaintenance" | "listStatusPages" | "getStatusPage" | "slugTaken" | "createStatusPage" | "updateStatusPage" | "deleteStatusPage" | "pageComponents" | "setPageComponents" | "listSubscribers" | "deleteSubscriber" | "statusPageBySlug" | "pageIncidents" | "subscriberCount" | "addSubscriber" | "pageMaintenance" | "claimMaintenanceReminders" | "releaseMaintenanceReminder" | "claimMonthlyReports" | "monthlyReport" | "ownerContacts" | "confirmSubscriber" | "removeSubscriber">;
   return repo;
 }
