@@ -1,0 +1,109 @@
+{
+  "version": 1,
+  "id": "github-release-tag",
+  "privateReachability": false,
+  "name": {
+    "en": "GitHub release tag",
+    "zh": "GitHub Release 标签"
+  },
+  "description": {
+    "en": "Watch a repository's latest release tag and notify when it changes.",
+    "zh": "监听仓库最新 Release 标签，并在变化时通知。"
+  },
+  "inputs": [
+    {
+      "key": "owner",
+      "type": "string",
+      "label": {
+        "en": "Repository owner",
+        "zh": "仓库所有者"
+      },
+      "required": true,
+      "placeholder": {
+        "en": "example-owner",
+        "zh": "example-owner"
+      }
+    },
+    {
+      "key": "repo",
+      "type": "string",
+      "label": {
+        "en": "Repository name",
+        "zh": "仓库名称"
+      },
+      "required": true,
+      "placeholder": {
+        "en": "example-repo",
+        "zh": "example-repo"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Service name",
+        "zh": "服务名称"
+      },
+      "required": false,
+      "default": "GitHub repository"
+    },
+    {
+      "key": "accessToken",
+      "type": "secret",
+      "label": {
+        "en": "GitHub token",
+        "zh": "GitHub 令牌"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional read-only token for a private repository or a higher rate limit.",
+        "zh": "用于私有仓库或更高速率限制的可选只读令牌。"
+      }
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "jsonAssertions",
+    "changePaths",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} latest release",
+    "target": "https://api.github.com/repos/{{owner}}/{{repo}}/releases/latest",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 900,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Accept": "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "jsonAssertions": [
+      {
+        "path": "$.tag_name",
+        "op": "exists",
+        "value": ""
+      }
+    ],
+    "changePaths": [
+      "$.tag_name"
+    ],
+    "tags": [
+      "github",
+      "release"
+    ]
+  }
+}

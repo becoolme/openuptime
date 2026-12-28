@@ -1,0 +1,111 @@
+{
+  "version": 1,
+  "id": "ollama-version",
+  "privateReachability": true,
+  "name": {
+    "en": "Ollama version",
+    "zh": "Ollama 版本"
+  },
+  "description": {
+    "en": "Check the Ollama version endpoint, with an optional notice when the version changes.",
+    "zh": "检查 Ollama 版本端点，并可在版本变化时收到提醒。"
+  },
+  "inputs": [
+    {
+      "key": "baseUrl",
+      "type": "url",
+      "label": {
+        "en": "Ollama base URL",
+        "zh": "Ollama 基础地址"
+      },
+      "required": true,
+      "description": {
+        "en": "For example http://127.0.0.1:11434, without a trailing slash.",
+        "zh": "例如 http://127.0.0.1:11434，末尾不要带斜杠。"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Service name",
+        "zh": "服务名称"
+      },
+      "required": false,
+      "default": "Ollama"
+    },
+    {
+      "key": "watchVersion",
+      "type": "boolean",
+      "label": {
+        "en": "Version change notice",
+        "zh": "版本变化提醒"
+      },
+      "required": false,
+      "description": {
+        "en": "Keep enabled to send a field-change notice when $.version changes; uptime is not affected.",
+        "zh": "启用后，$.version 变化会发送字段变化提醒，不影响可用性。"
+      },
+      "default": true
+    },
+    {
+      "key": "accessToken",
+      "type": "secret",
+      "label": {
+        "en": "Bearer token",
+        "zh": "Bearer 令牌"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional token when Ollama sits behind an authenticating proxy.",
+        "zh": "当 Ollama 位于认证代理之后时使用的可选令牌。"
+      }
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "jsonAssertions",
+    "changePaths",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} version",
+    "target": "{{baseUrl}}/api/version",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "jsonAssertions": [
+      {
+        "path": "$.version",
+        "op": "exists",
+        "value": ""
+      }
+    ],
+    "changePaths": [
+      {
+        "$when": "watchVersion",
+        "$value": "$.version"
+      }
+    ],
+    "tags": [
+      "ollama",
+      "version"
+    ]
+  }
+}

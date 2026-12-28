@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "id": "kubernetes-api-readiness",
+  "privateReachability": true,
+  "name": {
+    "en": "Kubernetes API readiness",
+    "zh": "Kubernetes API 就绪检查"
+  },
+  "description": {
+    "en": "Check the API server's readiness endpoint for its plain-text ok response.",
+    "zh": "检查 API 服务器就绪端点是否返回纯文本 ok。"
+  },
+  "inputs": [
+    {
+      "key": "apiServerUrl",
+      "type": "url",
+      "label": {
+        "en": "API server base URL",
+        "zh": "API 服务器基础地址"
+      },
+      "required": true,
+      "description": {
+        "en": "For example https://cluster.example.com:6443, without a trailing slash.",
+        "zh": "例如 https://cluster.example.com:6443，末尾不要带斜杠。"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Cluster name",
+        "zh": "集群名称"
+      },
+      "required": false,
+      "default": "Kubernetes cluster"
+    },
+    {
+      "key": "accessToken",
+      "type": "secret",
+      "label": {
+        "en": "Service account token",
+        "zh": "Service Account 令牌"
+      },
+      "required": false,
+      "description": {
+        "en": "Optional bearer token when /readyz requires authentication.",
+        "zh": "当 /readyz 需要认证时使用的可选 Bearer 令牌。"
+      }
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "headers",
+    "keyword",
+    "keywordMode",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} API readiness",
+    "target": "{{apiServerUrl}}/readyz",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "headers": {
+      "Authorization": "Bearer {{accessToken}}"
+    },
+    "keyword": "^ok\\n?$",
+    "keywordMode": "matches",
+    "tags": [
+      "kubernetes",
+      "readiness"
+    ]
+  }
+}

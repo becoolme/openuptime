@@ -5,6 +5,16 @@ import { resolveRoute } from "./routes";
 import { ALL, isAllProjects, setProjectCookie } from "./scope";
 import { forgetAll, rememberAll, takeAll } from "./from-all";
 
+/** Keep a monitor-template link while project switching falls back to the monitor list. Inputs are namespaced as input.*; secret inputs are never encoded in these links. */
+export function monitorTemplateSearch(search: string): string {
+  const kept = new URLSearchParams();
+  for (const [key, value] of new URLSearchParams(search)) {
+    if (key === "template" || key.startsWith("input.")) kept.append(key, value);
+  }
+  const text = kept.toString();
+  return text ? `?${text}` : "";
+}
+
 export function navigate(to: string) {
   history.pushState(null, "", lp(to));
   window.dispatchEvent(new PopStateEvent("popstate"));
@@ -18,7 +28,7 @@ export function switchScope() {
   forgetAll(); // an explicit choice of project or workspace wins over "back to All"
   resetCache();
   const hit = resolveRoute(location.pathname);
-  if (!hit || hit.params.length) history.pushState(null, "", lp("/app"));
+  if (!hit || hit.params.length) history.pushState(null, "", lp(`/app${monitorTemplateSearch(location.search)}`));
   prefetch(location.pathname);
   window.dispatchEvent(new Event("ou:scope"));
 }

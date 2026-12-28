@@ -29,6 +29,18 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "service-monitor-template-catalog", date: "2026-12-28", edition: "community",
+    title: { en: "Service monitor template catalog", zh: "服务监控模板目录" },
+    summary: { en: "Ten ready-to-edit templates cover common services, each with a bilingual setup guide and tested behavior.", zh: "十个可直接编辑的模板覆盖常见服务，每个都有中英文配置指南和经过测试的检查行为。" },
+    points: [
+      { en: "The public catalog is searchable and links each template to a guide explaining what the check proves, the permissions and network it needs, and its read-only behavior.", zh: "公开目录支持搜索，每个模板都链接到配置指南，说明检查证明什么、需要什么权限和网络，以及只读行为。" },
+      { en: "Use template opens an editable draft in the chosen project; nothing is created until Create monitor is selected.", zh: "“使用模板”会在所选项目中打开可编辑草稿；只有点击“创建监控”才会创建。" },
+      { en: "Templates for Ollama, OpenAI-compatible APIs, Elasticsearch, GitHub releases, WordPress, Docker Registry, Kubernetes and MCP discovery join the existing OpenUptime and Spring Boot checks.", zh: "除现有的 OpenUptime 和 Spring Boot 检查外，新增 Ollama、OpenAI 兼容 API、Elasticsearch、GitHub Release、WordPress、Docker Registry、Kubernetes 和 MCP 发现模板。" },
+      { en: "Offline fixtures run the real checkers, so each template has a passing response plus a documented failure or field change, without contacting a real service.", zh: "离线夹具运行真实检测器，每个模板都有通过响应以及已记录的失败或字段变化，无需访问真实服务。" },
+    ],
+    link: { href: "/docs/monitor-templates", label: { en: "Browse the template catalog", zh: "浏览模板目录" } },
+  },
+  {
     id: "d1-storage-provider", date: "2026-12-27", edition: "community",
     title: { en: "Cloudflare D1 storage", zh: "Cloudflare D1 存储" },
     summary: { en: "Self-hosted Workers can choose D1 or PostgreSQL when deploying OpenUptime.", zh: "自托管 Worker 部署时可选择 D1 或 PostgreSQL 作为数据库。" },

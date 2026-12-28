@@ -1,0 +1,69 @@
+---
+import Doc from "../../../layouts/Doc.astro";
+import { monitorTemplateGuideById, templateDocuments, type MonitorTemplateGuide, type TemplateDocument } from "@openuptime/monitor-templates";
+
+export function getStaticPaths() {
+  return templateDocuments.map((template) => ({ params: { id: template.id }, props: { template, guide: monitorTemplateGuideById(template.id) } }));
+}
+
+const { template, guide } = Astro.props as { template: TemplateDocument; guide: MonitorTemplateGuide };
+const useHref = `/app?template=${encodeURIComponent(template.id)}`;
+const catalogHref = `/docs/monitor-templates?template=${encodeURIComponent(template.id)}`;
+const target = String(template.monitor.target ?? "");
+const requestLine = template.monitor.type === "mcp" ? `MCP initialize + tools/list ${target}` : `${String(template.monitor.method ?? "GET")} ${target}`;
+---
+<Doc title={`${template.name.en} monitor template`} titleZh={`${template.name.zh}监控模板`} description={template.description.en} descriptionZh={template.description.zh} updated="2026-12-28" toc>
+  <div lang="en">
+    <h1>{template.name.en}</h1>
+    <p class="lede">{template.description.en}</p>
+    <p class="tpl-guide-actions"><a class="btn-s primary" href={useHref}>Use template</a> <a class="btn-s" href={catalogHref}>Back to the template catalog</a></p>
+    <h2 id="proves">What this check proves</h2>
+    <p>{guide.proves.en}</p>
+    <h2 id="setup">Set it up</h2>
+    <ol>
+      {guide.setup.en.map((step) => <li>{step}</li>)}
+    </ol>
+    <pre><code>{requestLine}</code></pre>
+    <h2 id="permissions">Required permissions</h2>
+    <p>{guide.permissions.en}</p>
+    <h2 id="network">Network constraints</h2>
+    <p>{guide.network.en}</p>
+    {template.privateReachability && <p>This service is commonly private. Marking the template as private-network means you must choose a checker or region that is allowed to reach it; the template itself does not bypass network policy.</p>}
+    <h2 id="read-only-behavior">Read-only behavior</h2>
+    <p>{guide.behavior.en}</p>
+    {template.listOnly && <p>This is the list-only distinction: opening or running the monitor must not turn into an inference request or an MCP tool call. If a future monitor needs those operations, configure them explicitly as a separate, reviewed choice.</p>}
+    <h2 id="save-explicitly">Save explicitly</h2>
+    <p>Use template opens a draft in the current project. If the app is showing All projects, choose the intended project first. Nothing is created when the page opens. Review every field, especially the target and blank credentials, then select Create monitor. To discard the draft, close the dialog.</p>
+  </div>
+  <div lang="zh-CN">
+    <h1>{template.name.zh}</h1>
+    <p class="lede">{template.description.zh}</p>
+    <p class="tpl-guide-actions"><a class="btn-s primary" href={useHref}>使用模板</a> <a class="btn-s" href={catalogHref}>返回模板目录</a></p>
+    <h2 id="proves-zh">检查证明什么</h2>
+    <p>{guide.proves.zh}</p>
+    <h2 id="setup-zh">配置步骤</h2>
+    <ol>
+      {guide.setup.zh.map((step) => <li>{step}</li>)}
+    </ol>
+    <pre><code>{requestLine}</code></pre>
+    <h2 id="permissions-zh">所需权限</h2>
+    <p>{guide.permissions.zh}</p>
+    <h2 id="network-zh">网络限制</h2>
+    <p>{guide.network.zh}</p>
+    {template.privateReachability && <p>此类服务通常位于私有网络。模板标记为私有网络表示必须选择允许访问该网络的检测端或区域；模板本身不会绕过网络策略。</p>}
+    <h2 id="read-only-behavior-zh">只读行为</h2>
+    <p>{guide.behavior.zh}</p>
+    {template.listOnly && <p>这就是“仅列表”的区别：打开或运行监控不能变成推理请求或 MCP 工具调用。如果将来确实需要这些操作，必须将其作为单独且经过审阅的选择显式配置。</p>}
+    <h2 id="save-explicitly-zh">明确保存</h2>
+    <p>“使用模板”会在当前项目中打开草稿。如果应用正显示“所有项目”，请先选择目标项目。页面打开时不会创建任何内容。请检查每个字段，尤其是目标和空白凭据，然后点击“创建监控”。如需放弃草稿，关闭对话框即可。</p>
+  </div>
+  <script is:inline define:vars={{ templateId: template.id }}>
+  (() => {
+    try { sessionStorage.setItem("openuptime-monitor-template", templateId); } catch {}
+  })();
+  </script>
+</Doc>
+
+<style is:global>
+  .doc .tpl-guide-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 24px; }
+</style>

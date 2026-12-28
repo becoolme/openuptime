@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "id": "wordpress-rest-index",
+  "privateReachability": false,
+  "name": {
+    "en": "WordPress REST index",
+    "zh": "WordPress REST 索引"
+  },
+  "description": {
+    "en": "Check that a site's WordPress REST API index is available.",
+    "zh": "检查站点的 WordPress REST API 索引是否可用。"
+  },
+  "inputs": [
+    {
+      "key": "baseUrl",
+      "type": "url",
+      "label": {
+        "en": "WordPress home URL",
+        "zh": "WordPress 站点地址"
+      },
+      "required": true,
+      "description": {
+        "en": "For example https://blog.example.com, without a trailing slash.",
+        "zh": "例如 https://blog.example.com，末尾不要带斜杠。"
+      }
+    },
+    {
+      "key": "serviceName",
+      "type": "string",
+      "label": {
+        "en": "Site name",
+        "zh": "站点名称"
+      },
+      "required": false,
+      "default": "WordPress site"
+    }
+  ],
+  "supportedSettings": [
+    "type",
+    "name",
+    "target",
+    "method",
+    "expectedStatus",
+    "intervalSec",
+    "timeoutMs",
+    "failureThreshold",
+    "recoveryThreshold",
+    "jsonAssertions",
+    "tags"
+  ],
+  "monitor": {
+    "type": "http",
+    "name": "{{serviceName}} REST API",
+    "target": "{{baseUrl}}/wp-json/",
+    "method": "GET",
+    "expectedStatus": 200,
+    "intervalSec": 300,
+    "timeoutMs": 10000,
+    "failureThreshold": 2,
+    "recoveryThreshold": 1,
+    "jsonAssertions": [
+      {
+        "path": "$.namespaces",
+        "op": "contains",
+        "value": "wp/v2",
+        "type": "string"
+      },
+      {
+        "path": "$.routes",
+        "op": "exists",
+        "value": ""
+      }
+    ],
+    "tags": [
+      "wordpress",
+      "rest-api"
+    ]
+  }
+}
