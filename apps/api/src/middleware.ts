@@ -34,6 +34,21 @@ export const API_READ_LIMIT = 300;
 export const API_SESSION_READ_LIMIT = 1200;
 export const API_WRITE_LIMIT = 120;
 
+const monitorTemplateDraftRoute = /^\/api\/monitor-templates\/[a-z0-9][a-z0-9-]{1,62}[a-z0-9]\/draft$/;
+
+/**
+ * POST routes whose success changes no stored state. OAuth read authorization and mutation auditing treat them as reads;
+ * abuse limits can still classify them separately because validation cost is not the same thing as mutation cost.
+ */
+export const nonMutatingPost = (method: string, path: string) => method === "POST" && (path === "/api/monitors/import/preview" || monitorTemplateDraftRoute.test(path));
+
+/**
+ * Message previews: they render text and store nothing, and the channel editor asks for one after every pause in typing.
+ * They keep their write scope (only managers may preview) but use the read allowance and are not audited as mutations.
+ */
+const channelPreviewRoute = /^\/api\/channels\/(?:[^/]+\/)?preview$/;
+export const channelPreviewPost = (method: string, path: string) => method === "POST" && channelPreviewRoute.test(path);
+
 /** Stable, non-secret identity of the credential a request was verified with. */
 function credentialKey(c: Context<AppEnv>) {
   const p = c.get("requestPrincipal");
@@ -48,7 +63,7 @@ function credentialKey(c: Context<AppEnv>) {
  * per credential, so one leaked or runaway key cannot hammer list and rollup endpoints without affecting other keys.
  */
 export const credentialRateLimit = createMiddleware<AppEnv>(async (c, next) => {
-  const write = !["GET", "HEAD"].includes(c.req.method);
+  const write = !["GET", "HEAD"].includes(c.req.method) && !(c.req.method === "POST" && monitorTemplateDraftRoute.test(c.req.path)) && !channelPreviewPost(c.req.method, c.req.path);
   const limit = write ? API_WRITE_LIMIT : c.get("requestPrincipal")?.kind === "session" ? API_SESSION_READ_LIMIT : API_READ_LIMIT;
   const key = `api:${write ? "write" : "read"}:${credentialKey(c)}`;
   if (!(await c.get("repo").withinLimit(key, limit, API_RATE_WINDOW_SEC))) {
@@ -78,8 +93,7 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
       throw new HTTPException(401, { message: "This authorization was revoked" });
     }
     if (grant) {
-      const previewImport = c.req.method === "POST" && c.req.path === "/api/monitors/import/preview";
-      const write = !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !previewImport;
+      const write = !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !nonMutatingPost(c.req.method, c.req.path);
       if (!grant.scopes.includes(write ? "mcp:write" : "mcp:read") && !(write ? false : grant.scopes.includes("mcp:write"))) {
         throw new HTTPException(403, { message: `This token lacks the ${write ? "mcp:write" : "mcp:read"} scope` });
       }

@@ -1,6 +1,7 @@
 import type { ApiFlow, InventoryCreate, InventoryUpdate, Monitor, MonitorInventory, NewMonitor, Repo } from "@openuptime/repo";
 import type { Entitlements, Plan } from "./entitlements";
 import { BlockedTarget, checkUserAgent, guardedFetch, targetProblem } from "./netguard";
+import { creationProblem } from "./monitor-validation";
 import { isRegionConfigured } from "./probes";
 import { AUTO, PROBE_TYPES } from "./regions";
 import { MASK, maskHeaders, sameJson } from "./secrets";
@@ -9,8 +10,7 @@ import {
   CREDENTIAL_KEY,
   FIELD_KEYS,
   IMPORT_ALIASES,
-  creationProblem,
-  flowTargetProblem,
+  flowStepsProblem,
   monitorCreateSchema,
   newMonitor,
   normaliseImport,
@@ -387,6 +387,8 @@ export async function analyzeInventory(input: {
   plan: Plan | null;
   activeCount: number;
   autoChannelIds: string[];
+  /** Regions of the project's own outbound probes, revoked ones included. */
+  probeRegions: ReadonlySet<string>;
   signal?: AbortSignal;
   lookupTimeoutMs?: number;
 }): Promise<InventoryAnalysis> {
@@ -454,6 +456,11 @@ export async function analyzeInventory(input: {
       report.skipped.push({ index, sourceId, name, error: invalid });
       continue;
     }
+    // Such a monitor may reach a private network. Moving it to another region would have this server make the request.
+    if (r.outboundOnly === true || v.regions.some((id) => input.probeRegions.has(id))) {
+      report.skipped.push({ index, sourceId, name, error: "regions: monitors that run on your own outbound probes are not synced from an inventory" });
+      continue;
+    }
     if (!v.target.trim()) {
       report.skipped.push({ index, sourceId, name, error: "target: required" });
       continue;
@@ -479,7 +486,7 @@ export async function analyzeInventory(input: {
     }),
     ...candidates.filter((c) => c.v.apiFlow).map((c) => async () => {
       // one slow step must not hide a refused address in a later one, so an unfinished flow is refused
-      flowProblems.set(c.index, await lookupWithin(timeoutMs, flowTargetProblem(c.v.type, c.v.apiFlow, c.v.regions), "The step addresses could not be checked in time"));
+      flowProblems.set(c.index, await lookupWithin(timeoutMs, flowStepsProblem(c.v.apiFlow), "The step addresses could not be checked in time"));
     }),
   ], LOOKUP_CONCURRENCY, input.signal);
   input.signal?.throwIfAborted();
@@ -576,6 +583,10 @@ export function inventoryFailureMessage(e: unknown): string {
 
 export type InventoryRefreshSummary = { checked: number; applied: number; failed: number };
 
+/** Regions reserved by the project's outbound probes; a region the deployment configures itself keeps its usual meaning. */
+export const probeRegionsOf = async (repo: Repo, orgId: string, projectId: string) =>
+  new Set((await repo.listEnrolledProbes(orgId, projectId)).map((p) => p.region).filter((id) => !isRegionConfigured(id)));
+
 /** One periodic refresh attempt for a claimed inventory; failures never pause or delete monitors. */
 async function refreshInventory(repo: Repo, entitlements: Entitlements, inventory: MonitorInventory, deadlineMs: number): Promise<"applied" | "failed"> {
   const attemptedAt = new Date();
@@ -585,14 +596,15 @@ async function refreshInventory(repo: Repo, entitlements: Entitlements, inventor
     const entries = await withinDeadline(left(), async () => parseInventoryDocument(await fetchInventoryDocument(inventory.url, inventory.headers)));
     for (let attempt = 0; attempt < 2; attempt++) {
       const { analysis, plan } = await withinDeadline(left(), async (signal) => {
-        const [allMonitors, activeCount, autoChannelIds, plan] = await Promise.all([
+        const [allMonitors, activeCount, autoChannelIds, plan, probeRegions] = await Promise.all([
           repo.exportMonitors(inventory.organizationId, inventory.projectId),
           repo.activeMonitorCount(inventory.organizationId),
           repo.autoEnabledChannelIds(inventory.organizationId, inventory.projectId),
           entitlements.plan(inventory.organizationId),
+          probeRegionsOf(repo, inventory.organizationId, inventory.projectId),
         ]);
         const current = allMonitors.filter((m) => (m.importSource ?? "") === inventory.source);
-        return { plan, analysis: await analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds, signal }) };
+        return { plan, analysis: await analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds, probeRegions, signal }) };
       });
       // The same document or a concurrent edit can change the state hash between analysis and the transaction; retry
       // the fresh analysis once, still never applying removals automatically.

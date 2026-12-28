@@ -1,7 +1,7 @@
 import { stripLocale } from "./locale-path";
 
 /** The back-office route table, shared by the static shell (404 status for deep links) and the client router. */
-export type NavKey = "monitors" | "servers" | "incidents" | "status-pages" | "alerting" | "maintenance" | "team" | "account" | "api-keys" | "settings" | "usage";
+export type NavKey = "monitors" | "servers" | "incidents" | "status-pages" | "alerting" | "maintenance" | "probes" | "team" | "account" | "api-keys" | "settings" | "usage";
 export type Route = {
   re: RegExp;
   name: string;
@@ -15,7 +15,7 @@ export type Route = {
 
 export const NAV_LABEL: Record<NavKey, string> = {
   monitors: "Monitors", servers: "Servers", incidents: "Incidents", "status-pages": "Status pages", alerting: "Alerting",
-  maintenance: "Maintenance", team: "Team", account: "Account", "api-keys": "API keys", settings: "Settings", usage: "Plan & usage",
+  maintenance: "Maintenance", probes: "Probes", team: "Team", account: "Account", "api-keys": "API keys", settings: "Settings", usage: "Plan & usage",
 };
 
 export const ROUTES: Route[] = [
@@ -24,11 +24,12 @@ export const ROUTES: Route[] = [
   { re: /^\/app\/servers$/, name: "Servers", key: "servers", title: "Servers", data: () => ["/servers"] },
   { re: /^\/app\/servers\/([^/]+)$/, name: "ServerDetail", key: "servers", title: "Server", data: ([id]) => [`/servers/${id}?range=1h`] },
   { re: /^\/app\/incidents$/, name: "Incidents", key: "incidents", title: "Incidents", data: () => ["/incidents"] },
-  { re: /^\/app\/incidents\/([^/]+)$/, name: "IncidentDetail", key: "incidents", title: "Incident", data: ([id]) => [`/incidents/${id}`] },
+  { re: /^\/app\/incidents\/([^/]+)$/, name: "IncidentDetail", key: "incidents", title: "Incident", data: ([id]) => [`/incidents/${id}`, `/incidents/${id}/investigation`] },
   { re: /^\/app\/status-pages$/, name: "StatusPages", key: "status-pages", title: "Status pages", data: () => ["/status-pages"] },
   { re: /^\/app\/status-pages\/([^/]+)$/, name: "StatusPageEditor", key: "status-pages", title: "Status page", data: ([id]) => [`/status-pages/${id}`, "/monitors", `/status-pages/${id}/subscribers`] },
   { re: /^\/app\/alerting$/, name: "Alerting", key: "alerting", title: "Alerting", data: () => ["/channels"] },
   { re: /^\/app\/maintenance$/, name: "Maintenance", key: "maintenance", title: "Maintenance", data: () => ["/maintenance", "/monitors"] },
+  { re: /^\/app\/probes$/, name: "Probes", key: "probes", title: "Probes", data: () => ["/probes"] },
   { re: /^\/app\/team$/, name: "Team", key: "team", title: "Team", data: () => [] },
   { re: /^\/app\/account$/, name: "Account", key: "account", title: "Account", data: () => [] },
   { re: /^\/app\/api-keys$/, name: "ApiKeys", key: "api-keys", title: "API keys", data: () => ["/projects"] },

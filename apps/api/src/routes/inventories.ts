@@ -23,6 +23,7 @@ import {
   inventoryStateHash,
   inventoryUrlProblem,
   parseInventoryDocument,
+  probeRegionsOf,
   withinDeadline,
   type InventoryAnalysis,
 } from "../inventory";
@@ -90,13 +91,14 @@ async function readDocument(c: Context<AppEnv>, inventory: MonitorInventory, att
 
 async function analyzeCurrent(c: Context<AppEnv>, inventory: MonitorInventory, entries: unknown[], plan: Plan | null) {
   const repo = c.get("repo");
-  const [all, activeCount, autoChannelIds] = await Promise.all([
+  const [all, activeCount, autoChannelIds, probeRegions] = await Promise.all([
     repo.exportMonitors(inventory.organizationId, inventory.projectId),
     repo.activeMonitorCount(inventory.organizationId),
     repo.autoEnabledChannelIds(inventory.organizationId, inventory.projectId),
+    probeRegionsOf(repo, inventory.organizationId, inventory.projectId),
   ]);
   const current: Monitor[] = all.filter((m) => (m.importSource ?? "") === inventory.source);
-  const analysis = await withinDeadline(INVENTORY_DEADLINE_MS, (signal) => analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds, signal }));
+  const analysis = await withinDeadline(INVENTORY_DEADLINE_MS, (signal) => analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds, probeRegions, signal }));
   return { analysis, current, plan, autoChannelIds };
 }
 

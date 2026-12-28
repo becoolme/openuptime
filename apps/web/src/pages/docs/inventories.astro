@@ -27,6 +27,7 @@ const createExample = JSON.stringify({
       <li><code>id</code> identifies a service across feeds and releases. Duplicate IDs reject the whole document; a missing or invalid ID skips that row.</li>
       <li>Only fields present on an entry are managed. Omitted fields, <code>channelIds</code>, <code>dependsOnMonitorId</code> and <code>paused</code> stay local, and monitors created by hand are never touched.</li>
       <li>Rows with invalid targets, non-HTTP types, unsupported authentication or invalid values are listed as skipped and never applied.</li>
+      <li>Monitors that run on your own <a href="/docs/regions#private-probes">outbound probes</a> are not synced: such rows are skipped, and the monitor keeps its settings and region.</li>
       <li>Up to 500 services per document. An empty list is treated as a failed fetch, never as a request to remove every monitor.</li>
     </ul>
     <h2 id="connection-safety">Connection safety</h2>
@@ -57,6 +58,7 @@ const createExample = JSON.stringify({
       <li><code>id</code> 在不同发布中标识同一个服务。重复的 ID 会使整个文档被拒绝；缺失或无效的 ID 会跳过该行。</li>
       <li>只有条目中出现的字段才由清单管理。未出现的字段、<code>channelIds</code>、<code>dependsOnMonitorId</code> 和 <code>paused</code> 保留本地设置，手动创建的监控项永远不会被修改。</li>
       <li>目标无效、非 HTTP 类型、不支持认证或字段值无效的行会列为跳过，永远不会应用。</li>
+      <li>在你自己的<a href="/docs/regions#private-probes-zh">出站探针</a>上运行的监控项不参与同步：对应的行会被跳过，监控项保留原有设置和区域。</li>
       <li>每个文档最多 500 个服务。空列表视为获取失败，绝不会被当作删除所有监控项的请求。</li>
     </ul>
     <h2 id="connection-safety-zh">连接安全</h2>

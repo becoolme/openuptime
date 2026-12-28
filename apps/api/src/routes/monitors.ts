@@ -9,120 +9,22 @@ import { creditCost, type Plan } from "../entitlements";
 import { targetProblem } from "../netguard";
 import { MASK, maskHeaders, restoreHeaders, sameJson } from "../secrets";
 import { checkOne, nextAfter } from "../scheduler";
-import { isRegionConfigured, runInRegion, usesOnlyPrivateProbes } from "../probes";
+import { isRegionConfigured, outboundRegion, regionConfiguredFor, runInRegion, usesOnlyPrivateRegions } from "../probes";
 import { AUTO, PROBE_TYPES, REGION_ID } from "../regions";
-import { PING_TARGET_PROBLEM, pingAvailable, pingHost } from "../ping";
+import { pingAvailable } from "../ping";
 
-import { HTTP_METHODS, MAX_REQUEST_BODY_BYTES, requestBodyProblem } from "../http-request";
-import { KEYWORD_MODES, keywordProblem, MAX_KEYWORD_LENGTH } from "../keyword";
+import { requestBodyProblem } from "../http-request";
+import { keywordProblem } from "../keyword";
 import { IMPORT_FORMATS, convertRecord, detectFormat, monitorsOf, type ImportFormat } from "../import-formats";
 
-import { mcpConfigPatchSchema, mcpConfigSchema } from "../mcp-config";
-import { changePathsSchema, fieldConfigProblem } from "../field-changes";
-import { jsonAssertionsSchema } from "../json-assert";
-import { MAX_STATUS_SPEC_LENGTH, parseStatusSpec } from "../status-spec";
-import { apiFlowSchema, fillBlank, flowHasMask, flowHasSecrets, maskFlow, restoreFlow } from "../api-flow";
+import { mcpConfigPatchSchema } from "../mcp-config";
+import { fieldConfigProblem } from "../field-changes";
+import { fillBlank, flowHasSecrets, maskFlow, restoreFlow } from "../api-flow";
 import { mcpCheck } from "../mcp-monitor";
 import { prepareMcpOAuth, addOAuthTiming, mcpRefreshPreviewChanged } from "../mcp-oauth";
+import { creationProblem, fields, monitorCreateSchema as body, monitorCreateSchema, monitorPatchSchema as patchBody, monitorPatchSchema, flowProblem, pingProblem, mcpProblem, rpcProblem, type MonitorCreateInput } from "../monitor-validation";
 
-function rpcProblem(v: { type: string; target: string }): string | null {
-  if (v.type !== "evm" && v.type !== "solana") return null;
-  try {
-    const url = new URL(v.target);
-    if (["http:", "https:"].includes(url.protocol) && !url.username && !url.password && !url.hash) return null;
-  } catch { /* invalid URL */ }
-  return "Blockchain RPC requires an http(s) URL without embedded credentials or a fragment";
-}
-
-function mcpProblem(v: {type: string; target: string; mcpConfig?: McpConfig | null}): string | null {
-  if (v.type !== "mcp") return v.mcpConfig ? "MCP configuration is only valid for MCP monitors" : null;
-  try {
-    const url = new URL(v.target);
-    if (!["http:", "https:"].includes(url.protocol) || url.username || url.password || url.hash) return "MCP requires an http(s) URL without embedded credentials or a fragment; use authentication headers";
-  } catch { return "MCP requires an absolute http(s) URL"; }
-  return null;
-}
-
-const fields = {
-  name: z.string().min(1).max(120).describe("Display name shown in the dashboard, alerts and status-page components."),
-  type: z.enum(["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]).describe("Check protocol; immutable after creation. HTTP checks a URL, WebSocket checks the handshake (and optionally a reply), heartbeat waits for incoming pings, ping sends one ICMP echo request (only where the checker can send ICMP), and other types check a service."),
-  target: z.string().max(2048).describe("HTTP: absolute http(s) URL. WebSocket: ws:// or wss:// URL. TCP: host:port. DNS: hostname. Ping: hostname or IP address. Domain: explicit registered domain, without scheme or path; not a subdomain. Database/Redis: connection URL for that protocol. Heartbeat: leave empty. Public targets only by default."),
-  mcpConfig: mcpConfigSchema.nullable().describe("MCP: requiredTools, optional schemaCheck baseline, and toolCall. Tool calls require explicit enabled=true and may incur charges or modify data. Assertions use JSON Pointer paths into the result. Manager-only configuration."),
-  domainExpiryWarnDays: z.number().int().min(1).max(365).describe("Domain registration only: fail when expiration is this many days away; unknown dates also fail explicitly."),
-  method: z.enum(HTTP_METHODS).describe("HTTP request method; ignored for other monitor types."),
-  requestBody: z.string().max(MAX_REQUEST_BODY_BYTES).nullable().describe("HTTP request body, up to 16384 UTF-8 bytes; unavailable with GET or HEAD. Set Content-Type using headers. Null clears it. Masked values preserve stored secrets on update; owners and admins can read bodies."),
-  expectedStatus: z.number().int().min(100).max(599).describe("HTTP response status that counts as healthy (200 also accepts any 2xx); an expected 3xx is checked without following the redirect. acceptedStatuses replaces it when set."),
-  acceptedStatuses: z.string().max(MAX_STATUS_SPEC_LENGTH).transform((v, ctx) => {
-    if (!v.trim()) return null;
-    const parsed = parseStatusSpec(v);
-    if ("error" in parsed) { ctx.addIssue({ code: "custom", message: parsed.error }); return z.NEVER; }
-    return parsed.normalized;
-  }).nullable().describe("HTTP: statuses that count as healthy, as a comma-separated list of codes (401), ranges (200-299) and classes (2xx); prefix ! to exclude (200-499,!404), and exclusions alone accept everything else (!5xx). Replaces expectedStatus when set; when the list accepts a 301, 302, 303, 307 or 308, redirects are not followed. Null or empty string uses expectedStatus."),
-  intervalSec: z.number().int().min(60).max(86400).describe("Seconds between checks, or the expected heartbeat period. Domain checks are raised to at least 3600 seconds; daily checks are recommended. Hosted plans may require a longer interval."),
-  timeoutMs: z.number().int().min(1000).max(30000).describe("Maximum duration of a check in milliseconds; for domain checks, each IANA/registry request has this timeout and shared cache locks wait at most 3 seconds."),
-  failureThreshold: z.number().int().min(1).max(10).describe("Consecutive failed checks required before opening an incident."),
-  recoveryThreshold: z.number().int().min(1).max(10).describe("Consecutive successful runs (or heartbeat pings) required to recover from down. Default 1; a multi-region vote counts once. Does not delay latency-only recovery."),
-  // no count limit of its own: a region must be configured on the deployment, and only a plan can cap how many one monitor uses
-  regions: z.array(z.string().regex(REGION_ID)).min(1).transform((r) => [...new Set(r)]).describe("Region ids from list_regions. auto uses this deployment; explicit regions work for HTTP, TCP, WebSocket, MCP and ping. A supplied list replaces the existing one."),
-  keyword: z.string().max(MAX_KEYWORD_LENGTH).nullable().describe("HTTP response-body text, or for WebSocket the first message received, to test: plain text, or an RE2 regular expression with keywordMode matches or not_matches. Null disables keyword matching."),
-  keywordMode: z.enum(KEYWORD_MODES).describe("contains or absent: the HTTP response body (or the WebSocket message) must or must not contain keyword as plain text. matches or not_matches: keyword is an RE2 regular expression that must or must not match somewhere in it; (?i) at the start ignores case. Backreferences and lookarounds are not supported."),
-  // an absolute http(s) URL or a path; blank means "any destination"
-  expectedLocation: z.string().trim().max(2048).refine((v) => v === "" || v.startsWith("/") || /^https?:\/\/\S+$/i.test(v), "Use a full http(s) URL or a path starting with /").transform((v) => v || null).nullable().describe("For an expected HTTP redirect (3xx), require this Location URL or path; null or empty string accepts any destination."),
-  changePaths: changePathsSchema.describe("HTTP only: up to 10 paths. $ watches the whole response (JSON, plain text or HTML); other paths select JSON fields. Notify when a value changes since the last valid response, without changing uptime status. First response establishes the baseline."),
-  jsonAssertions: jsonAssertionsSchema.describe("HTTP only: up to 10 checks on the JSON response body, all of which must hold. path is like $.data.status or $.items[0].id; op is equals, not_equals, contains, exists, not_exists, greater_than or less_than; value is compared as text, number, boolean or null to match the JSON value. Optional type (any, string, number or boolean) makes equals, not_equals and contains strict about the JSON type; optional status is a status list such as 2xx or 200,429 that limits the assertion to those response statuses, so one monitor can accept 200 and 429 and only assert on the 200 body. A supplied list replaces the existing one."),
-  apiFlow: apiFlowSchema.nullable().describe("HTTP only: a multi-step API check. The monitor's own request runs first, then up to 5 steps in order; the check fails at the first request that fails. extract reads values ({ name, from: json with a $.path, or header with a header name }) from an answer; a later step uses them as {{name}} in its URL path or query, header values and body, never in the host. Each step has name, method, url, headers, body, expectedStatus, jsonAssertions and extract. The monitor's timeout covers all requests together. Read values are treated as secrets and removed from errors. Step header values and bodies are masked for members who are not owners or admins; masked values keep the stored ones of the step at the same position. Null removes the steps."),
-  headers: z.record(z.string().max(100), z.string().max(2000)).describe("HTTP (or WebSocket handshake) request headers; replaces the header map. An empty object removes all custom headers. Existing masked values preserve stored secrets."),
-  // sent as one text message after the handshake; blank means "handshake only"
-  wsMessage: z.string().max(2000).transform((v) => v || null).nullable().describe("WebSocket only: text message sent once the connection is open; a message must then come back within the timeout. Not a secret: put credentials in headers. Null or empty string checks the handshake only."),
-  dnsRecordType: z.enum(["A", "AAAA", "CNAME", "MX", "TXT", "NS"]).describe("DNS record type; default A. Queries Cloudflare's public DoH resolver."),
-  dnsExpectedValue: z.string().max(2000).transform((v) => v || null).nullable().describe("Optional DNS answer value. At least one answer of the selected type must match. TXT uses quoted DNS presentation; MX includes priority. Empty or null accepts any answer of that type."),
-  dnsMatchMode: z.enum(["exact", "contains"]).describe("DNS answer match: exact or case-sensitive substring. Hostnames in CNAME/NS and MX exact matches ignore case and trailing dots."),
-  graceSec: z.number().int().min(0).max(86400).describe("Extra seconds allowed after a heartbeat deadline before it counts as missed; used only for heartbeat monitors."),
-  channelIds: z.array(z.string().uuid()).max(50).describe("Alert-channel UUIDs from list_channels. Replaces the selected channels; an empty list clears them. Newly created monitors also inherit auto-enabled channels."),
-  tags: z.array(z.string().trim().min(1).max(32)).max(20).describe("Dashboard filter labels; a supplied list replaces the existing tags, and an empty list clears them."),
-  slowThresholdMs: z.number().int().min(100).max(60000).describe("Latency in milliseconds above which a successful check counts as slow."),
-  slowAlertAfter: z.number().int().min(0).max(20).describe("Consecutive slow checks required for a slow-response alert; zero disables these alerts."),
-  // another monitor of the same project; while it is down this one opens no incidents and sends no alerts
-  dependsOnMonitorId: z.string().uuid().nullable().describe("Parent monitor UUID in the same project; suppresses new incidents and alerts while the parent is down. Null removes the dependency."),
-  // several regions: how many must fail before the monitor goes down; 0 = a majority of the regions that answered
-  minRegionsFailing: z.number().int().min(0).max(20).describe("Failed regions needed to mark a multi-region monitor down; zero uses a majority of regions that answered."),
-};
-
-/** Create: omitted fields take defaults. */
-const body = z.object({
-  ...fields,
-  type: fields.type.default("http"),
-  target: fields.target.default(""),
-  method: fields.method.default("GET"),
-  requestBody: fields.requestBody.default(null),
-  mcpConfig: fields.mcpConfig.default(null),
-  domainExpiryWarnDays: fields.domainExpiryWarnDays.default(30),
-  expectedStatus: fields.expectedStatus.default(200),
-  acceptedStatuses: fields.acceptedStatuses.default(null),
-  intervalSec: fields.intervalSec.default(60),
-  timeoutMs: fields.timeoutMs.default(10000),
-  failureThreshold: fields.failureThreshold.default(3),
-  recoveryThreshold: fields.recoveryThreshold.default(1),
-  regions: fields.regions.default(["auto"]),
-  keyword: fields.keyword.default(null),
-  keywordMode: fields.keywordMode.default("contains"),
-  expectedLocation: fields.expectedLocation.default(null),
-  jsonAssertions: fields.jsonAssertions.default([]),
-  changePaths: fields.changePaths.default([]),
-  apiFlow: fields.apiFlow.default(null),
-  headers: fields.headers.default({}),
-  wsMessage: fields.wsMessage.default(null),
-  dnsRecordType: fields.dnsRecordType.default("A"),
-  dnsExpectedValue: fields.dnsExpectedValue.default(null),
-  dnsMatchMode: fields.dnsMatchMode.default("exact"),
-  graceSec: fields.graceSec.default(0),
-  channelIds: fields.channelIds.default([]),
-  tags: fields.tags.default([]),
-  slowThresholdMs: fields.slowThresholdMs.default(1500),
-  slowAlertAfter: fields.slowAlertAfter.default(0),
-  dependsOnMonitorId: fields.dependsOnMonitorId.default(null),
-  minRegionsFailing: fields.minRegionsFailing.default(0),
-});
+export { monitorCreateSchema, monitorPatchSchema };
 
 const bulkBody = z.object({
   ids: z.array(z.string().uuid()).min(1).max(200).transform((ids) => [...new Set(ids)]).describe("Monitor UUIDs in the active project, up to 200."),
@@ -140,7 +42,7 @@ export const monitorImportSchema = z.object({
 });
 export const FIELD_KEYS = Object.keys(fields);
 /** Keys accepted from other tools or carrying import metadata rather than monitor fields. */
-export const IMPORT_ALIASES = new Set(["source", "sourceId", "id", "friendly_name", "friendlyName", "url", "hostname", "host", "port", "interval", "keyword_value", "expectedKeyword", "accepted_statuscodes"]);
+export const IMPORT_ALIASES = new Set(["outboundOnly", "source", "sourceId", "id", "friendly_name", "friendlyName", "url", "hostname", "host", "port", "interval", "keyword_value", "expectedKeyword", "accepted_statuscodes"]);
 
 /** Accepts our own export plus the common spellings of other tools (UptimeRobot, Uptime Kuma, UptimeFlare style). */
 export function normaliseImport(raw: unknown): unknown {
@@ -170,28 +72,13 @@ export function normaliseImport(raw: unknown): unknown {
   return o;
 }
 
-/** Update: only named fields change (defaults here would silently reset the rest); type is immutable. */
-const patchBody = z.object(fields).partial().omit({ type: true }).extend({
-  mcpConfig: mcpConfigPatchSchema.nullable().optional().describe(`${fields.mcpConfig.description} Omit oauth to keep the stored credentials; with oauth.mode refresh_token, omit oauth.refreshToken to keep the stored (rotating) token.`),
-  paused: z.boolean().optional().describe("True pauses checks and alerts; false resumes checking with pending status. Prefer pause_monitor or resume_monitor for this change alone.") });
-
-/** Exposed for the MCP tool definitions so they cannot drift from the REST validation. */
-export const monitorCreateSchema = body;
-export const monitorPatchSchema = patchBody;
-
-export const PING_UNAVAILABLE = "This server cannot send ping (ICMP), so a ping monitor cannot run here. Choose a probe region that can, or check a TCP port instead.";
+const PING_UNAVAILABLE = "This server cannot send ping (ICMP), so a ping monitor cannot run here. Choose a probe region that can, or check a TCP port instead.";
 
 const DNS_DEFAULTS = { dnsRecordType: "A", dnsExpectedValue: null, dnsMatchMode: "exact" } as const;
 
-const pingProblem = (v: { type: string; target: string }) => v.type === "ping" && !pingHost(v.target) ? PING_TARGET_PROBLEM : null;
-const flowProblem = (v: { type: string; apiFlow?: unknown }) => v.apiFlow && v.type !== "http" ? "API steps are available for HTTP monitors only" : null;
-export const creationProblem = (v: z.infer<typeof body>) => v.requestBody === MASK ? "A masked request body cannot be imported or created; supply the original body"
-  : flowHasMask(v.apiFlow) ? "Masked step headers or bodies cannot be imported or created; supply the original values"
-  : fieldConfigProblem(v) ?? pingProblem(v) ?? flowProblem(v) ?? rpcProblem(v) ?? mcpProblem(v) ?? requestBodyProblem(v) ?? (v.keyword ? keywordProblem(v.keyword, v.keywordMode) : null);
-
 /** Every step URL is held to the same target rules as the monitor's own; placeholders cannot reach the host. */
-export async function flowTargetProblem(type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[]) {
-  if (!flow || usesOnlyPrivateProbes(type, regions)) return null;
+export async function flowStepsProblem(flow: { steps: { url: string }[] } | null | undefined) {
+  if (!flow) return null;
   for (const [i, s] of flow.steps.entries()) {
     const error = await targetProblem("http", fillBlank(s.url));
     if (error) return `Step ${i + 1}: ${error}`;
@@ -199,7 +86,13 @@ export async function flowTargetProblem(type: string, flow: { steps: { url: stri
   return null;
 }
 
-export const newMonitor = (v: z.infer<typeof body>) => ({
+/** As flowStepsProblem, unless the monitor runs only on private probes, where the steps need not be public. */
+async function flowTargetProblem(c: Context<AppEnv>, type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[], projectId = c.get("projectId")) {
+  if (!flow || await usesOnlyPrivateRegions(c.get("repo"), type, regions, c.get("orgId"), projectId)) return null;
+  return flowStepsProblem(flow);
+}
+
+export const newMonitor = (v: MonitorCreateInput) => ({
   ...v,
   ...(v.type !== "dns" ? DNS_DEFAULTS : {}),
   heartbeatToken: v.type === "heartbeat" ? crypto.randomUUID().replace(/-/g, "") : null,
@@ -248,15 +141,36 @@ const monitorLimitBody = (plan: Plan, active: number) =>
  * default and always fine. Anything else needs a probe configured on this deployment, a type a probe can run, and room in
  * the plan.
  */
-async function regionProblem(c: Context<AppEnv>, type: string, regions: string[]) {
+async function regionProblem(c: Context<AppEnv>, type: string, regions: string[], method = "GET", apiFlow = false, projectId = c.get("projectId")) {
   const wanted = [...new Set(regions)];
   if (type === "ping" && wanted.every((r) => r === AUTO) && !(await pingAvailable())) return c.json({ error: PING_UNAVAILABLE, code: "ping_unavailable" }, 400);
   if (wanted.every((r) => r === AUTO)) return null;
   if (!(PROBE_TYPES as readonly string[]).includes(type)) {
     return c.json({ error: `Regions other than auto are available for ${PROBE_TYPES.join(" and ")} monitors only`, code: "regions_not_supported" }, 400);
   }
-  const unknown = wanted.filter((r) => !isRegionConfigured(r));
+  const repo = c.get("repo");
+  const unknown: string[] = [];
+  const outbound: string[] = [];
+  for (const r of wanted) {
+    if (isRegionConfigured(r)) {
+      if (r !== AUTO && await repo.enrolledProbeByRegion(c.get("orgId"), projectId, r, { includeRevoked: true })) {
+        return c.json({ error: "Choose a region without a private probe name conflict", code: "region_reserved" }, 400);
+      }
+      continue;
+    }
+    if (await outboundRegion(repo, c.get("orgId"), projectId, r)) { outbound.push(r); continue; }
+    unknown.push(r);
+  }
   if (unknown.length) return c.json({ error: `Unknown region: ${unknown.join(", ")}`, code: "unknown_region", regions: unknown }, 400);
+  if (outbound.length && outbound.length !== wanted.length) {
+    return c.json({ error: "An outbound private probe region cannot be combined with other regions", code: "regions_mixed_private" }, 400);
+  }
+  if (outbound.length && type !== "http" && type !== "tcp") {
+    return c.json({ error: "Outbound private probes support HTTP GET and TCP monitors only", code: "regions_not_supported" }, 400);
+  }
+  if (outbound.length && type === "http" && (method !== "GET" || apiFlow)) {
+    return c.json({ error: "Outbound private probes support HTTP GET and TCP monitors only", code: "regions_not_supported" }, 400);
+  }
   const plan = await c.get("entitlements").plan(c.get("orgId"));
   if (plan?.maxRegions != null && wanted.length > plan.maxRegions) {
     return c.json({ error: `The ${plan.name} plan checks from at most ${plan.maxRegions} region${plan.maxRegions === 1 ? "" : "s"} per monitor`, code: "regions_not_allowed", limit: plan.maxRegions, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
@@ -309,8 +223,8 @@ async function channelIdsProblem(c: Context<AppEnv>, projectId: string | null, c
 }
 
 /** HTTP 400 for a target that points at a private address (unless the deployment allows those), or null. */
-async function refuseTarget(c: Context<AppEnv>, type: string, target: string, regions: string[] = ["auto"]) {
-  if (usesOnlyPrivateProbes(type, regions)) return null;
+async function refuseTarget(c: Context<AppEnv>, type: string, target: string, regions: string[] = ["auto"], projectId = c.get("projectId")) {
+  if (await usesOnlyPrivateRegions(c.get("repo"), type, regions, c.get("orgId"), projectId)) return null;
   const error = await targetProblem(type, target);
   return error ? c.json({ error, code: "target_not_allowed" }, 400) : null;
 }
@@ -329,7 +243,7 @@ const shown = async <T extends { headers?: Record<string, string> | null; reques
   const manager = await isManager(c);
   return rows.map(row => {
     // Response values are runtime state, not public monitor configuration.
-    const { changeBaseline: _baseline, changeGeneration: _generation, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number };
+    const { changeBaseline: _baseline, changeGeneration: _generation, changeHistorySince: _historySince, ...m } = row as T & { changeBaseline?: unknown; changeGeneration?: number; changeHistorySince?: unknown };
     if (manager) return (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig) } : m) as T;
     return { ...m, ...(m.type === "mcp" ? { mcpConfig: null, mcpBaseline: null, mcpObservation: null, mcpConfigRedacted: true } : {}),
       ...(m.headers ? { headers: maskHeaders(m.headers) } : {}), ...(m.requestBody ? { requestBody: MASK } : {}),
@@ -366,8 +280,12 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   }
   type Row = { index: number; name: string | null; source?: string; sourceId?: string; status: string; monitorId?: string | null; error?: string; warnings: string[]; type?: string; intervalSec?: number; regions?: string[] };
   const report: Row[] = [];
-  const candidates: { row: Row; value: z.infer<typeof body>; source: string; sourceId: string }[] = [];
+  const candidates: { row: Row; value: MonitorCreateInput; source: string; sourceId: string }[] = [];
   const plan = await c.get("entitlements").plan(c.get("orgId"));
+  const enrollments = await c.get("repo").listEnrolledProbes(c.get("orgId"), c.get("projectId"));
+  const reserved = new Set(enrollments.map((p) => p.region));
+  const enrolledRegions = new Map(enrollments
+    .filter((p) => !p.revokedAt && !isRegionConfigured(p.region)).map((p) => [p.region, p] as const));
   const aliases = IMPORT_ALIASES;
   const lookups = new Map<string, Promise<string | null>>();
   for (const [index, original] of list.entries()) {
@@ -411,12 +329,30 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
     if (Array.isArray(r.channelIds) && r.channelIds.length) row.warnings.push("Source channel references are not imported; destination auto-enabled channels apply");
     if (r.dependsOnMonitorId) row.warnings.push("Source monitor dependencies are not imported");
     if (v.type !== "heartbeat" && !v.target.trim()) { row.error = "target: required"; continue; }
+    const room = plan?.maxRegions ?? Infinity;
+    const requested = [...new Set(v.regions)];
+    const outbound = r.outboundOnly === true || requested.some((id) => reserved.has(id));
+    if (outbound) {
+      // Never silently turn private work into a coordinator check when importing into a different project.
+      if (!requested.length || requested.some((id) => !enrolledRegions.has(id)) || room < requested.length) {
+        row.error = "Select active outbound probes in this project for all private regions"; continue;
+      }
+      if (v.type !== "tcp" && !(v.type === "http" && v.method === "GET" && !v.apiFlow?.steps?.length)) {
+        row.error = "Outbound private probes support HTTP GET and TCP monitors only"; continue;
+      }
+    }
+    const usable = outbound ? requested : (PROBE_TYPES as readonly string[]).includes(v.type)
+      ? requested.filter(isRegionConfigured).slice(0, room)
+      : [];
+    const regions = usable.length ? usable : [AUTO];
+    if (JSON.stringify(v.regions) !== JSON.stringify(regions)) row.warnings.push("Regions adjusted to this deployment and plan");
+    v.regions = regions;
     // a file often repeats a host; resolve each distinct target once (a read-only grant may run previews)
     const lookupKey = `${v.type}\0${v.target}\0${v.regions.join(",")}`;
-    if (!lookups.has(lookupKey)) lookups.set(lookupKey, usesOnlyPrivateProbes(v.type, v.regions) ? Promise.resolve(null) : targetProblem(v.type, v.target));
+    if (!lookups.has(lookupKey)) lookups.set(lookupKey, (await usesOnlyPrivateRegions(c.get("repo"), v.type, v.regions, c.get("orgId"), c.get("projectId"))) ? Promise.resolve(null) : targetProblem(v.type, v.target));
     const problem = await lookups.get(lookupKey)!;
     if (problem) { row.error = `target: ${problem}`; continue; }
-    const badStep = await flowTargetProblem(v.type, v.apiFlow, v.regions);
+    const badStep = await flowTargetProblem(c, v.type, v.apiFlow, v.regions);
     if (badStep) { row.error = `apiFlow: ${badStep}`; continue; }
     let sourceId: string;
     const identity = r.sourceId ?? r.id;
@@ -428,11 +364,6 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
       sourceId = "sha256:" + [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
       row.warnings.push("No sourceId supplied; identity is derived from type, name and target. Changing them creates a new monitor");
     }
-    const room = plan?.maxRegions ?? Infinity;
-    const usable = (PROBE_TYPES as readonly string[]).includes(v.type) ? [...new Set(v.regions)].filter(isRegionConfigured).slice(0, room) : [];
-    const regions = usable.length ? usable : [AUTO];
-    if (JSON.stringify(v.regions) !== JSON.stringify(regions)) row.warnings.push("Regions adjusted to this deployment and plan");
-    v.regions = regions;
     if (v.type === "ping" && regions.every((r) => r === AUTO) && !(await pingAvailable())) { Object.assign(row, { source: source.data, sourceId, error: PING_UNAVAILABLE }); continue; }
     if (v.type === "domain") {
       const bounded = Math.min(86400, Math.max(v.intervalSec, 3600));
@@ -477,9 +408,9 @@ export const monitors = new Hono<AppEnv>()
     if (v.type === "domain") v.intervalSec = Math.min(86400, Math.max(v.intervalSec, 3600));
     const blocked = await refuseTarget(c, v.type, v.target, v.regions);
     if (blocked) return blocked;
-    const badStep = await flowTargetProblem(v.type, v.apiFlow, v.regions);
+    const badStep = await flowTargetProblem(c, v.type, v.apiFlow, v.regions);
     if (badStep) return c.json({ error: badStep, code: "target_not_allowed" }, 400);
-    const badRegion = await regionProblem(c, v.type, v.regions);
+    const badRegion = await regionProblem(c, v.type, v.regions, v.method, !!v.apiFlow?.steps.length);
     if (badRegion) return badRegion;
     const badParent = await dependencyProblem(c, c.get("projectId"), null, v.dependsOnMonitorId);
     if (badParent) return badParent;
@@ -533,6 +464,11 @@ export const monitors = new Hono<AppEnv>()
     const rows = await c.get("repo").exportMonitors(c.get("orgId"), c.get("projectId"));
     // OAuth secrets stay with this monitor: a copied refresh token would be shared, and burned, by two monitors.
     const monitors = (await shown(c, rows)).map((m) => (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig, { clientSecret: true }) } : m)).map((m) => Object.fromEntries(FIELD_KEYS.filter((k) => k !== "channelIds" && k !== "dependsOnMonitorId").map((k) => [k, (m as unknown as Record<string, unknown>)[k]]).concat([["source", m.importSource ?? "openuptime"], ["sourceId", m.importSourceId ?? m.id]])));
+    // Carry the private routing constraint across workspaces, without copying a probe or its credentials.
+    const reserved = new Set((await c.get("repo").listEnrolledProbes(c.get("orgId"), c.get("projectId"))).map((p) => p.region));
+    rows.forEach((row, i) => {
+      if (row.regions.some((region) => reserved.has(region))) monitors[i].outboundOnly = true;
+    });
     c.header("content-disposition", 'attachment; filename="openuptime-monitors.json"');
     return c.json({ version: 1, exportedAt: new Date().toISOString(), monitors });
   })
@@ -675,7 +611,7 @@ export const monitors = new Hono<AppEnv>()
         return c.json({ error: "Only workspace owners and admins can change request settings while keeping stored headers or request body", code: "protected_request_headers" }, 403);
       }
       if (v.apiFlow !== undefined && !sameJson(nextFlow, current.apiFlow ?? null)) {
-        const badStep = await flowTargetProblem(current.type, nextFlow, v.regions ?? current.regions);
+        const badStep = await flowTargetProblem(c, current.type, nextFlow, v.regions ?? current.regions, current.projectId);
         if (badStep) return c.json({ error: badStep, code: "target_not_allowed" }, 400);
       }
     }
@@ -684,18 +620,21 @@ export const monitors = new Hono<AppEnv>()
       if (!current) return c.json({ error: "Not found" }, 404);
       const malformed = pingProblem({ type: current.type, target: v.target });
       if (malformed) return c.json({ error: malformed }, 400);
-      const blocked = await refuseTarget(c, current.type, v.target, v.regions ?? current.regions);
+      const blocked = await refuseTarget(c, current.type, v.target, v.regions ?? current.regions, current.projectId);
       if (blocked) return blocked;
     }
     if (v.regions !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (!current) return c.json({ error: "Not found" }, 404);
-      const badRegion = await regionProblem(c, current.type, v.regions);
+      const nextFlow = v.apiFlow === undefined ? current.apiFlow : v.apiFlow;
+      const badRegion = await regionProblem(c, current.type, v.regions, v.method ?? current.method, !!nextFlow?.steps.length, current.projectId);
       if (badRegion) return badRegion;
-      if (current.type === "mcp") {
-        const blocked = await refuseTarget(c, current.type, v.target ?? current.target, v.regions);
-        if (blocked) return blocked;
-      }
+      const blocked = await refuseTarget(c, current.type, v.target ?? current.target, v.regions, current.projectId);
+      if (blocked) return blocked;
+    } else if ((v.method !== undefined || v.apiFlow !== undefined) && stored.type === "http") {
+      const nextFlow = v.apiFlow === undefined ? stored.apiFlow : v.apiFlow;
+      const badRegion = await regionProblem(c, stored.type, stored.regions, v.method ?? stored.method, !!nextFlow?.steps.length, stored.projectId);
+      if (badRegion) return badRegion;
     }
     if (v.dependsOnMonitorId !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
@@ -776,7 +715,13 @@ export const monitors = new Hono<AppEnv>()
       if (!(PROBE_TYPES as readonly string[]).includes(m.type) && region !== AUTO) {
         return c.json({ error: `Regions other than auto are available for ${PROBE_TYPES.join(" and ")} monitors only`, code: "regions_not_supported" }, 400);
       }
-      if (!isRegionConfigured(region)) return c.json({ error: `Unknown region: ${region}`, code: "unknown_region", regions: [region] }, 400);
+      if (!m.regions.includes(region)) {
+        const reserved = new Set((await repo.listEnrolledProbes(m.organizationId, m.projectId)).map((p) => p.region));
+        if (reserved.has(region) || m.regions.some((id) => reserved.has(id))) {
+          return c.json({ error: "Use a private region selected on this monitor", code: "regions_mixed_private" }, 400);
+        }
+      }
+      if (!(await regionConfiguredFor(repo, m.organizationId, m.projectId, region))) return c.json({ error: `Unknown region: ${region}`, code: "unknown_region", regions: [region] }, 400);
     }
     // a manual check makes outbound requests at the caller's choosing, so one user can only ask so often
     if (!(await repo.withinLimit(`manualcheck:${c.get("userId")}`, 20, 600))) {

@@ -316,6 +316,38 @@ describe.skipIf(!url)("JSON monitor inventories", () => {
     expect(refuseRemoval.body.code).toBe("inventory_removal_not_missing");
   });
 
+  it("never moves a monitor off the project's own outbound probe", async () => {
+    const { call } = await account();
+    const region = `office-${crypto.randomUUID().slice(0, 8)}`;
+    const enrolled = await call("POST", "/probes", { name: "Office network", region });
+    expect(enrolled.status).toBe(201);
+    const id = (await createInventory(call)).body.id;
+
+    // a new entry, an exported private monitor and one whose region was chosen here after an earlier sync
+    reply = () => Response.json(JSON.parse(services(service("local", "Local"))));
+    const first = await preview(call, id);
+    expect((await apply(call, id, { destination: first.body.destination, previewToken: first.body.previewToken })).status).toBe(200);
+    const [local] = (await call("GET", "/monitors")).body as { id: string }[];
+    expect((await call("PATCH", `/monitors/${local.id}`, { regions: [region] })).status).toBe(200);
+    const feed = [service("local", "Renamed", "/health", { regions: ["auto"] }), service("named", "Named", "/a", { regions: [region] }), service("export", "Export", "/b", { outboundOnly: true })];
+    reply = () => Response.json(JSON.parse(services(...feed)));
+    const named = await preview(call, id);
+    expect(named.body.skipped.map((s: { sourceId: string }) => s.sourceId)).toEqual(["named", "export"]);
+
+    // leaving the region out keeps it local, so the row is skipped rather than applied with another region
+    reply = () => Response.json(JSON.parse(services(service("local", "Renamed"), ...feed.slice(1))));
+    const kept = await preview(call, id);
+    expect(kept.body).toMatchObject({ additions: [], edits: [], missing: [], canApply: false });
+    expect(kept.body.skipped).toHaveLength(3);
+    expect(kept.body.skipped[0].error).toMatch(/outbound probes/);
+
+    // the region stays reserved after the probe is revoked
+    expect((await call("DELETE", `/probes/${enrolled.body.probe.id}`)).status).toBeLessThan(300);
+    expect((await preview(call, id)).body.skipped).toHaveLength(3);
+    const monitors = (await call("GET", "/monitors")).body as { regions: string[] }[];
+    expect(monitors.map((m) => m.regions)).toEqual([[region]]);
+  });
+
   it("skips invalid rows, rejects duplicate IDs and checks redirect destinations without forwarding credentials", async () => {
     const { call } = await account();
     const inventory = await createInventory(call, { headers: { Authorization: "Bearer inventory-secret" } });

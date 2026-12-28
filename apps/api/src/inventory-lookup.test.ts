@@ -11,7 +11,7 @@ const input = (n: number, extra: Record<string, unknown> = {}) => {
   return {
     inventory: { source: "inventory:test", organizationId: "o", projectId: "p", updatedAt: new Date(0) } as never,
     entries: Array.from({ length: n }, (_, i) => ({ id: `s${i}`, name: `S${i}`, target: `https://h${i}-${run}.example.com/health`, ...extra })),
-    current: [], plan: null, activeCount: 0, autoChannelIds: [],
+    current: [], plan: null, activeCount: 0, autoChannelIds: [], probeRegions: new Set<string>(),
   };
 };
 

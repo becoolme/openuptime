@@ -139,6 +139,15 @@ describe.skipIf(!url)("Idempotency-Key on create endpoints", () => {
     const first = await create();
     expect(first.status).toBe(201);
     const id = (await first.json() as { id: string }).id;
+    // Rewriting the original membership can change physical row order, but not the caller's workspace.
+    const db = openDatabase(url!, { max: 1 });
+    try {
+      const [owner] = await db.query<{ user_id: string }>("select user_id from member where organization_id = $1", [id]);
+      await db.query("update member set created_at = created_at - interval '1 day' where user_id = $1 and organization_id <> $2", [owner.user_id, id]);
+      expect(await db.repo.anyWorkspaceOf(owner.user_id)).not.toBe(id);
+    } finally {
+      await db.close(1);
+    }
     const retry = await create();
     expect(retry.status).toBe(201);
     expect(retry.headers.get("idempotency-replayed")).toBe("true");
