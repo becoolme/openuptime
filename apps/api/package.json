@@ -14,7 +14,7 @@
     "build:glama": "esbuild scripts/glama-api.ts --bundle --platform=node --target=node22 --format=esm --outfile=dist/glama-api.mjs --banner:js=\"import{createRequire as __cr}from'node:module';const require=__cr(import.meta.url);\""
   },
   "dependencies": {
-    "@better-auth/api-key": "1.7.7",
+    "@better-auth/api-key": "1.7.30",
     "@better-auth/oauth-provider": "1.7.7",
     "@better-auth/passkey": "1.7.7",
     "@hono/node-server": "^2.1.4",
