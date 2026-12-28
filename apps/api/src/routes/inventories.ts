@@ -8,10 +8,13 @@ import { ALL_PROJECTS, cookieValue, listedProjects, requireManager, uuidParams }
 import { MASK, maskHeaders, restoreHeaders } from "../secrets";
 import { sourceSchema } from "./monitors";
 import {
+  INVENTORY_DEADLINE_MS,
   INVENTORY_DEFAULT_REFRESH_SEC,
+  INVENTORY_MAX_CONNECTIONS,
   INVENTORY_MAX_ENTRIES,
   INVENTORY_MAX_REFRESH_SEC,
   INVENTORY_MIN_REFRESH_SEC,
+  InventoryApplyError,
   InventoryDocumentError,
   analyzeInventory,
   fetchInventoryDocument,
@@ -20,6 +23,7 @@ import {
   inventoryStateHash,
   inventoryUrlProblem,
   parseInventoryDocument,
+  withinDeadline,
   type InventoryAnalysis,
 } from "../inventory";
 import type { InventoryRemoval, Monitor, MonitorInventory, NewMonitorInventory } from "@openuptime/repo";
@@ -92,7 +96,7 @@ async function analyzeCurrent(c: Context<AppEnv>, inventory: MonitorInventory, e
     repo.autoEnabledChannelIds(inventory.organizationId, inventory.projectId),
   ]);
   const current: Monitor[] = all.filter((m) => (m.importSource ?? "") === inventory.source);
-  const analysis = await analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds });
+  const analysis = await withinDeadline(INVENTORY_DEADLINE_MS, (signal) => analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds, signal }));
   return { analysis, current, plan, autoChannelIds };
 }
 
@@ -110,6 +114,10 @@ function deriveRemovals(analysis: InventoryAnalysis, current: Monitor[], request
 }
 
 export const inventories = new Hono<AppEnv>()
+  .onError((e, c) => {
+    if (e instanceof InventoryApplyError) return c.json({ error: e.message, code: e.code }, e.status as 504);
+    throw e;
+  })
   .get("/", async (c) => {
     const list = await c.get("repo").listInventories(c.get("orgId"), await listedProjects(c), c.get("projectScope"));
     return c.json(list.map(shown));
@@ -133,7 +141,8 @@ export const inventories = new Hono<AppEnv>()
       refreshEnabled: v.refreshEnabled, refreshIntervalSec: v.refreshIntervalSec,
       nextRefreshAt: v.refreshEnabled ? new Date() : null,
     };
-    const created = await repo.createInventory(c.get("orgId"), c.get("projectId"), input);
+    const created = await repo.createInventory(c.get("orgId"), c.get("projectId"), input, INVENTORY_MAX_CONNECTIONS);
+    if (created && "limit" in created) return c.json({ error: `A workspace can have at most ${created.limit} inventory connections`, code: "inventory_connection_limit" }, 409);
     if (!created) return c.json({ error: "This source namespace is already in use in this project", code: "inventory_source_in_use" }, 409);
     return c.json(shown(created), 201);
   })

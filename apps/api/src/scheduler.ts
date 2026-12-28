@@ -44,14 +44,29 @@ export function slotOf(id: string) {
 export type CheckMessage = { ids: string[]; at?: string[]; generations?: number[] };
 export type CheckQueue = { sendBatch(messages: { body: CheckMessage; delaySeconds?: number }[]): Promise<unknown> };
 
+export type TickOptions = {
+  /** Takes slow work off the tick. Only for a process that keeps running; on Workers the tick itself must await it. */
+  background?: (run: () => Promise<unknown>) => void;
+};
+
+/** A `background` that runs one job at a time and drops a start while the previous one is still going. */
+export function oneAtATime(): NonNullable<TickOptions["background"]> {
+  let running = false;
+  return (run) => {
+    if (running) return;
+    running = true;
+    void run().catch((e) => log.error("background work failed", { err: e })).finally(() => { running = false; });
+  };
+}
+
 /**
  * Cron entry point. Leases every due monitor and either fans the work out to the queue
  * (production) or runs the checks inline (local dev / no queue bound). Returns how many were due.
  */
-export async function runDueChecks(repo: Repo, queue?: CheckQueue, entitlements: Entitlements = unmetered) {
+export async function runDueChecks(repo: Repo, queue?: CheckQueue, entitlements: Entitlements = unmetered, options: TickOptions = {}) {
   noteSchedulerTickStarted();
   try {
-    const total = await runDueChecksInner(repo, queue, entitlements);
+    const total = await runDueChecksInner(repo, queue, entitlements, options);
     noteSchedulerTickFinished(true);
     return total;
   } catch (e) {
@@ -60,7 +75,7 @@ export async function runDueChecks(repo: Repo, queue?: CheckQueue, entitlements:
   }
 }
 
-async function runDueChecksInner(repo: Repo, queue?: CheckQueue, entitlements: Entitlements = unmetered) {
+async function runDueChecksInner(repo: Repo, queue?: CheckQueue, entitlements: Entitlements = unmetered, options: TickOptions = {}) {
   let total = 0;
   const limit = queue ? CLAIM_LIMIT : INLINE_LIMIT;
   for (let round = 0; round < (queue ? MAX_ROUNDS : 1); round++) {
@@ -95,7 +110,7 @@ async function runDueChecksInner(repo: Repo, queue?: CheckQueue, entitlements: E
           const unsent = messages.slice(i).flatMap((m) => m.body.ids.map((id) => ({ id, token: claimed.get(id)! }))).filter((r) => r.token);
           await repo.releaseClaims(unsent).catch((err) => log.error("could not release claims", err));
           total -= unsent.length;
-          return housekeeping(repo, queue, total, entitlements);
+          return housekeeping(repo, queue, total, entitlements, options);
         }
       }
     } else {
@@ -103,7 +118,7 @@ async function runDueChecksInner(repo: Repo, queue?: CheckQueue, entitlements: E
     }
     if (due.length < limit) break;
   }
-  return housekeeping(repo, queue, total, entitlements);
+  return housekeeping(repo, queue, total, entitlements, options);
 }
 
 /** One housekeeping step must not stop the next. */
@@ -132,7 +147,7 @@ async function runPurge(repo: Repo) {
   await repo.finishPeriodicWork(PURGE_WORK, true);
 }
 
-async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0, entitlements: Entitlements = unmetered) {
+async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0, entitlements: Entitlements = unmetered, { background }: TickOptions = {}) {
   // most ticks have nothing to deliver: one read decides which steps run, and a failed read runs them all
   const pending = await repo.pendingHousekeeping?.().catch((e) => (log.error("housekeeping check failed, running every step", e), undefined));
   if (!pending || pending.mcpAlerts) await step("MCP alert outbox", () => drainMcpAlerts(repo, entitlements, queue ? 20 : 5));
@@ -147,8 +162,6 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
     await step("alert reminders", () => drainBatch((limit) => sendReminders(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
     await step("alert escalations", () => drainBatch((limit) => sendEscalations(repo, entitlements, limit), queue ? 10 : 3, queue ? HOUSEKEEPING_BATCHES : 2));
   }
-  // opt-in JSON inventories that are due; each claim is atomic so overlapping ticks refresh each connection once
-  if (!pending || pending.inventories) await step("inventory refresh", () => refreshDueInventories(repo, entitlements));
   // cheap housekeeping once an hour, on a database lease rather than on one particular minute of the hour
   const purge = await repo.claimPeriodicWork(PURGE_WORK, { windowSec: PURGE_WINDOW_SEC, leaseSec: PURGE_LEASE_SEC })
     .catch((e) => (log.error("housekeeping purge lease failed", { err: e }), false));
@@ -169,6 +182,13 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
     await sendMaintenanceReminders(repo, entitlements).catch((e) => log.error("maintenance reminders failed", e));
     await sendMonthlyReports(repo, new Date(), entitlements).catch((e) => log.error("monthly reports failed", e));
     await step("edition five-minute work", async () => void (await entitlements.everyFiveMinutes?.()));
+  }
+  // Opt-in JSON inventories that are due. They wait on servers and resolvers of other people, so they come last and, where
+  // the process outlives the tick, run beside it. Each claim is atomic: overlapping ticks refresh a connection once.
+  if (!pending || pending.inventories) {
+    const refresh = () => step("inventory refresh", () => refreshDueInventories(repo, entitlements));
+    if (background) background(refresh);
+    else await refresh();
   }
   return total;
 }

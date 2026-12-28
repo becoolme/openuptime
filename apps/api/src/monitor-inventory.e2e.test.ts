@@ -569,4 +569,36 @@ describe.skipIf(!url)("JSON monitor inventories", () => {
     expect((await call("GET", `/monitors/inventories/${id}`)).body.lastError).toMatch(/no services/i);
     expect((await call("GET", "/monitors")).body).toHaveLength(3);
   });
+
+  it("records a sync that ran out of time and writes nothing afterwards", async () => {
+    const { call } = await account();
+    const { id } = (await createInventory(call, { refreshEnabled: true })).body;
+    let answer: (r: Response) => void = () => {};
+    reply = () => new Promise<Response>((resolve) => { answer = resolve; });
+    await db!.query("update monitor_inventory set next_refresh_at = now() - interval '1 minute' where id = $1", [id]);
+    expect((await refreshDueInventories(db!.repo, unmetered, { deadlineMs: 100 })).failed).toBeGreaterThanOrEqual(1);
+    answer(new Response(services(service("late", "Late"))));
+    await new Promise((r) => setTimeout(r, 200));
+    const stored = (await call("GET", `/monitors/inventories/${id}`)).body;
+    expect(stored.lastError).toMatch(/took too long/);
+    expect(stored.lastSyncedAt).toBeNull();
+    expect((await call("GET", "/monitors")).body).toEqual([]);
+  });
+
+  it("caps the connections of a workspace, also when they are created at once", async () => {
+    const { call } = await account();
+    const results = await Promise.all(Array.from({ length: 22 }, (_, i) => createInventory(call, { source: `inventory:n${i}` })));
+    expect(results.filter((r) => r.status === 201)).toHaveLength(20);
+    const refused = results.filter((r) => r.status !== 201);
+    expect(refused.map((r) => [r.status, r.body.code])).toEqual([[409, "inventory_connection_limit"], [409, "inventory_connection_limit"]]);
+  });
+
+  it("imports rows that name their own source when only the unused default is an inventory's", async () => {
+    const { call } = await account();
+    await createInventory(call);
+    const own = { ...service("x", "X"), source: "manual", sourceId: "x" };
+    const mixed = await call("POST", "/monitors/import", { source: "inventory:prod", monitors: [own] });
+    expect(mixed.status).toBe(201);
+    expect((await call("POST", "/monitors/import", { source: "inventory:prod", monitors: [own, service("y", "Y")] })).status).toBe(409);
+  });
 });

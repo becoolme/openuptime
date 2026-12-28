@@ -38,11 +38,11 @@ const createExample = JSON.stringify({
     <p>Applying requires the preview's destination and preview token. A changed feed, edited monitor, other destination project or moved connection is refused as stale, so preview and apply must be reviewed from the same state. Capacity, interval limits and project access are checked again on apply. Applying the same inventory twice is a no-op; renaming or changing a target keeps the existing monitor row and its history.</p>
     <p>A service that disappears from the feed is shown under missing targets and kept. To remove one, select it in the preview and send its source ID in the explicit <code>remove</code> array; services still present in the feed cannot be removed this way.</p>
     <h2 id="periodic-refresh">Opt-in periodic refresh</h2>
-    <p>Turn on <strong>Periodic refresh</strong> with an interval from 1 minute to 1 day to let the scheduler re-fetch the connection. Refresh applies valid additions and updates fields the feed manages, and never removes monitors, applies skipped rows or changes local fields. A failed refresh records the reason, preserves the last successful sync and waits for the next interval. Removals stay manual and explicit.</p>
+    <p>Turn on <strong>Periodic refresh</strong> with an interval from 1 minute to 1 day to let the scheduler re-fetch the connection. Refresh applies valid additions and updates fields the feed manages, and never removes monitors, applies skipped rows or changes local fields. Fetching and comparing one inventory may take up to 30 seconds; past that nothing is applied. A failed refresh records the reason, preserves the last successful sync and waits for the next interval. Removals stay manual and explicit.</p>
     <h2 id="api">API endpoints</h2>
     <ul>
       <li><code>GET /api/monitors/inventories</code> and <code>GET /api/monitors/inventories/:id</code> list connections with masked headers, last sync and last failure.</li>
-      <li><code>POST /api/monitors/inventories</code>, <code>PATCH</code> and <code>DELETE</code> manage connections. The source namespace is fixed once created and cannot be shared with imports or another inventory.</li>
+      <li><code>POST /api/monitors/inventories</code>, <code>PATCH</code> and <code>DELETE</code> manage connections. The source namespace is fixed once created and cannot be shared with imports or another inventory. A workspace can have up to 20 connections. Deleting a connection keeps its monitors, and its namespace cannot be connected again while they exist.</li>
       <li><code>POST /api/monitors/inventories/:id/preview</code> fetches and compares without writing monitors.</li>
       <li><code>POST /api/monitors/inventories/:id/apply</code> accepts <code>destination</code>, <code>previewToken</code> and optional <code>remove</code> source IDs.</li>
     </ul>
@@ -68,11 +68,11 @@ const createExample = JSON.stringify({
     <p>应用时需要带上一次预览返回的目标和预览令牌。清单发生变化、监控项被编辑、切换目标项目或连接被移动都会被判定为过期并拒绝，因此预览和应用必须针对同一状态审阅。应用时会再次检查容量、间隔限制和项目访问权限。对同一清单重复应用不会产生变化；重命名或修改目标会保留原有监控项及其历史。</p>
     <p>从清单中消失的服务会列在缺失目标中并保留。如需移除，请在预览中勾选它，并在 <code>remove</code> 数组中显式提交其来源 ID；仍存在于清单中的服务不能这样移除。</p>
     <h2 id="periodic-refresh-zh">可选的定期刷新</h2>
-    <p>开启<strong>定期刷新</strong>并选择 1 分钟到 1 天的间隔后，调度器会重新获取该连接。刷新会应用有效的新增条目并更新清单管理的字段，绝不会删除监控项、应用跳过的行或修改本地字段。刷新失败会记录原因、保留上次成功同步时间并等待下一个间隔。移除仍需手动明确确认。</p>
+    <p>开启<strong>定期刷新</strong>并选择 1 分钟到 1 天的间隔后，调度器会重新获取该连接。刷新会应用有效的新增条目并更新清单管理的字段，绝不会删除监控项、应用跳过的行或修改本地字段。获取并比较一份清单最多用时 30 秒，超时则不应用任何变更。刷新失败会记录原因、保留上次成功同步时间并等待下一个间隔。移除仍需手动明确确认。</p>
     <h2 id="api-zh">API 端点</h2>
     <ul>
       <li><code>GET /api/monitors/inventories</code> 和 <code>GET /api/monitors/inventories/:id</code> 列出连接，包含掩码请求头、上次同步和上次失败原因。</li>
-      <li><code>POST /api/monitors/inventories</code>、<code>PATCH</code> 和 <code>DELETE</code> 管理连接。来源标识创建后不可更改，也不能与导入或其他清单共用。</li>
+      <li><code>POST /api/monitors/inventories</code>、<code>PATCH</code> 和 <code>DELETE</code> 管理连接。来源标识创建后不可更改，也不能与导入或其他清单共用。每个工作区最多 20 个连接。删除连接会保留其监控项，这些监控项存在期间无法再次连接同一来源标识。</li>
       <li><code>POST /api/monitors/inventories/:id/preview</code> 获取并比较清单，不写入监控项。</li>
       <li><code>POST /api/monitors/inventories/:id/apply</code> 接受 <code>destination</code>、<code>previewToken</code> 以及可选的 <code>remove</code> 来源 ID 列表。</li>
     </ul>

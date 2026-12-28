@@ -770,13 +770,15 @@ export function createRepo(db: DbExecutor): Repo {
         .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId)));
       return rows.map((r) => r.source);
     },
-    async createInventory(orgId, projectId, input) {
+    async createInventory(orgId, projectId, input, maxPerWorkspace) {
       return db.transaction(async (tx) => {
         // Imports and inventory creation must reserve a source under the same lock.
         await monitorCapLock(tx, orgId);
         const [used] = await tx.select({ id: schema.monitor.id }).from(schema.monitor)
           .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source))).limit(1);
         if (used) return null;
+        const existing = await tx.$count(schema.monitorInventory, eq(schema.monitorInventory.organizationId, orgId));
+        if (existing >= maxPerWorkspace) return { limit: maxPerWorkspace };
         const [row] = await tx.insert(schema.monitorInventory)
           .values({ ...input, organizationId: orgId, projectId })
           .onConflictDoNothing({ target: [schema.monitorInventory.organizationId, schema.monitorInventory.projectId, schema.monitorInventory.source] })

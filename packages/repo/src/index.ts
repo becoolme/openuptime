@@ -778,8 +778,8 @@ export interface Repo {
   reservedInventorySources(orgId: string, projectId: string): Promise<string[]>;
   /** Source namespaces owned by inventory connections in the project. */
   inventorySources(orgId: string, projectId: string): Promise<string[]>;
-  /** Returns null when another inventory of the project already uses the source namespace. */
-  createInventory(orgId: string, projectId: string, input: NewMonitorInventory): Promise<MonitorInventory | null>;
+  /** Returns null when another inventory of the project already uses the source namespace, the limit when the workspace is full. */
+  createInventory(orgId: string, projectId: string, input: NewMonitorInventory, maxPerWorkspace: number): Promise<MonitorInventory | { limit: number } | null>;
   updateInventory(orgId: string, id: string, scope: Scope, patch: MonitorInventoryPatch, expectedUpdatedAt: Date): Promise<MonitorInventory | null>;
   deleteInventory(orgId: string, id: string, scope: Scope): Promise<boolean>;
   /** Record a retrieval/validation/sync attempt without changing the connection's configuration timestamp. */

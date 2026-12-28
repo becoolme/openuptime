@@ -23,6 +23,12 @@ export const INVENTORY_MAX_REDIRECTS = 5;
 export const INVENTORY_MIN_REFRESH_SEC = 60;
 export const INVENTORY_MAX_REFRESH_SEC = 86_400;
 export const INVENTORY_DEFAULT_REFRESH_SEC = 3_600;
+/** Connections one workspace may have. */
+export const INVENTORY_MAX_CONNECTIONS = 20;
+/** One sync may spend this long fetching and comparing; after it nothing is written. */
+export const INVENTORY_DEADLINE_MS = 30_000;
+const LOOKUP_TIMEOUT_MS = 5_000;
+const LOOKUP_CONCURRENCY = 8;
 
 export class InventoryFetchError extends Error {
   readonly code = "inventory_fetch_failed";
@@ -46,6 +52,44 @@ export class InventoryApplyError extends Error {
     super(message);
     this.name = "InventoryApplyError";
   }
+}
+
+/**
+ * Runs the read-only part of a sync under one deadline. The work gets a signal so it stops starting new lookups; a lookup
+ * the resolver never answers is abandoned. Writes happen outside, so a late result can never be applied.
+ */
+export async function withinDeadline<T>(ms: number, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new InventoryApplyError(504, "inventory_timeout", "Checking the inventory took too long; nothing was changed"));
+      controller.abort();
+    }, ms);
+  });
+  try {
+    return await Promise.race([run(controller.signal), expired]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Settles for `late` when the resolver does not answer in time. */
+async function lookupWithin(ms: number, lookup: Promise<string | null>, late: string | null): Promise<string | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([lookup, new Promise<string | null>((resolve) => { timer = setTimeout(() => resolve(late), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Runs the jobs a few at a time and stops starting new ones once the signal fires. */
+async function runBounded(jobs: (() => Promise<void>)[], limit: number, signal?: AbortSignal) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, jobs.length) }, async () => {
+    while (next < jobs.length && !signal?.aborted) await jobs[next++]();
+  }));
 }
 
 const clean = (s: string) => s.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 300);
@@ -343,6 +387,8 @@ export async function analyzeInventory(input: {
   plan: Plan | null;
   activeCount: number;
   autoChannelIds: string[];
+  signal?: AbortSignal;
+  lookupTimeoutMs?: number;
 }): Promise<InventoryAnalysis> {
   const { inventory, entries, current, plan, activeCount, autoChannelIds } = input;
   const existing = new Map(current.filter((m) => (m.importSource ?? "") === inventory.source).map((m) => [(m.importSourceId ?? "").trim(), m] as const));
@@ -354,7 +400,7 @@ export async function analyzeInventory(input: {
   const report: InventoryReport = { additions: [], edits: [], missing: [], conflicts: [], skipped: [], unchanged: [], capacity: null, canApply: false };
   const creates: InventoryCreate[] = [];
   const updates: InventoryUpdate[] = [];
-  const lookups = new Map<string, Promise<string | null>>();
+  const candidates: { index: number; sourceId: string; name: string; r: Record<string, unknown>; normalized: Record<string, unknown>; existingMonitor?: Monitor; v: ReturnType<typeof monitorCreateSchema.parse> }[] = [];
 
   for (const [index, item] of entries.entries()) {
     const parsedId = idOf(item);
@@ -419,14 +465,32 @@ export async function analyzeInventory(input: {
       report.skipped.push({ index, sourceId, name, error: "target: must be an absolute http(s) URL" });
       continue;
     }
-    const lookupKey = `${v.type}\0${v.target}\0${v.regions.join(",")}`;
-    if (!lookups.has(lookupKey)) lookups.set(lookupKey, targetProblem(v.type, v.target));
-    const problem = await lookups.get(lookupKey)!;
+    candidates.push({ index, sourceId, name, r, normalized, existingMonitor, v });
+  }
+
+  // Up to 500 entries can name a host each: resolve every distinct target once, a few at a time, each with its own limit.
+  const targetProblems = new Map<string, string | null>();
+  const flowProblems = new Map<number, string | null>();
+  const timeoutMs = input.lookupTimeoutMs ?? LOOKUP_TIMEOUT_MS;
+  await runBounded([
+    ...[...new Set(candidates.map((c) => c.v.target))].map((target) => async () => {
+      // no answer in time is treated like a name that does not resolve: accepted here, reported by the check itself
+      targetProblems.set(target, await lookupWithin(timeoutMs, targetProblem("http", target), null));
+    }),
+    ...candidates.filter((c) => c.v.apiFlow).map((c) => async () => {
+      // one slow step must not hide a refused address in a later one, so an unfinished flow is refused
+      flowProblems.set(c.index, await lookupWithin(timeoutMs, flowTargetProblem(c.v.type, c.v.apiFlow, c.v.regions), "The step addresses could not be checked in time"));
+    }),
+  ], LOOKUP_CONCURRENCY, input.signal);
+  input.signal?.throwIfAborted();
+
+  for (const { index, sourceId, name, r, normalized, existingMonitor, v } of candidates) {
+    const problem = targetProblems.get(v.target);
     if (problem) {
       report.skipped.push({ index, sourceId, name, error: `target: ${problem}` });
       continue;
     }
-    const badStep = await flowTargetProblem(v.type, v.apiFlow, v.regions);
+    const badStep = flowProblems.get(index);
     if (badStep) {
       report.skipped.push({ index, sourceId, name, error: `apiFlow: ${badStep}` });
       continue;
@@ -485,6 +549,7 @@ export async function analyzeInventory(input: {
     }
   }
 
+  report.skipped.sort((a, b) => a.index - b.index);
   for (const m of existing.values()) {
     if (rawIds.has((m.importSourceId ?? "").trim())) continue;
     report.missing.push({ sourceId: (m.importSourceId ?? "").trim(), monitorId: m.id, name: m.name, target: m.target });
@@ -512,20 +577,23 @@ export function inventoryFailureMessage(e: unknown): string {
 export type InventoryRefreshSummary = { checked: number; applied: number; failed: number };
 
 /** One periodic refresh attempt for a claimed inventory; failures never pause or delete monitors. */
-async function refreshInventory(repo: Repo, entitlements: Entitlements, inventory: MonitorInventory): Promise<"applied" | "failed"> {
+async function refreshInventory(repo: Repo, entitlements: Entitlements, inventory: MonitorInventory, deadlineMs: number): Promise<"applied" | "failed"> {
   const attemptedAt = new Date();
+  const until = Date.now() + deadlineMs;
+  const left = () => Math.max(0, until - Date.now());
   try {
-    const text = await fetchInventoryDocument(inventory.url, inventory.headers);
-    const entries = parseInventoryDocument(text);
+    const entries = await withinDeadline(left(), async () => parseInventoryDocument(await fetchInventoryDocument(inventory.url, inventory.headers)));
     for (let attempt = 0; attempt < 2; attempt++) {
-      const [allMonitors, activeCount, autoChannelIds, plan] = await Promise.all([
-        repo.exportMonitors(inventory.organizationId, inventory.projectId),
-        repo.activeMonitorCount(inventory.organizationId),
-        repo.autoEnabledChannelIds(inventory.organizationId, inventory.projectId),
-        entitlements.plan(inventory.organizationId),
-      ]);
-      const current = allMonitors.filter((m) => (m.importSource ?? "") === inventory.source);
-      const analysis = await analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds });
+      const { analysis, plan } = await withinDeadline(left(), async (signal) => {
+        const [allMonitors, activeCount, autoChannelIds, plan] = await Promise.all([
+          repo.exportMonitors(inventory.organizationId, inventory.projectId),
+          repo.activeMonitorCount(inventory.organizationId),
+          repo.autoEnabledChannelIds(inventory.organizationId, inventory.projectId),
+          entitlements.plan(inventory.organizationId),
+        ]);
+        const current = allMonitors.filter((m) => (m.importSource ?? "") === inventory.source);
+        return { plan, analysis: await analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds, signal }) };
+      });
       // The same document or a concurrent edit can change the state hash between analysis and the transaction; retry
       // the fresh analysis once, still never applying removals automatically.
       const result = await repo.applyInventory(inventory.organizationId, inventory.projectId, inventory.id, {
@@ -560,7 +628,7 @@ async function refreshInventory(repo: Repo, entitlements: Entitlements, inventor
 }
 
 /** Claims and refreshes due opt-in inventories. Safe under overlapping scheduler ticks; never removes monitors. */
-export async function refreshDueInventories(repo: Repo, entitlements: Entitlements, options: { limit?: number } = {}): Promise<InventoryRefreshSummary> {
+export async function refreshDueInventories(repo: Repo, entitlements: Entitlements, options: { limit?: number; deadlineMs?: number } = {}): Promise<InventoryRefreshSummary> {
   const summary: InventoryRefreshSummary = { checked: 0, applied: 0, failed: 0 };
   if (!repo.claimDueInventories) return summary;
   // Claim one bounded batch per tick. A slow feed must not keep the scheduler reclaiming
@@ -569,7 +637,7 @@ export async function refreshDueInventories(repo: Repo, entitlements: Entitlemen
   for (let i = 0; i < due.length; i += 3) {
     await Promise.all(due.slice(i, i + 3).map(async (inventory) => {
       summary.checked++;
-      const outcome = await refreshInventory(repo, entitlements, inventory).catch(() => "failed" as const);
+      const outcome = await refreshInventory(repo, entitlements, inventory, options.deadlineMs ?? INVENTORY_DEADLINE_MS).catch(() => "failed" as const);
       if (outcome === "applied") summary.applied++;
       else summary.failed++;
     }));

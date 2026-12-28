@@ -30,6 +30,8 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
   const [error, setError] = useState("");
   const [previews, setPreviews] = useState<Record<string, InventoryPreview>>({});
   const [picked, setPicked] = useState<Record<string, string[]>>({});
+  const [editing, setEditing] = useState<{ id: string; name: string; url: string; headers: string } | null>(null);
+  const [editError, setEditError] = useState("");
   const [confirmUi, askConfirm] = useConfirm();
 
   const load = () => api.inventories().then(setList).catch((e) => setError((e as Error).message));
@@ -87,6 +89,22 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
     } finally { setBusy(false); }
   }
 
+  async function saveEdit(e: React.SyntheticEvent, inventory: Inventory) {
+    e.preventDefault();
+    if (!editing) return;
+    setEditError(""); setError("");
+    if (!editing.name.trim() || !editing.url.trim()) { setEditError(t("Enter a name and HTTPS URL")); return; }
+    let parsedHeaders: Record<string, string>;
+    try { parsedHeaders = parseHeaders(editing.headers); } catch (x) { setEditError(t((x as Error).message)); return; }
+    setBusy(true);
+    try {
+      replace(await api.updateInventory(inventory.id, { name: editing.name.trim(), url: editing.url.trim(), headers: parsedHeaders }));
+      clearPreview(inventory.id);
+      setEditing(null);
+    } catch (x) { setEditError((x as Error).message || t("Could not save")); }
+    finally { setBusy(false); }
+  }
+
   async function updateRefresh(inventory: Inventory, patch: { refreshEnabled?: boolean; refreshIntervalSec?: number }) {
     setError(""); setBusy(true);
     try {
@@ -137,9 +155,13 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
             </div>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button type="button" className="btn sm" disabled={busy} onClick={() => runPreview(inv)}>{t("Preview")}</button>
+              <button type="button" className="btn sm" disabled={busy} aria-expanded={editing?.id === inv.id} onClick={() => {
+                setEditError("");
+                setEditing(editing?.id === inv.id ? null : { id: inv.id, name: inv.name, url: inv.url, headers: Object.keys(inv.headers).length ? JSON.stringify(inv.headers) : "" });
+              }}>{t("Edit")}</button>
               <button type="button" className="btn sm danger-l" disabled={busy} onClick={() => askConfirm({
                 title: t("Remove connection"),
-                message: t("Remove this inventory connection? Its monitors stay, unchanged."),
+                message: t("Remove this inventory connection? Its monitors stay, unchanged. Its source namespace cannot be connected again while those monitors exist."),
                 confirmLabel: t("Remove"),
                 busyLabel: t("Removing…"),
                 cancelLabel: t("Cancel"),
@@ -154,6 +176,17 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
               })}>{t("Delete")}</button>
             </div>
           </div>
+          {editing?.id === inv.id && <form style={{ marginTop: 10 }} onSubmit={(e) => saveEdit(e, inv)}>
+            <label className="fld">{t("Name")}<input className="in" maxLength={120} value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} /></label>
+            <label className="fld">{t("Inventory URL (HTTPS)")}<input className="in mono" maxLength={2048} value={editing.url} onChange={(e) => setEditing({ ...editing, url: e.target.value })} /></label>
+            <label className="fld">{t("Headers (JSON object, optional)")}<textarea className="in mono" rows={2} value={editing.headers} onChange={(e) => setEditing({ ...editing, headers: e.target.value })} /></label>
+            <p className="muted" style={{ fontSize: 12 }}>{t("Masked header values keep what is stored. Replace or clear them when the URL moves to another origin.")}</p>
+            {editError && <p className="err" role="alert">{editError}</p>}
+            <div style={{ display: "flex", gap: 8 }}>
+              <button className="btn sm primary" disabled={busy}>{t("Save")}</button>
+              <button type="button" className="btn sm" disabled={busy} onClick={() => setEditing(null)}>{t("Cancel")}</button>
+            </div>
+          </form>}
           <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
             <label style={{ display: "flex", gap: 6, alignItems: "center" }}>
               <input type="checkbox" checked={inv.refreshEnabled} disabled={busy} onChange={(e) => updateRefresh(inv, { refreshEnabled: e.target.checked })} />

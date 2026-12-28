@@ -359,7 +359,9 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   const defaultSource = sourceSchema.safeParse(envelope.source ?? format);
   if (!defaultSource.success) return c.json({ error: "Invalid source namespace" }, 400);
   const inventorySources = new Set(await c.get("repo").inventorySources(c.get("orgId"), c.get("projectId")));
-  if (inventorySources.has(defaultSource.data)) {
+  // only when a row would actually use it: rows that name their own source are judged one by one below
+  const usesDefault = format !== "json" || list.some((item) => !item || typeof item !== "object" || (item as Record<string, unknown>).source == null);
+  if (usesDefault && inventorySources.has(defaultSource.data)) {
     return c.json({ error: "This source namespace belongs to an inventory connection; choose another source", code: "inventory_source_reserved" }, 409);
   }
   type Row = { index: number; name: string | null; source?: string; sourceId?: string; status: string; monitorId?: string | null; error?: string; warnings: string[]; type?: string; intervalSec?: number; regions?: string[] };
