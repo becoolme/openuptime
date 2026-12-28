@@ -2,7 +2,7 @@ import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { BrowserHelp, useBrowserPush } from "./BrowserPush";
-import { api, ago, type AlertDelivery, type Channel, type ChatTemplates, type ChannelMessagePreview, type ProjectAlerting } from "../lib/api";
+import { api, ago, ApiError, type AlertDelivery, type Channel, type ChatTemplates, type ChannelMessagePreview, type ProjectAlerting } from "../lib/api";
 import { deliveryReason, deliveryState, stateClass } from "../lib/delivery";
 import Modal from "@openuptime/ui/modal";
 import Toggle from "@openuptime/ui/toggle";
@@ -72,6 +72,8 @@ export default function Alerting() {
   const [previewErr, setPreviewErr] = useState("");
   const [previewBusy, setPreviewBusy] = useState(false);
   const [testNote, setTestNote] = useState("");
+  // message templates belong to managers: once the API refuses a preview, this person is not offered the fields
+  const [tplDenied, setTplDenied] = useState(false);
   const hookBlank = { method: "POST", headers: [] as { k: string; v: string }[], events: [] as string[], template: "", contentType: "" };
   const [hook, setHook] = useState(hookBlank);
   const [log, setLog] = useState<AlertDelivery[] | null>(null);
@@ -128,17 +130,21 @@ export default function Alerting() {
   };
   // live sample preview while editing a chat channel; it neither sends nor saves anything
   useEffect(() => {
-    if (!adding || (f.type !== "slack" && f.type !== "lark")) { setPreview(null); setPreviewErr(""); setPreviewBusy(false); return; }
+    if (!adding || tplDenied || (f.type !== "slack" && f.type !== "lark")) { setPreview(null); setPreviewErr(""); setPreviewBusy(false); return; }
     let cancelled = false;
     setPreviewBusy(true);
     const timer = setTimeout(() => {
       api.previewChannel({ type: f.type as "slack" | "lark", templates: chatTemplates() })
         .then((p) => { if (!cancelled) { setPreview(p); setPreviewErr(""); } })
-        .catch((e) => { if (!cancelled) { setPreview(null); setPreviewErr((e as Error).message); } })
+        .catch((e) => {
+          if (cancelled) return;
+          if (e instanceof ApiError && e.status === 403) { setTplDenied(true); return; }
+          setPreview(null); setPreviewErr((e as Error).message);
+        })
         .finally(() => { if (!cancelled) setPreviewBusy(false); });
     }, 250);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [adding, editId, f.type, tpl.opened, tpl.resolved]);
+  }, [adding, editId, f.type, tpl.opened, tpl.resolved, tplDenied]);
   const sendTestFromModal = async () => {
     if (!editId) return;
     setTesting(editId);
@@ -441,7 +447,7 @@ export default function Alerting() {
           {f.type === "lark" && (
             <label className="fld">{t("Signing secret (optional)")}<input className="in mono" value={f.secret} onChange={(e) => setF({ ...f, secret: e.target.value })} /></label>
           )}
-          {(f.type === "slack" || f.type === "lark") && (
+          {!tplDenied && (f.type === "slack" || f.type === "lark") && (
             <div className="fld">
               <b style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>{t("Incident messages")}</b>
               <p className="muted" style={{ margin: "0 0 8px" }}>{t("Customize the opening and recovery messages. Leave a field empty to use the default message.")}</p>

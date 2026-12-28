@@ -37,7 +37,7 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "Previews, deliveries and retries use the workspace language for status and duration.", zh: "预览、发送和重试都按工作区语言显示状态和时长。" },
       { en: "The preview sends nothing, and a separate test action sends the built-in test message.", zh: "预览不会发送通知，点击测试才会发送内置测试消息。" },
       { en: "Long text is shortened to fit the channel while the incident link stays whole, and substituted names cannot trigger mentions; reminders, escalations and other alerts keep their built-in wording.", zh: "过长文本会按渠道限制截断并保留完整事件链接，替换进来的名称不会触发提及；提醒、升级和其他告警继续使用内置文案。" },
-      { en: "Existing channels keep their messages, and resetting a template restores the default.", zh: "已有渠道保留原有消息，重置模板即可恢复默认文案。" },
+      { en: "Without a template, channels keep the default wording, now with names from your monitors shown as plain text and very long messages shortened.", zh: "未设置模板的渠道仍使用默认文案，但监控名称等内容会按纯文本显示，过长的消息会被截断。" },
     ],
   },
   {
