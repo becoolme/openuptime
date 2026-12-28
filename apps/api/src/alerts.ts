@@ -956,6 +956,14 @@ export async function deliverNotice(c: { type: string; name?: string; config: un
           kind: n.kind, status: "up", message: text, incident: null, monitor: n.monitor,
           url: n.url, payload: { kind: n.kind, monitor: n.monitor, ...n.data },
         }, n.deliveryId ?? crypto.randomUUID());
+      } else if (n.kind === "server.resource" || n.kind === "server.resource.recovered") {
+        if (!cfg.url) throw new Skipped("skipped: the channel has no webhook URL");
+        if (!webhookWants(c.config as Record<string, unknown>, n.kind)) throw new Skipped(`skipped: the channel does not take ${n.kind} alerts`);
+        const monitor = { name: n.monitor.name, target: n.monitor.target };
+        await postWebhook(c.config as Record<string, unknown>, {
+          kind: n.kind, status: n.resolves ? "up" : "degraded", message: text, incident: null, monitor,
+          url: n.url, payload: { kind: n.kind, monitor, ...n.data },
+        }, n.deliveryId ?? crypto.randomUUID());
       } else if (cfg.url) await post(cfg.url, { kind: n.kind, monitor: { name: n.monitor.name, target: n.monitor.target }, ...n.data });
       break;
     case "telegram":

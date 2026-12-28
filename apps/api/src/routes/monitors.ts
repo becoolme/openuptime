@@ -9,7 +9,7 @@ import { creditCost, type Plan } from "../entitlements";
 import { targetProblem } from "../netguard";
 import { MASK, maskHeaders, restoreHeaders, sameJson } from "../secrets";
 import { checkOne, nextAfter } from "../scheduler";
-import { isRegionConfigured, runInRegion, usesOnlyPrivateProbes } from "../probes";
+import { isRegionConfigured, outboundRegion, regionConfiguredFor, runInRegion, usesOnlyPrivateRegions } from "../probes";
 import { AUTO, PROBE_TYPES, REGION_ID } from "../regions";
 import { pingAvailable } from "../ping";
 
@@ -75,8 +75,8 @@ const PING_UNAVAILABLE = "This server cannot send ping (ICMP), so a ping monitor
 const DNS_DEFAULTS = { dnsRecordType: "A", dnsExpectedValue: null, dnsMatchMode: "exact" } as const;
 
 /** Every step URL is held to the same target rules as the monitor's own; placeholders cannot reach the host. */
-async function flowTargetProblem(type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[]) {
-  if (!flow || usesOnlyPrivateProbes(type, regions)) return null;
+async function flowTargetProblem(c: Context<AppEnv>, type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[], projectId = c.get("projectId")) {
+  if (!flow || await usesOnlyPrivateRegions(c.get("repo"), type, regions, c.get("orgId"), projectId)) return null;
   for (const [i, s] of flow.steps.entries()) {
     const error = await targetProblem("http", fillBlank(s.url));
     if (error) return `Step ${i + 1}: ${error}`;
@@ -133,15 +133,36 @@ const monitorLimitBody = (plan: Plan, active: number) =>
  * default and always fine. Anything else needs a probe configured on this deployment, a type a probe can run, and room in
  * the plan.
  */
-async function regionProblem(c: Context<AppEnv>, type: string, regions: string[]) {
+async function regionProblem(c: Context<AppEnv>, type: string, regions: string[], method = "GET", apiFlow = false, projectId = c.get("projectId")) {
   const wanted = [...new Set(regions)];
   if (type === "ping" && wanted.every((r) => r === AUTO) && !(await pingAvailable())) return c.json({ error: PING_UNAVAILABLE, code: "ping_unavailable" }, 400);
   if (wanted.every((r) => r === AUTO)) return null;
   if (!(PROBE_TYPES as readonly string[]).includes(type)) {
     return c.json({ error: `Regions other than auto are available for ${PROBE_TYPES.join(" and ")} monitors only`, code: "regions_not_supported" }, 400);
   }
-  const unknown = wanted.filter((r) => !isRegionConfigured(r));
+  const repo = c.get("repo");
+  const unknown: string[] = [];
+  const outbound: string[] = [];
+  for (const r of wanted) {
+    if (isRegionConfigured(r)) {
+      if (r !== AUTO && await repo.enrolledProbeByRegion(c.get("orgId"), projectId, r, { includeRevoked: true })) {
+        return c.json({ error: "Choose a region without a private probe name conflict", code: "region_reserved" }, 400);
+      }
+      continue;
+    }
+    if (await outboundRegion(repo, c.get("orgId"), projectId, r)) { outbound.push(r); continue; }
+    unknown.push(r);
+  }
   if (unknown.length) return c.json({ error: `Unknown region: ${unknown.join(", ")}`, code: "unknown_region", regions: unknown }, 400);
+  if (outbound.length && outbound.length !== wanted.length) {
+    return c.json({ error: "An outbound private probe region cannot be combined with other regions", code: "regions_mixed_private" }, 400);
+  }
+  if (outbound.length && type !== "http" && type !== "tcp") {
+    return c.json({ error: "Outbound private probes support HTTP GET and TCP monitors only", code: "regions_not_supported" }, 400);
+  }
+  if (outbound.length && type === "http" && (method !== "GET" || apiFlow)) {
+    return c.json({ error: "Outbound private probes support HTTP GET and TCP monitors only", code: "regions_not_supported" }, 400);
+  }
   const plan = await c.get("entitlements").plan(c.get("orgId"));
   if (plan?.maxRegions != null && wanted.length > plan.maxRegions) {
     return c.json({ error: `The ${plan.name} plan checks from at most ${plan.maxRegions} region${plan.maxRegions === 1 ? "" : "s"} per monitor`, code: "regions_not_allowed", limit: plan.maxRegions, plan: plan.id, upgradeUrl: plan.upgradeUrl }, 402);
@@ -194,8 +215,8 @@ async function channelIdsProblem(c: Context<AppEnv>, projectId: string | null, c
 }
 
 /** HTTP 400 for a target that points at a private address (unless the deployment allows those), or null. */
-async function refuseTarget(c: Context<AppEnv>, type: string, target: string, regions: string[] = ["auto"]) {
-  if (usesOnlyPrivateProbes(type, regions)) return null;
+async function refuseTarget(c: Context<AppEnv>, type: string, target: string, regions: string[] = ["auto"], projectId = c.get("projectId")) {
+  if (await usesOnlyPrivateRegions(c.get("repo"), type, regions, c.get("orgId"), projectId)) return null;
   const error = await targetProblem(type, target);
   return error ? c.json({ error, code: "target_not_allowed" }, 400) : null;
 }
@@ -247,7 +268,11 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   const report: Row[] = [];
   const candidates: { row: Row; value: MonitorCreateInput; source: string; sourceId: string }[] = [];
   const plan = await c.get("entitlements").plan(c.get("orgId"));
-  const aliases = new Set(["source", "sourceId", "id", "friendly_name", "friendlyName", "url", "hostname", "host", "port", "interval", "keyword_value", "expectedKeyword", "accepted_statuscodes"]);
+  const enrollments = await c.get("repo").listEnrolledProbes(c.get("orgId"), c.get("projectId"));
+  const reserved = new Set(enrollments.map((p) => p.region));
+  const enrolledRegions = new Map(enrollments
+    .filter((p) => !p.revokedAt && !isRegionConfigured(p.region)).map((p) => [p.region, p] as const));
+  const aliases = new Set(["outboundOnly", "source", "sourceId", "id", "friendly_name", "friendlyName", "url", "hostname", "host", "port", "interval", "keyword_value", "expectedKeyword", "accepted_statuscodes"]);
   const lookups = new Map<string, Promise<string | null>>();
   for (const [index, original] of list.entries()) {
     // another tool's record becomes ours first; what did not carry over is reported on the row
@@ -289,12 +314,30 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
     if (Array.isArray(r.channelIds) && r.channelIds.length) row.warnings.push("Source channel references are not imported; destination auto-enabled channels apply");
     if (r.dependsOnMonitorId) row.warnings.push("Source monitor dependencies are not imported");
     if (v.type !== "heartbeat" && !v.target.trim()) { row.error = "target: required"; continue; }
+    const room = plan?.maxRegions ?? Infinity;
+    const requested = [...new Set(v.regions)];
+    const outbound = r.outboundOnly === true || requested.some((id) => reserved.has(id));
+    if (outbound) {
+      // Never silently turn private work into a coordinator check when importing into a different project.
+      if (!requested.length || requested.some((id) => !enrolledRegions.has(id)) || room < requested.length) {
+        row.error = "Select active outbound probes in this project for all private regions"; continue;
+      }
+      if (v.type !== "tcp" && !(v.type === "http" && v.method === "GET" && !v.apiFlow?.steps?.length)) {
+        row.error = "Outbound private probes support HTTP GET and TCP monitors only"; continue;
+      }
+    }
+    const usable = outbound ? requested : (PROBE_TYPES as readonly string[]).includes(v.type)
+      ? requested.filter(isRegionConfigured).slice(0, room)
+      : [];
+    const regions = usable.length ? usable : [AUTO];
+    if (JSON.stringify(v.regions) !== JSON.stringify(regions)) row.warnings.push("Regions adjusted to this deployment and plan");
+    v.regions = regions;
     // a file often repeats a host; resolve each distinct target once (a read-only grant may run previews)
     const lookupKey = `${v.type}\0${v.target}\0${v.regions.join(",")}`;
-    if (!lookups.has(lookupKey)) lookups.set(lookupKey, usesOnlyPrivateProbes(v.type, v.regions) ? Promise.resolve(null) : targetProblem(v.type, v.target));
+    if (!lookups.has(lookupKey)) lookups.set(lookupKey, (await usesOnlyPrivateRegions(c.get("repo"), v.type, v.regions, c.get("orgId"), c.get("projectId"))) ? Promise.resolve(null) : targetProblem(v.type, v.target));
     const problem = await lookups.get(lookupKey)!;
     if (problem) { row.error = `target: ${problem}`; continue; }
-    const badStep = await flowTargetProblem(v.type, v.apiFlow, v.regions);
+    const badStep = await flowTargetProblem(c, v.type, v.apiFlow, v.regions);
     if (badStep) { row.error = `apiFlow: ${badStep}`; continue; }
     let sourceId: string;
     const identity = r.sourceId ?? r.id;
@@ -306,11 +349,6 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
       sourceId = "sha256:" + [...new Uint8Array(hash)].map((b) => b.toString(16).padStart(2, "0")).join("");
       row.warnings.push("No sourceId supplied; identity is derived from type, name and target. Changing them creates a new monitor");
     }
-    const room = plan?.maxRegions ?? Infinity;
-    const usable = (PROBE_TYPES as readonly string[]).includes(v.type) ? [...new Set(v.regions)].filter(isRegionConfigured).slice(0, room) : [];
-    const regions = usable.length ? usable : [AUTO];
-    if (JSON.stringify(v.regions) !== JSON.stringify(regions)) row.warnings.push("Regions adjusted to this deployment and plan");
-    v.regions = regions;
     if (v.type === "ping" && regions.every((r) => r === AUTO) && !(await pingAvailable())) { Object.assign(row, { source: source.data, sourceId, error: PING_UNAVAILABLE }); continue; }
     if (v.type === "domain") {
       const bounded = Math.min(86400, Math.max(v.intervalSec, 3600));
@@ -354,9 +392,9 @@ export const monitors = new Hono<AppEnv>()
     if (v.type === "domain") v.intervalSec = Math.min(86400, Math.max(v.intervalSec, 3600));
     const blocked = await refuseTarget(c, v.type, v.target, v.regions);
     if (blocked) return blocked;
-    const badStep = await flowTargetProblem(v.type, v.apiFlow, v.regions);
+    const badStep = await flowTargetProblem(c, v.type, v.apiFlow, v.regions);
     if (badStep) return c.json({ error: badStep, code: "target_not_allowed" }, 400);
-    const badRegion = await regionProblem(c, v.type, v.regions);
+    const badRegion = await regionProblem(c, v.type, v.regions, v.method, !!v.apiFlow?.steps.length);
     if (badRegion) return badRegion;
     const badParent = await dependencyProblem(c, c.get("projectId"), null, v.dependsOnMonitorId);
     if (badParent) return badParent;
@@ -410,6 +448,11 @@ export const monitors = new Hono<AppEnv>()
     const rows = await c.get("repo").exportMonitors(c.get("orgId"), c.get("projectId"));
     // OAuth secrets stay with this monitor: a copied refresh token would be shared, and burned, by two monitors.
     const monitors = (await shown(c, rows)).map((m) => (m.mcpConfig?.oauth ? { ...m, mcpConfig: withoutOAuthSecrets(m.mcpConfig, { clientSecret: true }) } : m)).map((m) => Object.fromEntries(FIELD_KEYS.filter((k) => k !== "channelIds" && k !== "dependsOnMonitorId").map((k) => [k, (m as unknown as Record<string, unknown>)[k]]).concat([["source", m.importSource ?? "openuptime"], ["sourceId", m.importSourceId ?? m.id]])));
+    // Carry the private routing constraint across workspaces, without copying a probe or its credentials.
+    const reserved = new Set((await c.get("repo").listEnrolledProbes(c.get("orgId"), c.get("projectId"))).map((p) => p.region));
+    rows.forEach((row, i) => {
+      if (row.regions.some((region) => reserved.has(region))) monitors[i].outboundOnly = true;
+    });
     c.header("content-disposition", 'attachment; filename="openuptime-monitors.json"');
     return c.json({ version: 1, exportedAt: new Date().toISOString(), monitors });
   })
@@ -552,7 +595,7 @@ export const monitors = new Hono<AppEnv>()
         return c.json({ error: "Only workspace owners and admins can change request settings while keeping stored headers or request body", code: "protected_request_headers" }, 403);
       }
       if (v.apiFlow !== undefined && !sameJson(nextFlow, current.apiFlow ?? null)) {
-        const badStep = await flowTargetProblem(current.type, nextFlow, v.regions ?? current.regions);
+        const badStep = await flowTargetProblem(c, current.type, nextFlow, v.regions ?? current.regions, current.projectId);
         if (badStep) return c.json({ error: badStep, code: "target_not_allowed" }, 400);
       }
     }
@@ -561,18 +604,21 @@ export const monitors = new Hono<AppEnv>()
       if (!current) return c.json({ error: "Not found" }, 404);
       const malformed = pingProblem({ type: current.type, target: v.target });
       if (malformed) return c.json({ error: malformed }, 400);
-      const blocked = await refuseTarget(c, current.type, v.target, v.regions ?? current.regions);
+      const blocked = await refuseTarget(c, current.type, v.target, v.regions ?? current.regions, current.projectId);
       if (blocked) return blocked;
     }
     if (v.regions !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (!current) return c.json({ error: "Not found" }, 404);
-      const badRegion = await regionProblem(c, current.type, v.regions);
+      const nextFlow = v.apiFlow === undefined ? current.apiFlow : v.apiFlow;
+      const badRegion = await regionProblem(c, current.type, v.regions, v.method ?? current.method, !!nextFlow?.steps.length, current.projectId);
       if (badRegion) return badRegion;
-      if (current.type === "mcp") {
-        const blocked = await refuseTarget(c, current.type, v.target ?? current.target, v.regions);
-        if (blocked) return blocked;
-      }
+      const blocked = await refuseTarget(c, current.type, v.target ?? current.target, v.regions, current.projectId);
+      if (blocked) return blocked;
+    } else if ((v.method !== undefined || v.apiFlow !== undefined) && stored.type === "http") {
+      const nextFlow = v.apiFlow === undefined ? stored.apiFlow : v.apiFlow;
+      const badRegion = await regionProblem(c, stored.type, stored.regions, v.method ?? stored.method, !!nextFlow?.steps.length, stored.projectId);
+      if (badRegion) return badRegion;
     }
     if (v.dependsOnMonitorId !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
@@ -653,7 +699,13 @@ export const monitors = new Hono<AppEnv>()
       if (!(PROBE_TYPES as readonly string[]).includes(m.type) && region !== AUTO) {
         return c.json({ error: `Regions other than auto are available for ${PROBE_TYPES.join(" and ")} monitors only`, code: "regions_not_supported" }, 400);
       }
-      if (!isRegionConfigured(region)) return c.json({ error: `Unknown region: ${region}`, code: "unknown_region", regions: [region] }, 400);
+      if (!m.regions.includes(region)) {
+        const reserved = new Set((await repo.listEnrolledProbes(m.organizationId, m.projectId)).map((p) => p.region));
+        if (reserved.has(region) || m.regions.some((id) => reserved.has(id))) {
+          return c.json({ error: "Use a private region selected on this monitor", code: "regions_mixed_private" }, 400);
+        }
+      }
+      if (!(await regionConfiguredFor(repo, m.organizationId, m.projectId, region))) return c.json({ error: `Unknown region: ${region}`, code: "unknown_region", regions: [region] }, 400);
     }
     // a manual check makes outbound requests at the caller's choosing, so one user can only ask so often
     if (!(await repo.withinLimit(`manualcheck:${c.get("userId")}`, 20, 600))) {

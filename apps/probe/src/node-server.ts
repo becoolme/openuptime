@@ -1,12 +1,12 @@
 import { log } from "@openuptime/kit/logger";
 import { createServer, type Server } from "node:http";
-import { handleProbe } from "./handler";
+import { handleProbe, type OutboundState } from "./handler";
 import { send, toRequest } from "./node-adapter";
 
 export const PROBE_REQUEST_TIMEOUT_MS = 40_000;
 
 /** The probe as a plain Node HTTP server: what runs in the Docker image and on any host with Node. */
-export function createProbeServer(o: { secret: string | undefined; region?: string }): Server {
+export function createProbeServer(o: { secret: string | undefined; region?: string; outbound?: () => OutboundState | undefined }): Server {
   const server = createServer(async (req, res) => {
     try {
       await send(res, await handleProbe(toRequest(req), o));

@@ -14,6 +14,7 @@ import { outboundProxy, pinnedFetch } from "./pinnedfetch";
 import { signRequest } from "./webbotauth";
 
 let allowPrivate = false;
+let targetPolicy: ((host: string, port?: number) => boolean) | null = null;
 
 /** Env values are constant per deployment, so a module-level setting is safe in a Worker isolate. */
 export function allowPrivateTargets(allow: boolean) {
@@ -21,9 +22,17 @@ export function allowPrivateTargets(allow: boolean) {
 }
 export const privateTargetsAllowed = () => allowPrivate;
 
+/**
+ * An optional local allowlist checked for every host a request touches, including redirect hops (with the port).
+ * Used by an outbound probe configured by its operator; `null` removes the restriction. Refusals throw BlockedTarget.
+ */
+export function configureTargetPolicy(policy: ((host: string, port?: number) => boolean) | null) {
+  targetPolicy = policy;
+}
+
 export class BlockedTarget extends Error {
-  constructor() {
-    super("Target is a private or internal address. Set ALLOW_PRIVATE_TARGETS=true to monitor internal services.");
+  constructor(message = "Target is a private or internal address. Set ALLOW_PRIVATE_TARGETS=true to monitor internal services.") {
+    super(message);
     this.name = "BlockedTarget";
   }
 }
@@ -153,9 +162,10 @@ async function resolveAll(host: string): Promise<string[]> {
  * validated, so the connection can be pinned to what was checked. Literals and Workers (where the platform refuses
  * private ranges itself) have nothing to pin: `addresses` is null.
  */
-export async function guardAddresses(host: string, publicOnly = false): Promise<{ host: string; addresses: string[] | null }> {
-  if (allowPrivate && !publicOnly) return { host, addresses: null };
+export async function guardAddresses(host: string, publicOnly = false, port?: number): Promise<{ host: string; addresses: string[] | null }> {
   const h = normaliseHost(host);
+  if (targetPolicy && !targetPolicy(h, port)) throw new BlockedTarget("Target is not allowed by this probe's target policy.");
+  if (allowPrivate && !publicOnly) return { host, addresses: null };
   if (hostBlocked(h)) throw new BlockedTarget();
   if (isLiteral(h) || isWorkers()) return { host: h, addresses: null };
   const addrs = await resolveAll(h);
@@ -337,7 +347,8 @@ export async function guardedFetch(url: string, init: RequestInit = {}, { follow
   for (let hop = 0; ; hop++) {
     const u = new URL(current);
     if (u.protocol !== "http:" && u.protocol !== "https:") throw new Error(`Unsupported protocol ${u.protocol}`);
-    let { addresses } = await guardAddresses(u.hostname, publicOnly);
+    const port = u.port ? Number(u.port) : u.protocol === "https:" ? 443 : 80;
+    let { addresses } = await guardAddresses(u.hostname, publicOnly, port);
     const sent = new Headers(headers);
     const cookie = hop ? cookies.header(u, headers.get("cookie")) : null;
     if (cookie) sent.set("cookie", cookie);
@@ -361,7 +372,7 @@ export async function guardedFetch(url: string, init: RequestInit = {}, { follow
       // only worth repeating when the name now points somewhere else
       const before = new Set(addresses);
       forgetResolved(u.hostname);
-      const fresh = (await guardAddresses(u.hostname, publicOnly)).addresses;
+      const fresh = (await guardAddresses(u.hostname, publicOnly, port)).addresses;
       if (!fresh || (fresh.length === before.size && fresh.every((a) => before.has(a)))) throw e;
       res = await pinnedFetch(current, req, fresh);
     }

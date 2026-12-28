@@ -17,7 +17,7 @@ import {
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
-import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, RedactedFieldChange } from "@openuptime/repo";
+import type { AlertGroupingMode, ApiFlow, GroupedIncident, ServerSnapshot, DomainExpiry, IncidentDiagnostics, JsonAssertion, McpConfig, McpToolSchema, McpObservation, McpCheckDiagnostics, McpAlertEvent, RedactedFieldChange, ServerAlertMetric } from "@openuptime/repo";
 import { organization, user } from "./auth-schema";
 
 export const monitorType = pgEnum("monitor_type", ["http", "tcp", "dns", "heartbeat", "postgres", "mysql", "redis", "websocket", "domain", "mcp", "evm", "solana", "ping"]);
@@ -200,6 +200,26 @@ export const fieldChangeEvent = pgTable(
 );
 
 export const rdapCache = pgTable("rdap_cache", { key: text("key").primaryKey(), value: jsonb("value").$type<unknown>().notNull(), expiresAt: timestamp("expires_at", { withTimezone: true }).notNull() }, (t) => [index("rdap_cache_expiry_idx").on(t.expiresAt)]);
+
+/**
+ * Bounded operator record for remote probes: one row per configured probe endpoint (the configured set bounds the table).
+ * `instance` is a digest of the endpoint, so a row follows its probe when the list is reordered and never holds a URL.
+ * Written by whichever API process or Worker ran the check, with per-field newest-wins merges so out-of-order workers
+ * cannot replace a newer contact time, failure or capability answer with an older one. No target, payload or credential
+ * ever reaches this table.
+ */
+export const probeStatus = pgTable("probe_status", {
+  region: text("region").notNull(),
+  instance: text("instance").notNull(),
+  lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+  lastSuccessAt: timestamp("last_success_at", { withTimezone: true }),
+  lastFailureAt: timestamp("last_failure_at", { withTimezone: true }),
+  lastFailureReason: text("last_failure_reason"),
+  version: text("version"),
+  capabilities: jsonb("capabilities").$type<string[] | null>(),
+  infoObservedAt: timestamp("info_observed_at", { withTimezone: true }),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+}, (t) => [primaryKey({ columns: [t.region, t.instance] })]);
 
 export const checkResult = pgTable(
   "check_result",
@@ -644,6 +664,8 @@ export const serverMetric = pgTable(
   {
     id: bigserial("id", { mode: "number" }).primaryKey(),
     serverId: uuid("server_id").notNull().references(() => server.id, { onDelete: "cascade" }),
+    /** Deduplicate delayed retries for as long as the metric is retained. Older agents omit this id. */
+    reportId: text("report_id"),
     ts: timestamp("ts", { withTimezone: true }).notNull().defaultNow(),
     cpu: doublePrecision("cpu").notNull().default(0),
     memUsed: bigint("mem_used", { mode: "number" }).notNull().default(0),
@@ -660,7 +682,42 @@ export const serverMetric = pgTable(
     load15: doublePrecision("load15").notNull().default(0),
   },
   // the second index serves the retention purge, which deletes by age across all servers
-  (t) => [index("server_metric_server_ts_idx").on(t.serverId, t.ts), index("server_metric_ts_idx").on(t.ts)],
+  (t) => [
+    index("server_metric_server_ts_idx").on(t.serverId, t.ts),
+    index("server_metric_ts_idx").on(t.ts),
+    uniqueIndex("server_metric_report_idx").on(t.serverId, t.reportId).where(sql`${t.reportId} is not null`),
+  ],
+);
+
+/** Optional per-server rules that warn when CPU, memory or a disk mount stays above a threshold. */
+export const serverAlertRule = pgTable(
+  "server_alert_rule",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    serverId: uuid("server_id").notNull().references(() => server.id, { onDelete: "cascade" }),
+    metric: text("metric").$type<ServerAlertMetric>().notNull(),
+    /** the mount for disk rules, empty for CPU and memory */
+    mount: text("mount").notNull().default(""),
+    /** percentage at or above which a report counts as high */
+    threshold: integer("threshold").notNull(),
+    /** consecutive high reports that open a warning */
+    consecutiveReports: integer("consecutive_reports").notNull().default(1),
+    /** consecutive low reports that clear an active warning */
+    recoveryReports: integer("recovery_reports").notNull().default(1),
+    /** empty = every channel of the project and workspace */
+    channelIds: uuid("channel_ids").array().notNull().default([]),
+    aboveStreak: integer("above_streak").notNull().default(0),
+    belowStreak: integer("below_streak").notNull().default(0),
+    active: boolean("active").notNull().default(false),
+    activeSince: timestamp("active_since", { withTimezone: true }),
+    /** report identifier last evaluated, so a replay cannot advance a streak */
+    lastReportId: text("last_report_id"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [
+    uniqueIndex("server_alert_rule_target_idx").on(t.serverId, t.metric, t.mount),
+    index("server_alert_rule_server_idx").on(t.serverId),
+  ],
 );
 
 /**
@@ -688,3 +745,68 @@ export const idempotencyKey = pgTable(
   (t) => [uniqueIndex("idempotency_key_unique").on(t.scope, t.organizationId, t.method, t.path, t.key), index("idempotency_key_created_idx").on(t.createdAt)],
 );
 
+
+/**
+ * A probe that polls the API over an outbound HTTPS connection to claim checks for a private region. It belongs to one
+ * project: its region and credential can only receive that project's jobs. A revoked row stays for connection history.
+ */
+export const enrolledProbe = pgTable(
+  "enrolled_probe",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    organizationId: text("organization_id").notNull().references(() => organization.id, { onDelete: "cascade" }),
+    projectId: requiredProjectRef(),
+    name: text("name").notNull(),
+    /** Region id monitors in its project select; private to that project while active. */
+    region: text("region").notNull(),
+    /** SHA-256 of the bearer token; the token itself is only shown once at enrollment or rotation. */
+    tokenHash: text("token_hash").notNull(),
+    tokenHint: text("token_hint").notNull(),
+    capabilities: jsonb("capabilities").$type<string[]>().notNull().default([]),
+    version: text("version").notNull().default(""),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }),
+    lastClaimAt: timestamp("last_claim_at", { withTimezone: true }),
+    lastResultAt: timestamp("last_result_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+  },
+  (t) => [
+    uniqueIndex("enrolled_probe_token_idx").on(t.tokenHash),
+    uniqueIndex("enrolled_probe_region_active_idx").on(t.organizationId, t.projectId, t.region).where(sql`${t.revokedAt} is null`),
+    index("enrolled_probe_org_project_idx").on(t.organizationId, t.projectId),
+    foreignKey({ name: "enrolled_probe_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);
+
+/**
+ * One check leased to an enrolled probe. A lease is time-limited; an expired lease may be claimed again, while a
+ * result is accepted only for the current lease before expiry. The payload is cleared once the job finishes so
+ * monitor headers and bodies are not kept longer than needed.
+ */
+export const probeJob = pgTable(
+  "probe_job",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    probeId: uuid("probe_id").notNull().references(() => enrolledProbe.id, { onDelete: "cascade" }),
+    organizationId: text("organization_id").notNull(),
+    projectId: requiredProjectRef(),
+    monitorId: uuid("monitor_id").references(() => monitor.id, { onDelete: "set null" }),
+    region: text("region").notNull(),
+    payload: jsonb("payload").$type<Record<string, unknown>>().notNull().default({}),
+    state: text("state").$type<"pending" | "leased" | "completed" | "expired" | "cancelled">().notNull().default("pending"),
+    leaseToken: uuid("lease_token"),
+    leaseUntil: timestamp("lease_until", { withTimezone: true }),
+    attempts: integer("attempts").notNull().default(0),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    result: jsonb("result").$type<Record<string, unknown> | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+  },
+  (t) => [
+    index("probe_job_claim_idx").on(t.probeId, t.state, t.leaseUntil),
+    index("probe_job_expiry_idx").on(t.expiresAt),
+    foreignKey({ name: "probe_job_org_project_fk", columns: [t.organizationId, t.projectId], foreignColumns: [project.organizationId, project.id] }).onDelete("cascade"),
+  ],
+);

@@ -64,7 +64,54 @@ export type RegionStat = {
   region: string; checks24h: number; uptime24h: number | null; avgLatency24h: number | null;
   last: { ok: boolean; statusCode: number | null; latencyMs: number | null; error: string | null; checkedAt: string } | null;
 };
-export type RegionList = { regions: { id: string; name: string }[]; types: string[]; maxPerMonitor: number | null; ping?: boolean };
+export type RegionList = { regions: { id: string; name: string; private?: boolean; outbound?: boolean }[]; types: string[]; maxPerMonitor: number | null; ping?: boolean };
+export type EnrolledProbe = {
+  id: string; name: string; region: string; projectId: string;
+  connection: "connected" | "disconnected" | "revoked"; connected: boolean;
+  tokenHint: string; capabilities: string[]; version: string;
+  lastSeenAt: string | null; lastClaimAt: string | null; lastResultAt: string | null; lastError: string | null;
+  createdAt: string; rotatedAt: string | null; revokedAt: string | null;
+};
+export type ProbeEnrollment = { probe: EnrolledProbe; token: string };
+export type ProbeBlocker = { monitorId: string; monitorName: string; monitorType: string; reason: string };
+export type ProbeHealthItem = {
+  region: string; name: string;
+  state: "new" | "idle" | "healthy" | "degraded" | "stale" | "unreachable" | "not_ready" | "unsupported" | "unknown";
+  reason: string | null;
+  readiness: "ready" | "not_ready" | "unknown";
+  version: string | null;
+  capabilities: string[] | null;
+  metadataObservedAt: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureReason: string | null;
+  live: { checkedAt: string; reachable: boolean; error: string | null };
+  observedAt: string;
+  stale: boolean;
+  selectedMonitors: number;
+  workload: { windowSec: number; checks: number; ok: number; failed: number; lastCheckAt: string | null };
+  blocked: ProbeBlocker[];
+  blockedCount: number;
+  /** contact with this region is stale after this long */
+  staleAfterMs: number;
+  /** each probe of the region; the fields above sum them up */
+  instances: ProbeInstanceHealth[];
+};
+export type ProbeInstanceHealth = Pick<ProbeHealthItem, "reason" | "readiness" | "version" | "capabilities" | "metadataObservedAt" | "lastAttemptAt" | "lastSuccessAt" | "lastFailureAt" | "lastFailureReason" | "live" | "stale"> & {
+  id: string; state: "new" | "healthy" | "stale" | "unreachable" | "not_ready" | "unknown";
+};
+export type ProbeHealth = {
+  observedAt: string;
+  staleAfterMs: number;
+  workloadWindowSec: number;
+  scope: { workspaceId: string; projectId: string | null; allProjects: boolean; projectIds: string[] };
+  probes: ProbeHealthItem[];
+  /** outbound probes enrolled in the listed projects */
+  enrolled: EnrolledProbe[];
+  /** the caller may enroll, rotate and revoke here: an owner or admin with one project selected */
+  canManage: boolean;
+};
 export type SpotCheck = { ok: true; region?: string; result?: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string } };
 export type DiagnosisKind = "dns" | "connect" | "tls" | "timeout" | "http" | "assertion" | "blocked" | "other";
 export type CheckDiagnosis = {
@@ -313,13 +360,21 @@ export type ServerRange = "1h" | "6h" | "24h" | "7d";
 /** Offline alerts of a server: its heartbeat monitor's switch and channels (empty = the project's), and any mute in force. */
 export type ServerAlerts = { enabled: boolean; channelIds: string[]; mutedUntil: string | null; mutedByMaintenance: boolean };
 export type ServerMute = Pick<ServerAlerts, "mutedUntil" | "mutedByMaintenance">;
-export type ServerDetail = Server & { points: ServerMetricPoint[]; stepSec: number; monitorStatus: Monitor["status"] | null; alerts: ServerAlerts | null; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null };
+export type ServerAlertMetric = "cpu" | "memory" | "disk";
+/** A per-server usage rule with its current state and reading from the latest report. */
+export type ServerResourceRule = {
+  id: string; metric: ServerAlertMetric; mount: string; threshold: number; consecutiveReports: number; recoveryReports: number;
+  channelIds: string[]; active: boolean; activeSince: string | null; current: number | null;
+};
+export type ServerResourceRuleInput = Pick<ServerResourceRule, "metric" | "mount" | "threshold" | "consecutiveReports" | "recoveryReports" | "channelIds">;
+export type ServerDetail = Server & { points: ServerMetricPoint[]; stepSec: number; monitorStatus: Monitor["status"] | null; alerts: ServerAlerts | null; resourceRules: ServerResourceRule[]; minIntervalSec: number; intervals: number[]; upgradeUrl: string | null };
 
 export const api = {
   timeCoverage: (id: string, days: 7 | 30) => req<TimeCoverage>(`/monitors/${id}/time-coverage?days=${days}`),
   monitors: () => req<Monitor[]>("/monitors"),
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
+  probes: () => req<ProbeHealth>("/probes"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
   listMonitorTemplates: () => req<MonitorTemplateList>("/monitor-templates"),
   getMonitorTemplate: (id: string) => req<MonitorTemplate>(`/monitor-templates/${encodeURIComponent(id)}`),
@@ -343,9 +398,14 @@ export const api = {
   createProject: (name: string) => req<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }),
   renameProject: (id: string, name: string) => req<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
   deleteProject: (id: string) => req<void>(`/projects/${id}`, { method: "DELETE" }),
+  createProbe: (b: { name: string; region: string }) => req<ProbeEnrollment>("/probes", { method: "POST", body: JSON.stringify(b) }),
+  rotateProbe: (id: string) => req<ProbeEnrollment>(`/probes/${id}/rotate`, { method: "POST" }),
+  revokeProbe: (id: string) => req<void>(`/probes/${id}`, { method: "DELETE" }),
   servers: () => req<ServerList>("/servers"),
   server: (id: string, range: ServerRange) => req<ServerDetail>(`/servers/${id}?range=${range}`),
   updateServer: (id: string, b: Partial<Pick<Server, "name" | "tags" | "intervalSec">>) => req<Server>(`/servers/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
+  updateServerResourceRules: (id: string, rules: ServerResourceRuleInput[]) =>
+    req<{ rules: ServerResourceRule[] }>(`/servers/${id}/alert-rules`, { method: "PUT", body: JSON.stringify({ rules }) }),
   deleteServer: (id: string) => req<void>(`/servers/${id}`, { method: "DELETE" }),
   muteServer: (id: string, minutes = 60) => req<ServerMute>(`/servers/${id}/mute`, { method: "POST", body: JSON.stringify({ minutes }) }),
   unmuteServer: (id: string) => req<ServerMute>(`/servers/${id}/mute`, { method: "DELETE" }),
