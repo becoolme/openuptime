@@ -1,7 +1,7 @@
 ---
 import Doc from "../../layouts/Doc.astro";
 ---
-<Doc titleZh="备份与恢复 Postgres" descriptionZh="用 pg_dump 和 pg_restore 备份、恢复 Docker 部署的 OpenUptime 数据库，并在依赖备份之前先验证它。" description="Back up and restore the Postgres database of a Docker deployment of OpenUptime with pg_dump and pg_restore, and check a backup before you rely on it." title="Backup and restore" updated="2026-10-23" toc>
+<Doc titleZh="备份与恢复 Postgres" descriptionZh="用 pg_dump 和 pg_restore 备份、恢复 Docker 部署的 OpenUptime 数据库，并在依赖备份之前先验证它。" description="Back up and restore the Postgres database of a Docker deployment of OpenUptime with pg_dump and pg_restore, and check a backup before you rely on it." title="Backup and restore" updated="2026-12-27" toc>
   <div lang="en">
     <h1>Backup and restore</h1>
     <p class="lede">Everything OpenUptime stores lives in one Postgres database. Back that up, keep your <code>.env</code> next to it, and practise a restore before you need one. The commands below are for the Docker deployment from <a href="/docs/self-host">Self-host</a>; the service is called <code>postgres</code> and the database, user and name are all <code>openuptime</code>.</p>
@@ -30,6 +30,14 @@ docker compose exec postgres dropdb -U openuptime openuptime_check</code></pre><
     </ol>
     <h3 id="new-server">On a new server</h3>
     <p>Install Docker, copy your <code>.env</code> and <code>docker-compose.yml</code>, then <code>docker compose up -d postgres</code> and wait until it is healthy (<code>docker compose ps</code>). Restore with the command in step 4, then <code>docker compose up -d</code>. The empty database already exists, so <code>--clean --if-exists</code> is harmless there.</p>
+    <h2 id="postgres-19">Move Compose from PostgreSQL 18 to 19</h2>
+    <p>Keep the 18 image and its volume together until you have verified the new database. Changing the image alone cannot upgrade the data.</p>
+    <ol>
+      <li>Save the current Compose file and <code>.env</code>. Run <code>docker compose stop openuptime</code>, take a final dump on 18 using the backup command above and verify it. Then run <code>docker compose stop postgres</code>.</li>
+      <li>In the updated Compose file, change both occurrences of <code>pgdata</code> to a fresh volume name such as <code>pgdata19</code>. Keep that name on later updates. Start only Postgres with <code>docker compose up -d --wait postgres</code>.</li>
+      <li>Restore into the empty database with <code>docker compose exec -T postgres pg_restore --exit-on-error -U openuptime -d openuptime --no-owner &lt; final.dump</code>, substituting your dump file. Verify the data before running <code>docker compose up -d</code>.</li>
+    </ol>
+    <p>If the restore fails, stop the new database, put back the saved Compose file and <code>.env</code>, then run <code>docker compose up -d</code>. The old volume has no writes made on 19. Avoid <code>down -v</code>, which removes volumes.</p>
     <h2 id="notes">Good to know</h2>
     <ul>
       <li>A restore returns the database to the moment of the dump. Checks that ran since then are not in it, and incidents opened or resolved since then are lost.</li>
@@ -65,6 +73,14 @@ docker compose exec postgres dropdb -U openuptime openuptime_check</code></pre><
     </ol>
     <h3 id="new-server-zh">恢复到新服务器</h3>
     <p>安装 Docker，复制 <code>.env</code> 和 <code>docker-compose.yml</code>，运行 <code>docker compose up -d postgres</code> 并等它变为 healthy（<code>docker compose ps</code>）。用第 4 步的命令恢复，再 <code>docker compose up -d</code>。空数据库已经存在，此时 <code>--clean --if-exists</code> 不会有副作用。</p>
+    <h2 id="postgres-19-zh">将 Compose 从 PostgreSQL 18 升级到 19</h2>
+    <p>只换镜像无法升级数据库。验证新库前，请保留 18 的镜像和原数据卷。</p>
+    <ol>
+      <li>保存原 Compose 文件和 <code>.env</code>。执行 <code>docker compose stop openuptime</code> 停止写入，按上文备份并验证 18 的最终数据，再运行 <code>docker compose stop postgres</code>。</li>
+      <li>在新版 Compose 文件中，把两处 <code>pgdata</code> 改成未使用过的卷名，如 <code>pgdata19</code>。以后更新也要保留这个名称。执行 <code>docker compose up -d --wait postgres</code>，只启动数据库。</li>
+      <li>将 <code>final.dump</code> 换成实际的备份文件名，执行 <code>docker compose exec -T postgres pg_restore --exit-on-error -U openuptime -d openuptime --no-owner &lt; final.dump</code> 恢复到空库。核对数据后再运行 <code>docker compose up -d</code>。</li>
+    </ol>
+    <p>若恢复失败，停止新库，换回原 Compose 文件和 <code>.env</code>，再运行 <code>docker compose up -d</code>。旧卷不包含升级后写入的新数据。请勿使用会删除数据卷的 <code>down -v</code>。</p>
     <h2 id="notes-zh">需要了解</h2>
     <ul>
       <li>恢复会把数据库退回到备份那一刻：之后产生的检测记录不在其中，之后开启或解决的事件会丢失。</li>
