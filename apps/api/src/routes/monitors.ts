@@ -475,7 +475,7 @@ export const monitors = new Hono<AppEnv>()
     } else outcome = await mcpCheck(prepared.input);
     return c.json(addOAuthTiming(outcome, prepared.elapsedMs));
   })
-  .post("/http/preview", zValidator("json", httpPreviewSchema), async (c) => {
+  .post("/http/preview", bodyLimit({ maxSize: 128 * 1024 }), zValidator("json", httpPreviewSchema), async (c) => {
     const v = c.req.valid("json"), repo = c.get("repo");
     if (v.keyword) {
       const invalid = keywordProblem(v.keyword, v.keywordMode);

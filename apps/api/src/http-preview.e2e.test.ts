@@ -93,6 +93,12 @@ describe.skipIf(!url)("HTTP monitor preview", () => {
       const rejected = await preview(owner.call, { target: `${base}/json`, method: "POST", requestBody: "must-not-be-sent", region: "auto" });
       expect(rejected.status).toBe(400);
       expect(hits.length).toBe(beforeHits);
+      const oversized = await preview(owner.call, {
+        target: `${base}/json`, region: "auto",
+        headers: Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`x-pad-${i}`, "x".repeat(1900)])),
+      });
+      expect(oversized.status).toBe(413);
+      expect(hits.length).toBe(beforeHits);
 
       const secret = "fixture-secret-value";
       const r = await preview(owner.call, {
