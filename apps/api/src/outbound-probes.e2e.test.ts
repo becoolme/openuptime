@@ -24,6 +24,8 @@ describe.skipIf(!url)("outbound private probes", () => {
   let httpBase = "";
   let tcpPort = 0;
   let tcpHits = 0;
+  let slowActive = 0;
+  let slowPeak = 0;
   const hits = new Map<string, number>();
 
   beforeAll(async () => {
@@ -34,6 +36,12 @@ describe.skipIf(!url)("outbound private probes", () => {
       hits.set(path, (hits.get(path) ?? 0) + 1);
       if (path === "/fail") { res.statusCode = 503; res.end("down"); return; }
       if (path === "/echo-auth") { res.statusCode = 500; res.end(`upstream saw ${req.headers.authorization ?? ""}`); return; }
+      if (path === "/slow") {
+        slowActive++;
+        slowPeak = Math.max(slowPeak, slowActive);
+        setTimeout(() => { slowActive--; res.statusCode = 200; res.end("slow ok"); }, 120);
+        return;
+      }
       res.statusCode = 200;
       res.end("ok");
     });
@@ -96,7 +104,7 @@ describe.skipIf(!url)("outbound private probes", () => {
   const submit = (token: string, jobId: string, leaseToken: string, result: unknown) =>
     fetch(`${origin}/api/probe/jobs/${jobId}/result`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ leaseToken, result }) });
 
-  const payload = () => ({ type: "http", target: `${httpBase}/ok`, method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", expectedLocation: null, headers: {}, wsMessage: null, requestBody: null });
+  const payload = (over: Record<string, unknown> = {}) => ({ type: "http", target: `${httpBase}/ok`, method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", expectedLocation: null, headers: {}, wsMessage: null, requestBody: null, ...over });
 
   it("enrolls a probe, runs private HTTP GET and TCP checks, and treats a disconnected private region as inconclusive", async () => {
     const { call, orgId, projectId } = await signUp();
@@ -291,6 +299,49 @@ describe.skipIf(!url)("outbound private probes", () => {
     const expired = await submit(token, job3.id, third.jobs[0].leaseToken, { ok: true });
     expect(expired.status).toBe(410);
     expect(await expired.json()).toMatchObject({ code: "job_expired" });
+  });
+
+  it("bounds concurrent jobs and rotates probe credentials", async () => {
+    const { call, orgId, projectId } = await signUp();
+    const suffix = Math.random().toString(36).slice(2, 8);
+    const region = `limit-${suffix}`;
+    const enrolled = await call("POST", "/probes", { name: "Limited", region });
+    const oldToken = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+
+    slowActive = 0;
+    slowPeak = 0;
+    await Promise.all(Array.from({ length: 4 }, () => admin.repo.createProbeJob({
+      probeId, organizationId: orgId, projectId, monitorId: null, region, payload: payload({ target: `${httpBase}/slow` }),
+      expiresAt: new Date(Date.now() + 30_000),
+    })));
+    const runner = new OutboundProbe({ apiUrl: origin, token: oldToken, concurrency: 2, pollMs: 10, log: silent });
+    const started = runner.start();
+    try {
+      await waitFor(async () => {
+        const rows = await admin.query<{ n: number }>("select count(*)::int as n from probe_job where probe_id = $1 and state = 'completed'", [probeId]);
+        return rows[0]?.n === 4;
+      });
+    } finally {
+      runner.stop();
+      await started;
+    }
+    expect(slowPeak).toBe(2);
+    const finished = await admin.query<{ result: { ok?: boolean } }>("select result from probe_job where probe_id = $1", [probeId]);
+    expect(finished).toHaveLength(4);
+    expect(finished.every((r) => r.result.ok === true)).toBe(true);
+
+    const rotate = await call("POST", `/probes/${probeId}/rotate`);
+    expect(rotate.status).toBe(200);
+    const newToken = rotate.body.token as string;
+    expect(newToken).not.toBe(oldToken);
+    expect(rotate.body.probe.tokenHint).not.toBe(enrolled.body.probe.tokenHint);
+    const jobAfter = await admin.repo.createProbeJob({ probeId, organizationId: orgId, projectId, monitorId: null, region, payload: payload(), expiresAt: new Date(Date.now() + 30_000) });
+    expect((await claim(oldToken, { limit: 1 })).status).toBe(401);
+    const claimed = await (await claim(newToken, { limit: 1 })).json() as { jobs: { id: string; leaseToken: string }[] };
+    expect(claimed.jobs[0].id).toBe(jobAfter.id);
+    expect((await submit(oldToken, jobAfter.id, claimed.jobs[0].leaseToken, { ok: true })).status).toBe(401);
+    expect((await submit(newToken, jobAfter.id, claimed.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 2 })).status).toBe(200);
   });
 
   it("redacts credentials from results, incidents and finished jobs", async () => {

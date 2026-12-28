@@ -32,14 +32,7 @@ export type OutboundProbeOptions = {
   log?: Pick<typeof log, "info" | "warn" | "error">;
 };
 
-const sleep = (ms: number, stopped: () => boolean) => new Promise<void>((resolve) => {
-  const started = Date.now();
-  const tick = () => {
-    if (stopped() || Date.now() - started >= ms) resolve();
-    else setTimeout(tick, Math.min(50, ms));
-  };
-  setTimeout(tick, Math.min(50, ms));
-});
+
 
 /**
  * The outbound-only probe: it never listens for scheduler requests. It polls the coordinator over HTTPS, claims
@@ -60,6 +53,7 @@ export class OutboundProbe {
   private readonly active = new Set<Promise<void>>();
   private stopped = false;
   private starting = false;
+  private wake: (() => void) | null = null;
 
   constructor(o: OutboundProbeOptions) {
     this.apiUrl = o.apiUrl.replace(/\/+$/, "");
@@ -152,7 +146,7 @@ export class OutboundProbe {
       return;
     }
     const input = parsed.input;
-    if (!(input.type === "tcp" || (input.type === "http" && (input.method || "GET") === "GET"))) {
+    if (!(input.type === "tcp" || (input.type === "http" && (input.method || "GET") === "GET" && !input.apiFlow?.steps?.length))) {
       metrics.inc("openuptime_probe_refused_total", 1, { reason: "policy" });
       await this.submit(job, { ok: false, inconclusive: true, error: "This probe only runs HTTP GET and TCP checks" });
       return;
@@ -199,17 +193,35 @@ export class OutboundProbe {
     }
   }
 
+  private wait(ms: number): Promise<void> {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (this.wake === finish) this.wake = null;
+        resolve();
+      };
+      const timer = setTimeout(finish, ms);
+      this.wake = finish;
+    });
+  }
+
   /** Polls continuously; the returned promise settles only after stop() and in-flight jobs finish. */
   async start(): Promise<void> {
     if (this.starting) return;
     this.starting = true;
     while (!this.stopped) {
       await this.pollOnce();
-      await sleep(this.pollMs, () => this.stopped);
+      if (!this.stopped) await this.wait(this.pollMs);
     }
     await Promise.allSettled(this.active);
     this.starting = false;
   }
 
-  stop(): void { this.stopped = true; }
+  stop(): void {
+    this.stopped = true;
+    this.wake?.();
+  }
 }

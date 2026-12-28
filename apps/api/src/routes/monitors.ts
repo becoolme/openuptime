@@ -246,7 +246,7 @@ const monitorLimitBody = (plan: Plan, active: number) =>
  * default and always fine. Anything else needs a probe configured on this deployment, a type a probe can run, and room in
  * the plan.
  */
-async function regionProblem(c: Context<AppEnv>, type: string, regions: string[], method = "GET") {
+async function regionProblem(c: Context<AppEnv>, type: string, regions: string[], method = "GET", apiFlow = false) {
   const wanted = [...new Set(regions)];
   if (type === "ping" && wanted.every((r) => r === AUTO) && !(await pingAvailable())) return c.json({ error: PING_UNAVAILABLE, code: "ping_unavailable" }, 400);
   if (wanted.every((r) => r === AUTO)) return null;
@@ -268,7 +268,7 @@ async function regionProblem(c: Context<AppEnv>, type: string, regions: string[]
   if (outbound.length && type !== "http" && type !== "tcp") {
     return c.json({ error: "Outbound private probes support HTTP GET and TCP monitors only", code: "regions_not_supported" }, 400);
   }
-  if (outbound.length && type === "http" && method !== "GET") {
+  if (outbound.length && type === "http" && (method !== "GET" || apiFlow)) {
     return c.json({ error: "Outbound private probes support HTTP GET and TCP monitors only", code: "regions_not_supported" }, 400);
   }
   const plan = await c.get("entitlements").plan(c.get("orgId"));
@@ -422,7 +422,7 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
     if (v.type !== "heartbeat" && !v.target.trim()) { row.error = "target: required"; continue; }
     const room = plan?.maxRegions ?? Infinity;
     const known = (REGION: string) => isRegionConfigured(REGION) || enrolledRegions.has(REGION);
-    const supported = (REGION: string) => !enrolledRegions.has(REGION) || v.type === "tcp" || (v.type === "http" && v.method === "GET");
+    const supported = (REGION: string) => !enrolledRegions.has(REGION) || v.type === "tcp" || (v.type === "http" && v.method === "GET" && !v.apiFlow?.steps?.length);
     const usable = (PROBE_TYPES as readonly string[]).includes(v.type)
       ? [...new Set(v.regions)].filter((REGION) => known(REGION) && supported(REGION)).slice(0, room)
       : [];
@@ -491,7 +491,7 @@ export const monitors = new Hono<AppEnv>()
     if (blocked) return blocked;
     const badStep = await flowTargetProblem(c, v.type, v.apiFlow, v.regions);
     if (badStep) return c.json({ error: badStep, code: "target_not_allowed" }, 400);
-    const badRegion = await regionProblem(c, v.type, v.regions, v.method);
+    const badRegion = await regionProblem(c, v.type, v.regions, v.method, !!v.apiFlow?.steps.length);
     if (badRegion) return badRegion;
     const badParent = await dependencyProblem(c, c.get("projectId"), null, v.dependsOnMonitorId);
     if (badParent) return badParent;
@@ -702,12 +702,14 @@ export const monitors = new Hono<AppEnv>()
     if (v.regions !== undefined) {
       const current = await repo.getMonitor(c.get("orgId"), c.req.param("id"), c.get("projectScope"));
       if (!current) return c.json({ error: "Not found" }, 404);
-      const badRegion = await regionProblem(c, current.type, v.regions, v.method ?? current.method);
+      const nextFlow = v.apiFlow === undefined ? current.apiFlow : v.apiFlow;
+      const badRegion = await regionProblem(c, current.type, v.regions, v.method ?? current.method, !!nextFlow?.steps.length);
       if (badRegion) return badRegion;
       const blocked = await refuseTarget(c, current.type, v.target ?? current.target, v.regions);
       if (blocked) return blocked;
-    } else if (v.method !== undefined && stored.type === "http") {
-      const badRegion = await regionProblem(c, stored.type, stored.regions, v.method);
+    } else if ((v.method !== undefined || v.apiFlow !== undefined) && stored.type === "http") {
+      const nextFlow = v.apiFlow === undefined ? stored.apiFlow : v.apiFlow;
+      const badRegion = await regionProblem(c, stored.type, stored.regions, v.method ?? stored.method, !!nextFlow?.steps.length);
       if (badRegion) return badRegion;
     }
     if (v.dependsOnMonitorId !== undefined) {

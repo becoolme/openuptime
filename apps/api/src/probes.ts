@@ -12,7 +12,7 @@ import { isPatternMode, KEYWORD_REGEX_CAPABILITY } from "./keyword";
 import { API_FLOW_CAPABILITY } from "./api-flow";
 import { ICMP_PING_CAPABILITY } from "./ping";
 import type { EnrolledProbe, Monitor, RegionResult, Repo } from "@openuptime/repo";
-import { PROBE_CONNECTED_MS, PROBE_JOB_GRACE_MS, PROBE_WAIT_POLL_MS, probeJobPayload } from "./outbound-probes";
+import { PROBE_CONNECTED_MS, PROBE_JOB_GRACE_MS, PROBE_WAIT_POLL_MS, probeJobPayload, redactProbeText } from "./outbound-probes";
 import { runCheck, type CheckInput, type CheckOutcome } from "./checker";
 import { ENVELOPE_HEADER, MCP_MONITOR_CAPABILITY, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "./probe-protocol";
 import { AUTO, PROBE_TYPES, REGION_ID, REGION_NAMES, effectiveRegions } from "./regions";
@@ -139,7 +139,7 @@ async function runOutboundProbe(
 ): Promise<RegionRun> {
   // Start with the two narrowest server-side protocols; operators can restrict targets locally as well.
   if (input.type !== "http" && input.type !== "tcp") return lost("Private probes support HTTP GET and TCP checks only");
-  if (input.type === "http" && (input.method || "GET") !== "GET") return lost("Private probes support HTTP GET and TCP checks only");
+  if (input.type === "http" && ((input.method || "GET") !== "GET" || input.apiFlow?.steps?.length)) return lost("Private probes support HTTP GET and TCP checks only");
   if (!probe.lastSeenAt || Date.now() - probe.lastSeenAt.getTime() > PROBE_CONNECTED_MS) return lost("Private probe is not connected");
   const timeoutMs = input.timeoutMs ?? 10_000;
   const deadline = Date.now() + timeoutMs + PROBE_JOB_GRACE_MS;
@@ -168,7 +168,7 @@ async function runOutboundProbe(
     if (snapshot.state === "completed") {
       const result = snapshot.result as (CheckOutcome & { inconclusive?: boolean }) | null;
       if (!result) return lost("Private probe returned no result");
-      if (result.inconclusive === true) return lost(typeof result.error === "string" && result.error ? result.error : "Private probe refused the check");
+      if (result.inconclusive === true) return lost(redactProbeText(typeof result.error === "string" && result.error ? result.error : "Private probe refused the check"));
       const outcome = outcomeOf(result);
       return outcome ? answered(outcome) : lost("Private probe answered with something that is not a result");
     }
