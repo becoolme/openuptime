@@ -36,9 +36,10 @@ export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
       { en: "Grouped chat destinations get the first failure right away, then one summary with the failing count and incident links at the update interval; a new failure appears at the next update even while unchanged groups wait for a longer repeat interval.", zh: "开启分组后，聊天渠道会立即收到第一条故障，之后按更新间隔收到一条含故障数量和事件链接的汇总；即使没有变化的组在等待更长的重复间隔，新故障也会在下一次更新中出现。" },
       { en: "Recoveries are summarized with the members still failing, and full recovery is announced once after the final active incident resolves.", zh: "恢复情况会与仍在故障的成员一起汇总，直到最后一个活动事件恢复后才发送一次完全恢复通知。" },
       { en: "Maintenance, dependencies, flapping suppression and alert routing decide membership before grouping, groups are computed per destination and never cross projects, and delivery log summaries list the incidents they covered.", zh: "维护窗口、依赖关系、抖动抑制和告警路由会先于分组生效，分组按目标渠道分别计算且不会跨项目合并，投递日志中的汇总会列出所包含的事件。" },
-      { en: "Turning off grouping cancels pending summaries. Changing a monitor’s tags or channels updates who receives the next summary.", zh: "关闭分组后将取消待发送的摘要。修改监控标签或渠道后，下次汇总会按新设置发送。" },
-      { en: "Webhooks, PagerDuty, email and push still deliver each incident separately, and incident ownership, acknowledgement, reminders, escalation and uptime stay per monitor.", zh: "Webhook、PagerDuty、邮件和推送仍逐个事件发送；事件归属、确认、提醒、升级和可用率仍按监控项计算。" },
+      { en: "Turning off grouping cancels pending summaries. Changing a monitor’s tags or channels updates who receives the next summary, and a summary that is retried leaves out incidents that have changed since.", zh: "关闭分组后将取消待发送的摘要。修改监控标签或渠道后，下次汇总会按新设置发送；重试发送的汇总会去掉状态已变化的事件。" },
+      { en: "Other channel types, email and push still deliver each incident separately, as do alerts from MCP monitors; incident ownership, acknowledgement, reminders, escalation and uptime stay per monitor.", zh: "其他类型的渠道、邮件和推送仍逐个事件发送，MCP 监控的告警也不参与分组；事件归属、确认、提醒、升级和可用率仍按监控项计算。" },
     ],
+    link: { href: "/docs/api#channels", label: { en: "Read about alert grouping in the API docs", zh: "在 API 文档中了解告警分组" } },
   },
   {
     id: "compose-postgresql-19", date: "2026-12-27", edition: "community",

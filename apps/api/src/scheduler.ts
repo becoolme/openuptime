@@ -1,7 +1,7 @@
 import { log } from "@openuptime/kit/logger";
 import { inc, noteSchedulerTickFinished, noteSchedulerTickStarted } from "./metrics";
 import type { IncidentDiagnostics, Monitor, RegionResult, Repo, McpCheckDiagnostics } from "@openuptime/repo";
-import { dispatchAlert, flushAlertGroups, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
+import { dispatchAlert, flushAlertGroups, isGroupKind, retryDeliveries, sendEscalations, sendMaintenanceReminders, sendReminders, sweepDeliveries, wasDelivered } from "./alerts";
 import type { CheckOutcome } from "./checker";
 import { enqueueMcpAlert, drainMcpAlerts } from "./mcp-outbox";
 import { acceptFieldValues, fieldValuesUnchanged } from "./field-change-alerts";
@@ -483,14 +483,23 @@ const NO_HISTORY: History = { openedAt: 0, resolvedAt: 0, muted: false };
 /**
  * When an incident last alerted (down, recovered), and whether its alerts are muted now: a mute marker newer than the
  * last alert. A later alert (the window passed) lifts the mute, so its recovery goes out. Skipped and failed rows are not
- * alerts. A history that cannot be read counts as "nothing known": alerts are sent rather than lost.
+ * alerts. A grouped summary counts as the down alert only when nobody had been told yet, so its repeats neither lift a
+ * mute nor extend the window, and as the recovery when it reported this incident recovered. A history that cannot be read
+ * counts as "nothing known": alerts are sent rather than lost.
  */
 async function alertHistory(repo: Repo, inc: { id: string; organizationId: string }): Promise<History> {
   try {
     const rows = await repo.incidentDeliveries(inc.organizationId, inc.id, null);
-    const latest = (kind: string, delivered: boolean) => rows.reduce((t, r) => (r.kind === kind && (!delivered || wasDelivered(r)) ? Math.max(t, r.createdAt.getTime()) : t), 0);
-    const openedAt = latest("incident.opened", true);
-    return { openedAt, resolvedAt: latest("incident.resolved", true), muted: latest("incident.muted", false) > openedAt };
+    const h = { openedAt: 0, resolvedAt: 0, mutedAt: 0 };
+    for (const r of [...rows].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())) {
+      const at = r.createdAt.getTime();
+      if (r.kind === "incident.muted") h.mutedAt = at;
+      if (!wasDelivered(r)) continue;
+      const covered = isGroupKind(r.kind) ? r.groupedIncidents?.find((i) => i.id === inc.id)?.kind : undefined;
+      if (r.kind === "incident.opened" || (covered === "incident.opened" && h.openedAt <= h.resolvedAt)) h.openedAt = at;
+      if (r.kind === "incident.resolved" || covered === "incident.resolved") h.resolvedAt = at;
+    }
+    return { openedAt: h.openedAt, resolvedAt: h.resolvedAt, muted: h.mutedAt > h.openedAt };
   } catch (e) {
     log.error("alert history unavailable, alerting anyway", { err: e });
     return NO_HISTORY;

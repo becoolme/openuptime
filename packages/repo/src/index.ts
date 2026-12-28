@@ -998,8 +998,12 @@ export interface Repo {
    * `overdueSec`. Optional: a repo without it does neither.
    */
   endStuckWork?(o: { transactionSec: number; overdueSec: number }): Promise<{ ended: number; overdue: number }>;
-  /** All alerts of one incident, oldest first, when the incident is in the key's projects. */
+  /** All alerts of one incident, oldest first and including the grouped summaries that covered it, when the incident is in the key's projects. */
   incidentDeliveries(orgId: string, incidentId: string, scope: Scope): Promise<AlertDelivery[]>;
+  /** Those of `ids` that are unresolved incidents of the workspace. */
+  openIncidentIds(orgId: string, ids: string[]): Promise<string[]>;
+  /** Replace what a claimed grouped summary says and covers, when a retry leaves out members that no longer belong in it. */
+  rewriteGroupDelivery(id: string, v: { groupMessage: string; groupedIncidents: GroupedIncident[] }): Promise<void>;
   channelsByIds(orgId: string, ids: string[]): Promise<AlertChannel[]>;
   /** Start the incident's repeat and escalation clocks from the project's settings. */
   scheduleFollowUps(incident: Pick<Incident, "id" | "startedAt">, projectId: string): Promise<void>;
@@ -1013,7 +1017,8 @@ export interface Repo {
   recordAlertGroupEvent(input: AlertGroupEventInput): Promise<AlertGroupEventResult>;
   /**
    * Lock due groups, let `plan` decide what to send, update group/member state and queue summary rows in one
-   * transaction. Concurrent workers each receive different groups.
+   * transaction. Concurrent workers each receive different groups. Members are first brought in line with their
+   * incidents, so a recovery or reopening that sent no alert event still reaches the next summary.
    */
   flushAlertGroups(limit: number, plan: (claim: AlertGroupClaim) => AlertGroupFlushPlan | Promise<AlertGroupFlushPlan>): Promise<AlertDelivery[]>;
   /** The rules in force for the project: its own when it has them, otherwise the workspace default. */

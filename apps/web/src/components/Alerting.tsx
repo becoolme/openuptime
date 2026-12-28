@@ -282,7 +282,7 @@ export default function Alerting() {
             <p className="muted" style={{ margin: "0 0 10px" }}>{t("Repeats go to mobile app channels, at most 10 times.")}</p>
             <Toggle checked={!!rules.reminderEmail} onChange={(reminderEmail) => setRules({ ...rules, reminderEmail })} label={t("Repeat by email too")} description={t("Email channels get the repeats as well.")} />
             <h4 style={{ margin: "18px 0 6px" }}>{t("Group alerts")}</h4>
-            <p className="muted" style={{ margin: "0 0 10px" }}>{t("When several monitors fail together, send the first alert immediately and summarize the rest in chat channels. Webhooks, PagerDuty, email and push stay per incident.")}</p>
+            <p className="muted" style={{ margin: "0 0 10px" }}>{t("When several monitors fail together, send the first alert immediately and summarize the rest in chat channels. Webhooks, PagerDuty, email, push and MCP monitors stay per incident.")}</p>
             <label className="fld">{t("Group alerts by")}
               <select className="in" value={rules.groupingMode ?? "off"} onChange={(e) => {
                 const groupingMode = e.target.value as "off" | "project" | "tag";

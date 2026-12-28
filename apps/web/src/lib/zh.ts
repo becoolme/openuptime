@@ -222,7 +222,7 @@ export const zh: Record<string, string> = {
   "Monitors shown on this page": "此页面展示的监控", "Create a monitor first.": "请先创建一个监控。", "Delete this status page?": "删除这个状态页？",
   // alerting
   "Group alerts": "告警分组",
-  "When several monitors fail together, send the first alert immediately and summarize the rest in chat channels. Webhooks, PagerDuty, email and push stay per incident.": "多个监控同时故障时，立即发送第一条告警，其余的在聊天渠道中汇总。Webhook、PagerDuty、邮件和推送仍按事件逐条发送。",
+  "When several monitors fail together, send the first alert immediately and summarize the rest in chat channels. Webhooks, PagerDuty, email, push and MCP monitors stay per incident.": "多个监控同时故障时，立即发送第一条告警，其余的在聊天渠道中汇总。Webhook、PagerDuty、邮件、推送以及 MCP 监控仍按事件逐条发送。",
   "Group alerts by": "告警分组方式",
   "Project": "项目",
   "Monitor tag": "监控标签",

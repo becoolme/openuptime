@@ -4,6 +4,7 @@ import type { Monitor } from "@openuptime/repo";
 import { GROUP_RECOVERY_KIND, GROUP_UPDATE_KIND, dispatchAlert, flushAlertGroups, planAlertGroupFlush, retryDeliveries } from "./alerts";
 import { configureEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
+import { checkOne, resolveIncident } from "./scheduler";
 
 vi.mock("node:dns/promises", () => ({ lookup: async () => [{ address: "93.184.216.34", family: 4 }] }));
 vi.mock("@openuptime/kit/pinnedfetch", () => ({ pinnedFetch: (url: string, init: RequestInit) => globalThis.fetch(url, init), outboundProxy: () => null, useOutboundProxy: () => {} }));
@@ -386,21 +387,187 @@ describe.skipIf(!url)("grouped chat alerts", () => {
     expect(group).toMatchObject({ status: "active", cycle: 2 });
   });
 
-  it("skips an already queued summary when one covered monitor is rerouted before retry", async () => {
+  /** Queue a summary for A and B as a worker that died before sending it would, and make it due for a retry. */
+  async function queuedSummary(orgId: string) {
+    await makeDue(orgId);
+    const queued = await repo.flushAlertGroups(10, planAlertGroupFlush);
+    await db.update(schema.alertDelivery).set({ nextAttemptAt: new Date(Date.now() - 1000) })
+      .where(inArray(schema.alertDelivery.id, queued.map((d) => d.id)));
+    return queued;
+  }
+
+  it("leaves a rerouted monitor out of a queued summary when it is retried", async () => {
     const { orgId, projectId, channelIds } = await setup({ channels: ["A", "B"] });
     const first = await openFailure(orgId, projectId, "First");
     const second = await openFailure(orgId, projectId, "Second");
     for (const f of [first, second]) await dispatchAlert(repo, orgId, f.ev);
-    await makeDue(orgId);
-    const queued = await repo.flushAlertGroups(10, planAlertGroupFlush);
-    expect(queued).toHaveLength(2);
+    expect(await queuedSummary(orgId)).toHaveLength(2);
     await db.update(schema.monitor).set({ channelIds: [channelIds[1]] }).where(eq(schema.monitor.id, second.monitor.id));
-    await db.update(schema.alertDelivery).set({ nextAttemptAt: new Date(Date.now() - 1000) })
-      .where(inArray(schema.alertDelivery.id, queued.map(d => d.id)));
     await retryDeliveries(repo, 10);
-    expect(sent.filter(s => s.url.endsWith("/a"))).toHaveLength(1);
-    expect(sent.filter(s => s.url.endsWith("/b"))).toHaveLength(2);
-    expect((await deliveriesOf(orgId)).find(d => d.channelId === channelIds[0] && d.kind === GROUP_UPDATE_KIND)?.status).toBe("skipped");
+    const toA = sent.filter((s) => s.url.endsWith("/a")).at(-1)!.text;
+    expect(toA).toContain("1 still failing");
+    expect(toA).toContain(first.incident.id);
+    expect(toA).not.toContain("Second");
+    expect(sent.filter((s) => s.url.endsWith("/b")).at(-1)!.text).toContain("2 still failing");
+    const row = (await deliveriesOf(orgId)).find((d) => d.channelId === channelIds[0] && d.kind === GROUP_UPDATE_KIND)!;
+    expect(row).toMatchObject({ status: "sent", groupMessage: toA });
+    expect(row.groupedIncidents?.map((i) => i.id)).toEqual([first.incident.id]);
+  });
+
+  it("does not report an incident as failing in a retry after it recovered", async () => {
+    const { orgId, projectId } = await setup();
+    const first = await openFailure(orgId, projectId, "First");
+    const second = await openFailure(orgId, projectId, "Second");
+    for (const f of [first, second]) await dispatchAlert(repo, orgId, f.ev);
+    await queuedSummary(orgId);
+    await resolve(orgId, second);
+    await retryDeliveries(repo, 10);
+    expect(sent.at(-1)!.text).toContain("1 still failing");
+    expect(sent.at(-1)!.text).not.toContain("Second");
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("Recovered: Second");
+  });
+
+  it("drops a queued full recovery when an incident is failing again", async () => {
+    const { orgId, projectId } = await setup();
+    const first = await openFailure(orgId, projectId, "First");
+    await dispatchAlert(repo, orgId, first.ev);
+    await resolve(orgId, first);
+    const [queued] = await queuedSummary(orgId);
+    expect(queued.kind).toBe(GROUP_RECOVERY_KIND);
+    await db.update(schema.incident).set({ resolvedAt: null, status: "investigating" }).where(eq(schema.incident.id, first.incident.id));
+    await retryDeliveries(repo, 10);
+    expect(sent).toHaveLength(1);
+    expect((await deliveriesOf(orgId)).find((d) => d.id === queued.id)?.status).toBe("skipped");
+  });
+
+  const settle = (id: string) => db.update(schema.incident).set({ resolvedAt: new Date(), status: "resolved" }).where(eq(schema.incident.id, id));
+  const membersOf = async (orgId: string) => db.select().from(schema.alertGroupMember).where(eq(schema.alertGroupMember.groupId, (await groupsOf(orgId))[0].id));
+
+  it("summarizes a recovery that sent no alert event, even with no clock running", async () => {
+    const { orgId, projectId } = await setup({ repeat: null });
+    const one = await openFailure(orgId, projectId, "One");
+    await dispatchAlert(repo, orgId, one.ev);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(await groupsOf(orgId)).toMatchObject([{ status: "active", nextUpdateAt: null, nextRepeatAt: null }]);
+    // resolved by hand, superseded, or recovered while muted: nothing is dispatched
+    await settle(one.incident.id);
+    expect((await repo.pendingHousekeeping!()).alertGroups).toBe(true);
+    await flushAlertGroups(repo, unmetered, 10);
+    // the update interval still applies
+    expect(sent).toHaveLength(1);
+    expect((await groupsOf(orgId))[0].nextUpdateAt!.getTime()).toBeGreaterThan(Date.now());
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("all incidents recovered");
+    expect((await groupsOf(orgId))[0].status).toBe("resolved");
+  });
+
+  it("does not send a waiting recovery early when another member drops out of step", async () => {
+    const { orgId, projectId } = await setup();
+    const one = await openFailure(orgId, projectId, "One");
+    const two = await openFailure(orgId, projectId, "Two");
+    for (const f of [one, two]) await dispatchAlert(repo, orgId, f.ev);
+    await resolve(orgId, one);
+    await settle(two.incident.id); // never reported failing
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(1);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("all incidents recovered");
+  });
+
+  it("stops repeating an incident that was deleted, without calling it recovered", async () => {
+    const { orgId, projectId } = await setup();
+    const one = await openFailure(orgId, projectId, "One");
+    await dispatchAlert(repo, orgId, one.ev);
+    await db.delete(schema.incident).where(eq(schema.incident.id, one.incident.id));
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(1);
+    expect((await groupsOf(orgId))[0].status).toBe("resolved");
+  });
+
+  it("keeps reporting an incident that reopened before its recovery was summarized", async () => {
+    const { orgId, projectId } = await setup();
+    const one = await openFailure(orgId, projectId, "One");
+    await dispatchAlert(repo, orgId, one.ev);
+    await resolve(orgId, one);
+    // the scheduler holds the "again" alert back as flapping, so no event arrives
+    await db.update(schema.incident).set({ resolvedAt: null, status: "investigating" }).where(eq(schema.incident.id, one.incident.id));
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent).toHaveLength(1);
+    expect(await membersOf(orgId)).toMatchObject([{ active: true, notifiedActive: true }]);
+    expect((await groupsOf(orgId))[0].status).toBe("active");
+  });
+
+  it("alerts again when an incident reopens after a summary said it recovered, and once per reopening", async () => {
+    const { orgId, projectId } = await setup();
+    const one = await openFailure(orgId, projectId, "One");
+    await dispatchAlert(repo, orgId, one.ev);
+    await resolveIncident(repo, one.monitor);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("all incidents recovered");
+    expect((await repo.incidentDeliveries(orgId, one.incident.id, null)).map((d) => d.kind)).toEqual(["incident.opened", GROUP_RECOVERY_KIND]);
+
+    // a heartbeat that is due without a ping is a failed check that needs no network
+    const fail = async () => {
+      const [m] = await db.update(schema.monitor).set({ type: "heartbeat", status: "up", failureThreshold: 1, consecutiveFailures: 0 })
+        .where(eq(schema.monitor.id, one.monitor.id)).returning();
+      await checkOne(repo, m);
+      expect(await repo.openIncidentIds(orgId, [one.incident.id])).toEqual([one.incident.id]);
+    };
+    await fail();
+    expect(sent).toHaveLength(3);
+    expect(sent.at(-1)!.text).toContain(one.incident.id);
+    // it flips again before the next summary: the channel still believes it is down, so nothing is sent
+    await resolveIncident(repo, one.monitor);
+    await fail();
+    expect(sent).toHaveLength(3);
+    expect(await membersOf(orgId)).toHaveLength(1);
+  });
+
+  it("sends the recovery on its own when grouping was switched off and on again meanwhile", async () => {
+    const { orgId, projectId } = await setup();
+    const rules = (await repo.getProjectAlerting(orgId, projectId))!;
+    const one = await openFailure(orgId, projectId, "One");
+    const two = await openFailure(orgId, projectId, "Two");
+    const three = await openFailure(orgId, projectId, "Three");
+    await dispatchAlert(repo, orgId, one.ev);
+    await repo.saveProjectAlerting(orgId, projectId, { ...rules, groupingMode: "off", custom: true });
+    await dispatchAlert(repo, orgId, two.ev);
+    await repo.saveProjectAlerting(orgId, projectId, { ...rules, custom: true });
+    await resolve(orgId, two);
+    expect(sent.at(-1)!.text).toContain(two.incident.id);
+    // a new cycle has started by the time the first one recovers
+    await dispatchAlert(repo, orgId, three.ev);
+    const before = sent.length;
+    await resolve(orgId, one);
+    expect(sent).toHaveLength(before + 1);
+    expect(sent.at(-1)!.text).toContain(one.incident.id);
+    await dispatchAlert(repo, orgId, resolvedEvent(one));
+    expect(sent).toHaveLength(before + 1);
+  });
+
+  it("uses a custom chat template for the first alert and never for a summary", async () => {
+    const { orgId, projectId, channelIds } = await setup();
+    await db.update(schema.alertChannel).set({ config: { url: "https://hooks.example.test/a", templates: { opened: "custom {{monitor}}", resolved: "custom back {{monitor}}" } } })
+      .where(eq(schema.alertChannel.id, channelIds[0]));
+    const one = await openFailure(orgId, projectId, "One");
+    const two = await openFailure(orgId, projectId, "Two");
+    for (const f of [one, two]) await dispatchAlert(repo, orgId, f.ev);
+    expect(sent[0].text).toContain("custom One");
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("2 still failing");
+    expect(sent.at(-1)!.text).not.toContain("custom");
+    for (const f of [one, two]) await resolve(orgId, f);
+    await makeDue(orgId);
+    await flushAlertGroups(repo, unmetered, 10);
+    expect(sent.at(-1)!.text).toContain("all incidents recovered");
+    expect(sent.at(-1)!.text).not.toContain("custom");
   });
 
   it("survives concurrent workers, redelivery and a restart before a summary is sent", async () => {

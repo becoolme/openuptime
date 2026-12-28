@@ -49,6 +49,14 @@ describe.skipIf(!url)("project alerting: escalation channels", () => {
     expect(grouped.status).toBe(200);
     expect(grouped.body).toMatchObject({ groupingMode: "tag", groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 });
     expect((await call("GET", `/projects/${first}/alerting`)).body).toMatchObject({ groupingMode: "tag", groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 });
+    // a client that does not know about grouping leaves it as it is
+    const older = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: 60, reminderEmail: false, escalation: [] });
+    expect(older.body).toMatchObject({ reminderIntervalMin: 60, groupingMode: "tag", groupingTag: "api", groupingUpdateMin: 10, groupingRepeatMin: 30 });
+    const wideGrouping = await call("PUT", "/settings/alerting", { reminderIntervalMin: 30, reminderEmail: false, escalation: [], groupingMode: "project", groupingUpdateMin: 15 });
+    expect(wideGrouping.body).toMatchObject({ groupingMode: "project", groupingUpdateMin: 15 });
+    expect((await def(wide.id)).body).toMatchObject({ groupingMode: "project", groupingUpdateMin: 15 });
+    expect((await call("PUT", "/settings/alerting", { reminderIntervalMin: 30, reminderEmail: false, escalation: [], groupingMode: "tag" })).status).toBe(400);
+    expect((await call("PUT", "/settings/alerting", { reminderIntervalMin: 30, reminderEmail: false, escalation: [], groupingMode: "off" })).status).toBe(200);
     const badTag = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: null, reminderEmail: false, escalation: [], groupingMode: "tag", groupingTag: null });
     expect(badTag.status).toBe(400);
     const back = await call("PUT", `/projects/${first}/alerting`, { reminderIntervalMin: null, reminderEmail: false, escalation: [], custom: false });

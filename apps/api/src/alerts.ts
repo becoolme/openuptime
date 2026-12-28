@@ -1,6 +1,6 @@
 import { log } from "@openuptime/kit/logger";
 import { inc } from "./metrics";
-import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type AlertGroupClaim, type AlertGroupFlushPlan, type ProjectAlerting, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
+import { MAX_REMINDERS, type AlertChannel, type AlertDelivery, type AlertGroupClaim, type AlertGroupFlushPlan, type GroupedIncident, type ProjectAlerting, type DeliveryRetry, type NewDelivery, type PushDevice, type Repo, type SubscriberTarget, type DurableAlertTask } from "@openuptime/repo";
 import { sendNoticePush, sendPush } from "./apns";
 import { isWebDevice, sendWebNotice, sendWebPush } from "./webpush";
 import { actionEmail, appUrl, sendEmail } from "./email";
@@ -208,7 +208,7 @@ const RETRIED_KINDS = new Set(["incident.opened", "incident.resolved", "incident
 export const GROUPED_CHANNEL_TYPES = new Set(["slack", "discord", "telegram", "lark", "teams"]);
 export const GROUP_UPDATE_KIND = "incident.group";
 export const GROUP_RECOVERY_KIND = "incident.group.recovered";
-const isGroupKind = (kind: string) => kind === GROUP_UPDATE_KIND || kind === GROUP_RECOVERY_KIND;
+export const isGroupKind = (kind: string) => kind === GROUP_UPDATE_KIND || kind === GROUP_RECOVERY_KIND;
 
 /** Devices an event is being pushed to, with whether that push worked: a phone is pushed once per event, unless the first push failed. */
 export type PushedDevices = Map<string, Promise<boolean>>;
@@ -361,41 +361,55 @@ async function executeGroupDelivery(repo: Repo, d: AlertDelivery, channel: Alert
   const attempts = d.attempts + 1;
   try {
     if (!d.groupMessage) throw new Skipped("skipped: grouped alert has no message");
-    // A persisted summary may be retried after a monitor edit. It cannot safely be redacted in place.
     if (!GROUPED_CHANNEL_TYPES.has(channel.type) || !d.projectId || (channel.projectId && channel.projectId !== d.projectId)) {
       throw new Skipped("skipped: grouped alert destination changed");
     }
-    // New summaries have just checked membership under the group lock. A retry is working from stored text.
-    if (retry) {
-      const ids = [...new Set((d.groupedIncidents ?? []).flatMap(i => i.monitorId ? [i.monitorId] : []))];
+    const covered = d.groupedIncidents ?? [];
+    const kindOf = (inc: GroupedIncident) => inc.kind ?? (d.kind === GROUP_RECOVERY_KIND ? "incident.resolved" : "incident.opened");
+    let kept = covered;
+    // New summaries have just checked membership under the group lock. A retry is working from stored text: leave out what
+    // no longer belongs in it. A member that changed state is reported by the group's next summary.
+    if (retry && covered.length) {
       const settings = await repo.getProjectAlerting(d.organizationId, d.projectId);
       if (!settings || settings.groupingMode === "off") throw new Skipped("skipped: alert grouping disabled");
-      if (ids.length) {
-        const monitors = await repo.monitorsByIds(ids);
-        if (monitors.length !== ids.length || monitors.some(m => m.organizationId !== d.organizationId || m.projectId !== d.projectId
-          || (m.channelIds.length && !m.channelIds.includes(channel.id))
-          || (settings.groupingMode === "tag" && !m.tags.includes(settings.groupingTag?.trim() ?? "")))) {
-          throw new Skipped("skipped: grouped alert destination changed");
-        }
-      }
+      const [monitors, open] = await Promise.all([
+        repo.monitorsByIds([...new Set(covered.flatMap((i) => (i.monitorId ? [i.monitorId] : [])))]),
+        repo.openIncidentIds(d.organizationId, covered.map((i) => i.id)).then((ids) => new Set(ids)),
+      ]);
+      const routed = new Set(monitors.filter((m) => m.organizationId === d.organizationId && m.projectId === d.projectId
+        && (!m.channelIds.length || m.channelIds.includes(channel.id))
+        && (settings.groupingMode !== "tag" || m.tags.includes(settings.groupingTag?.trim() ?? ""))).map((m) => m.id));
+      kept = covered.filter((i) => !i.monitorId || routed.has(i.monitorId));
+      if (!kept.length) throw new Skipped("skipped: grouped alert destination changed");
+      const current = kept.filter((i) => open.has(i.id) === (kindOf(i) === "incident.opened"));
+      // "all recovered" stops being true as soon as one of them is failing again
+      if (!current.length || (d.kind === GROUP_RECOVERY_KIND && current.length < kept.length)) throw new Skipped("skipped: the incidents changed before this summary could be sent");
+      kept = current;
     }
-    if (entitlements?.allowAlertChannel && d.groupedIncidents?.length) {
-      for (const inc of d.groupedIncidents) {
-        let allowed: boolean;
+    if (entitlements.allowAlertChannel && kept.length) {
+      const allowed: GroupedIncident[] = [];
+      for (const inc of kept) {
+        let ok: boolean;
         try {
-          allowed = await entitlements.allowAlertChannel(d.organizationId, {
+          ok = await entitlements.allowAlertChannel(d.organizationId, {
             projectId: d.projectId ?? null, monitorId: inc.monitorId ?? null, incidentId: inc.id,
-            kind: inc.kind ?? (d.kind === GROUP_RECOVERY_KIND ? "incident.resolved" : "incident.opened"),
-            at: d.createdAt ?? new Date(), channelId: channel.id,
+            kind: kindOf(inc), at: d.createdAt ?? new Date(), channelId: channel.id,
           });
         } catch (cause) {
           if (!(cause instanceof RoutingUnavailable)) log.error("alert group routing policy failed", { err: cause, channelId: channel.id });
           throw new RoutingUnavailable();
         }
-        if (allowed !== true) throw new Skipped("skipped: not selected by alert routing policy");
+        if (ok === true) allowed.push(inc);
       }
+      if (!allowed.length) throw new Skipped("skipped: not selected by alert routing policy");
+      kept = allowed;
     }
-    await deliver(channel, groupEvent(d), d.groupMessage, lang);
+    let message = d.groupMessage;
+    if (kept.length < covered.length) {
+      message = groupRetryText(d.monitorName || "Project", kept.filter((i) => kindOf(i) === "incident.opened"), kept.filter((i) => kindOf(i) === "incident.resolved"));
+      await repo.rewriteGroupDelivery(d.id, { groupMessage: message, groupedIncidents: kept });
+    }
+    await deliver(channel, groupEvent(d), message, lang);
     await repo.finishDelivery(d.id, { status: "sent", error: null, message: null });
     return true;
   } catch (e) {
@@ -484,11 +498,7 @@ export async function retryDeliveries(repo: Repo, limit = 10, entitlements: Enti
   return due.length;
 }
 
-/**
- * Queue one delivery per channel, claim each (one conditional UPDATE, so overlapping runs cannot send the same row twice)
- * and send it. Switched-off channels get a row that says so. A log that cannot be written must not stop the alert, so the
- * channels without a row are sent directly.
- */
+/** The grouping rules that apply to this event, or null when it is alerted on its own. */
 async function projectGrouping(repo: Repo, orgId: string, ev: Event): Promise<{ settings: ProjectAlerting; spec: { key: string; label: string } } | null> {
   if ((ev.kind !== "incident.opened" && ev.kind !== "incident.resolved") || ev.test || !ev.monitor.projectId) return null;
   if (typeof repo.getProjectAlerting !== "function") return null;
@@ -646,7 +656,8 @@ async function fanOut(repo: Repo, orgId: string, event: Event, channels: AlertCh
         log.error("alert delivery could not be claimed; leaving it for the delivery sweep", { err: e, channelId: c.id, channelName: c.name });
         return;
       }
-      if (claimed) await execute(repo, claimed, c, ev, "en", undefined, undefined, undefined);
+      const lang = await languageFor(repo, c).catch((e) => (log.error(`alert language lookup failed for ${c.name}`, e), "en" as const));
+      if (claimed) await execute(repo, claimed, c, ev, lang);
     }
   }));
 }
@@ -734,6 +745,14 @@ const groupLines = (members: { incidentId: string; monitorName: string }[]) => {
   return lines.join("\n");
 };
 
+/** What a summary still says once members were left out of it: a retry has only the incidents the row covered. */
+const groupRetryText = (label: string, failing: GroupedIncident[], recovered: GroupedIncident[]) => {
+  const names = recovered.map((i) => i.monitorName).join(", ");
+  const lines = (list: GroupedIncident[]) => groupLines(list.map((i) => ({ incidentId: i.id, monitorName: i.monitorName })));
+  if (!failing.length) return `🟢 ${label}: ${recovered.length} recovered\n${lines(recovered)}`;
+  return [`🔴 ${label}: ${failing.length} still failing`, ...(names ? [`Recovered: ${names}`] : []), lines(failing)].join("\n");
+};
+
 const groupCovered = (members: { incidentId: string; monitorName: string; incidentTitle: string; monitorId: string | null; active: boolean }[]) =>
   members.map((m) => ({
     id: m.incidentId, monitorName: m.monitorName, title: m.incidentTitle,
@@ -745,7 +764,8 @@ export function planAlertGroupFlush({ group, members, channel, now }: AlertGroup
   const active = members.filter((m) => m.active);
   const changed = members.filter((m) => m.active !== m.notifiedActive);
   const additions = members.filter((m) => m.active && !m.notifiedActive);
-  const recoveries = members.filter((m) => !m.active && m.notifiedActive);
+  // a monitor whose latency incident gave way to an outage has not recovered
+  const recoveries = members.filter((m) => !m.active && m.notifiedActive && !(m.monitorId && active.some((a) => a.monitorId === m.monitorId)));
   const repeat = group.repeatIntervalMin;
   const label = group.label || "Project";
   const base = (kind: string, message: string, covered: typeof members): NewDelivery => ({
@@ -1078,9 +1098,10 @@ export async function deliver(c: { type: string; name?: string; config: unknown;
   const room = (limit: number) => limit - (link ? link.length + 1 : 0);
   // slow responses and schema drift are warnings, not outages
   const warning = !!(ev.slow || ev.schemaDrift);
-  // Custom wording applies to opening and recovery incident messages only; tests and every other event use the built-in renderer.
+  // Custom wording applies to opening and recovery messages of one incident only; tests, grouped summaries and every other event use the built-in renderer.
   const chatTemplates = c.type === "slack" || c.type === "lark" ? readChatTemplates(c.config) : {};
-  const chatTemplate = !ev.test && ev.kind === "incident.opened" ? chatTemplates.opened : !ev.test && ev.kind === "incident.resolved" ? chatTemplates.resolved : undefined;
+  const templated = !ev.test && !ev.grouped;
+  const chatTemplate = templated && ev.kind === "incident.opened" ? chatTemplates.opened : templated && ev.kind === "incident.resolved" ? chatTemplates.resolved : undefined;
   const chatText = (type: ChatChannelType) => renderChatAlert({ type, template: chatTemplate, builtin: text, ev, lang, link });
   /** POSTs to a user-chosen server without following redirects; errors name the host only, never the response. */
   const postGuarded = async (url: string, init: RequestInit & { headers?: Record<string, string> }, token?: string) => {

@@ -148,6 +148,16 @@ export function createRepo(db: DbExecutor): Repo {
 
   type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+  /**
+   * An alert group holds a member whose incident has moved on without an event reaching the group: resolved by hand,
+   * superseded, recovered while muted or while the channel was off, deleted, or reopened without a new alert.
+   */
+  const groupOutOfStep = sql`exists (
+    select 1 from alert_group_member gm left join incident gi on gi.id = gm.incident_id
+    where gm.group_id = alert_group.id and gm.cycle = alert_group.cycle
+      and ((gm.active and (gi.id is null or gi.resolved_at is not null))
+        or (not gm.active and gm.notified_active and (gi.id is null or gi.resolved_at is null))))`;
+
   /** A disabled or replaced rule must release its pending updates and repeat clocks, including inherited ones. */
   async function retireAlertGroups(tx: Tx, orgId: string, settings: ProjectAlerting, projectId?: string) {
     const g = schema.alertGroup;
@@ -1692,7 +1702,7 @@ export function createRepo(db: DbExecutor): Repo {
         exists (select 1 from incident where resolved_at is null and acknowledged_at is null
           and (next_reminder_at <= now() or next_escalation_at <= now())) as follow_ups,
         exists (select 1 from alert_group where status = 'active'
-          and (next_update_at <= now() or next_repeat_at <= now())) as alert_groups`);
+          and (next_update_at <= now() or next_repeat_at <= now() or ${groupOutOfStep})) as alert_groups`);
       return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, alertGroups: row.alert_groups };
     },
     async endStuckWork(o) {
@@ -1725,14 +1735,29 @@ export function createRepo(db: DbExecutor): Repo {
         .returning({ id: t.id });
       return gaveUp.length + back.length + orphans.length;
     },
-    incidentDeliveries: (orgId, incidentId, scope) =>
-      db
-        .select({ delivery: schema.alertDelivery })
-        .from(schema.alertDelivery)
-        .innerJoin(schema.incident, and(eq(schema.incident.id, schema.alertDelivery.incidentId), eq(schema.incident.organizationId, orgId), inScope(scope, schema.incident.projectId)))
-        .where(and(eq(schema.alertDelivery.organizationId, orgId), eq(schema.alertDelivery.incidentId, incidentId)))
-        .orderBy(asc(schema.alertDelivery.createdAt))
-        .then((rows) => rows.map((r) => r.delivery) as AlertDelivery[]),
+    async incidentDeliveries(orgId, incidentId, scope) {
+      const t = schema.alertDelivery;
+      const i = schema.incident;
+      const visible = and(eq(i.id, incidentId), eq(i.organizationId, orgId), inScope(scope, i.projectId));
+      const [own, grouped] = await Promise.all([
+        db.select({ delivery: t }).from(t).innerJoin(i, and(eq(i.id, t.incidentId), visible))
+          .where(and(eq(t.organizationId, orgId), eq(t.incidentId, incidentId))),
+        // a grouped summary has no incident of its own: it lists the ones it covered, none older than the incident
+        db.select({ delivery: t }).from(t).innerJoin(i, visible)
+          .where(and(eq(t.organizationId, orgId), gte(t.createdAt, i.startedAt), inArray(t.kind, ["incident.group", "incident.group.recovered"]),
+            sql`${t.groupedIncidents} @> ${JSON.stringify([{ id: incidentId }])}::jsonb`)),
+      ]);
+      return [...own, ...grouped].map((r) => r.delivery as AlertDelivery).sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+    },
+    async openIncidentIds(orgId, ids) {
+      if (!ids.length) return [];
+      const rows = await db.select({ id: schema.incident.id }).from(schema.incident)
+        .where(and(eq(schema.incident.organizationId, orgId), inArray(schema.incident.id, ids), isNull(schema.incident.resolvedAt)));
+      return rows.map((r) => r.id);
+    },
+    async rewriteGroupDelivery(id, v) {
+      await db.update(schema.alertDelivery).set(v).where(and(eq(schema.alertDelivery.id, id), eq(schema.alertDelivery.status, "sending")));
+    },
 
     async scheduleFollowUps(inc, projectId) {
       if (!projectId) return;
@@ -1920,12 +1945,13 @@ export function createRepo(db: DbExecutor): Repo {
         const [member] = await tx.select().from(m).where(and(eq(m.groupId, group.id), eq(m.incidentId, input.incidentId)));
         if (input.kind === "incident.resolved") {
           if (!member) return { action: "unmanaged", groupId: group.id, firstDeliveryId: null };
-          if (member.cycle !== group.cycle || !member.active) {
-            if (member.active) {
-              await tx.update(m).set({ active: false, updatedAt: now }).where(eq(m.id, member.id));
-            }
-            return { action: "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
+          if (group.status !== "active" || member.cycle !== group.cycle) {
+            // This cycle will not send another summary. A destination last told the incident is down (grouping was switched
+            // off or moved to another key meanwhile) gets the recovery on its own.
+            if (member.active || member.notifiedActive) await tx.update(m).set({ active: false, notifiedActive: false, updatedAt: now }).where(eq(m.id, member.id));
+            return { action: member.active && member.notifiedActive ? "unmanaged" : "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
           }
+          if (!member.active) return { action: "duplicate", groupId: group.id, firstDeliveryId: member.firstDeliveryId };
           await tx.update(m).set({ active: false, updatedAt: now }).where(eq(m.id, member.id));
           if (member.notifiedActive) {
             const base = (group.lastSentAt ?? group.startedAt).getTime() + input.updateIntervalMin * 60_000;
@@ -1986,18 +2012,41 @@ export function createRepo(db: DbExecutor): Repo {
         const due = await tx.select({ group: g, channel: schema.alertChannel })
           .from(g)
           .leftJoin(schema.alertChannel, eq(schema.alertChannel.id, g.channelId))
-          .where(and(eq(g.status, "active"), or(lte(g.nextUpdateAt, now), lte(g.nextRepeatAt, now))))
+          .where(and(eq(g.status, "active"), or(lte(g.nextUpdateAt, now), lte(g.nextRepeatAt, now), groupOutOfStep)))
           .orderBy(asc(g.nextUpdateAt), asc(g.nextRepeatAt))
           .limit(limit)
           .for("update", { of: g, skipLocked: true });
         const out: AlertDelivery[] = [];
         for (const row of due) {
           const channel = row.channel && row.channel.organizationId === row.group.organizationId ? row.channel as AlertChannel : null;
+          // The incident itself decides whether a member still fails: not every change of it arrives as an alert event.
+          const inCycle = and(eq(m.groupId, row.group.id), eq(m.cycle, row.group.cycle));
+          const states = await tx.select({ id: m.id, active: m.active, notifiedActive: m.notifiedActive, incident: schema.incident.id, resolvedAt: schema.incident.resolvedAt })
+            .from(m).leftJoin(schema.incident, eq(schema.incident.id, m.incidentId)).where(inCycle);
+          const gone = states.filter((s) => !s.incident && (s.active || s.notifiedActive)).map((s) => s.id);
+          const recovered = states.filter((s) => s.incident && s.active && s.resolvedAt).map((s) => s.id);
+          const back = states.filter((s) => s.incident && !s.active && s.notifiedActive && !s.resolvedAt).map((s) => s.id);
+          if (gone.length) await tx.update(m).set({ active: false, notifiedActive: false, updatedAt: now }).where(inArray(m.id, gone));
+          if (recovered.length) await tx.update(m).set({ active: false, updatedAt: now }).where(inArray(m.id, recovered));
+          if (back.length) await tx.update(m).set({ active: true, updatedAt: now }).where(inArray(m.id, back));
+          const clockDue = [row.group.nextUpdateAt, row.group.nextRepeatAt].some((at) => at && at <= now);
+          if (!clockDue) {
+            // Only the members were out of step. A recovery found this way waits for the update interval like any other, and
+            // nothing is sent while the group reads as it was last reported.
+            const after = await tx.select({ active: m.active, notifiedActive: m.notifiedActive }).from(m).where(inCycle);
+            if (after.some((s) => s.active !== s.notifiedActive)) {
+              const at = row.group.nextUpdateAt ?? new Date((row.group.lastSentAt ?? row.group.startedAt).getTime() + row.group.updateIntervalMin * 60_000);
+              if (at > now) {
+                await tx.update(g).set({ nextUpdateAt: at, updatedAt: now }).where(eq(g.id, row.group.id));
+                continue;
+              }
+            } else if (after.some((s) => s.active)) continue;
+          }
           // A monitor can change tags or destinations while a summary is waiting. Recheck under the group lock.
           const monitor = schema.monitor;
           const records = await tx.select({ member: m, id: monitor.id, channelIds: monitor.channelIds, tags: monitor.tags }).from(m)
             .leftJoin(monitor, and(eq(monitor.id, m.monitorId), eq(monitor.organizationId, row.group.organizationId), eq(monitor.projectId, row.group.projectId)))
-            .where(and(eq(m.groupId, row.group.id), eq(m.cycle, row.group.cycle)))
+            .where(inCycle)
             .orderBy(asc(m.createdAt));
           const tag = row.group.groupKey.startsWith("tag:") ? row.group.groupKey.slice(4) : null;
           const members: AlertGroupMember[] = [];
