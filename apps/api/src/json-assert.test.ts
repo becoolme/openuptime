@@ -119,6 +119,8 @@ describe("typed JSON assertions", () => {
       .toBe('Expected JSON $.nested.secret to equal "[redacted]", got "[redacted]"');
     expect(jsonAssertionProblem(body, [{ path: "$.nested.secret", op: "not_exists", value: "" }]))
       .toBe('JSON $.nested.secret is present ("[redacted]")');
+    expect(jsonAssertionProblem("{}", [{ path: "$.nested.secret", op: "equals", value: "expected-secret" }]))
+      .toBe('Expected JSON $.nested.secret to equal "[redacted]", got nothing');
   });
   it("tells text, numbers and booleans apart when a type is chosen", () => {
     expect(typed("$.code", "equals", "200", "number", strs)).toBe('Expected JSON $.code to equal number "200", got "200"');

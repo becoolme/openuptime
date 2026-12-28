@@ -23,7 +23,7 @@ const monitor = `curl -X POST https://openuptime.app/api/monitors \\
     ]
   }'`;
 ---
-<Doc title="200 OK, but the page is broken" titleZh="返回 200，页面却坏了" description="An endpoint answers 200 while it shows an error, stale data or an empty list. Spot it with curl and jq, then check the body on every run with keyword and JSON assertions." descriptionZh="接口返回 200，内容却是错误、过期数据或空列表。用 curl 和 jq 发现问题，再用关键词和 JSON 断言在每次检测时检查响应体。" updated="2026-12-27" toc>
+<Doc title="200 OK, but the page is broken" titleZh="返回 200，页面却坏了" description="An endpoint answers 200 while it shows an error, stale data or an empty list. Spot it with curl and jq, then check the body on every run with keyword and JSON assertions." descriptionZh="接口返回 200，内容却是错误、过期数据或空列表。用 curl 和 jq 发现问题，再用关键词和 JSON 断言在每次检测时检查响应体。" updated="2026-12-28" toc>
   <div lang="en">
     <h1>200 OK, but the page is broken</h1>
     <p class="lede">A status code says the server answered, not that the answer is right. Error pages served with 200, cached fallbacks, empty lists and "degraded" flags all pass a check that only looks at the status. This guide shows how to catch them.</p>

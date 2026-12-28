@@ -33,6 +33,8 @@ describe("probe health helpers", () => {
     expect(capabilityNeeds({ ...basic, type: "http" })).toEqual([]);
     expect(capabilityNeeds({ ...basic, type: "http", acceptedStatuses: "200-299" })).toEqual([{ capability: "status-spec-v1", reason: "Probe upgrade required for status lists and ranges" }]);
     expect(capabilityNeeds({ ...basic, type: "http", jsonAssertions: [{ path: "$.a", op: "exists", value: "", type: "number" }] }).map((n) => n.capability)).toEqual(["json-assert-v1", "json-assert-v2"]);
+    expect(capabilityNeeds({ ...basic, type: "http", jsonAssertions: [{ path: "$.a", op: "equals", value: "null", type: "null" }] }).map((n) => n.capability)).toEqual(["json-assert-v1", "json-assert-v2", "json-assert-v3"]);
+    expect(capabilityNeeds({ ...basic, type: "http", captureResponse: true }).map((n) => n.capability)).toEqual(["http-response-preview-v1"]);
     expect(capabilityNeeds({ ...basic, type: "http", changePaths: ["$.a"] }).map((n) => n.capability)).toEqual(["field-changes-v1"]);
     expect(capabilityNeeds({ ...basic, type: "http", changePaths: ["$"] }).map((n) => n.capability)).toEqual(["body-changes-v1", "field-changes-v1"]);
     expect(capabilityNeeds({ ...basic, type: "http", method: "PATCH" }).map((n) => n.capability)).toEqual(["http-request-body-v1"]);

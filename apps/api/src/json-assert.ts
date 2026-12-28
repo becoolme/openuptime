@@ -102,8 +102,9 @@ function same(actual: unknown, want: string, type: string = "any"): boolean {
 }
 
 const show = (v: unknown, hide = false) => {
+  if (v === MISSING) return "nothing";
   if (hide) return '"[redacted]"';
-  const s = v === MISSING ? "nothing" : JSON.stringify(v);
+  const s = JSON.stringify(v);
   return s.length > 80 ? s.slice(0, 77) + "..." : s;
 };
 

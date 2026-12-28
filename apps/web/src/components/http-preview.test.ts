@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { jsonAssertionProblem, parsePath } from "../../../api/src/json-assert";
+import { jsonAssertionProblem, jsonAssertionSchema, parsePath } from "../../../api/src/json-assert";
 import { assertionForPick, finishHttpPreview, HttpResponsePicker, httpPreviewKey, jsonPathFor, visibleHttpPreview, type HttpPreviewInput } from "./HttpPreview";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -16,7 +16,7 @@ const input: HttpPreviewInput = {
 function roundTrip(steps: (string | number)[]) {
   const path = jsonPathFor(steps);
   expect(path).not.toBeNull();
-  expect(parsePath(path!)).toEqual(steps);
+  expect(parsePath(jsonAssertionSchema.parse({ path: path!, op: "exists" }).path)).toEqual(steps);
 }
 
 describe("HTTP response preview helpers", () => {
@@ -24,6 +24,7 @@ describe("HTTP response preview helpers", () => {
     roundTrip([]);
     roundTrip(["data", "items", 0, "status"]);
     roundTrip(["weird.key", "space key", ""]);
+    roundTrip(["ends with space "]);
     roundTrip(["quote\"single'"]);
     roundTrip(["bad\"]key"]);
     expect(jsonPathFor(["both\"]and']key"])).toBeNull();
@@ -89,6 +90,23 @@ describe("HTTP response preview helpers", () => {
     }));
     expect(html).toContain("$.data.items[0].status");
     expect(html).toContain("Redacted values cannot be picked");
+  });
+
+  it("refuses a path too long for an assertion or change field", () => {
+    const longKey = "long key ".repeat(30);
+    const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
+      body: JSON.stringify({ [longKey]: "ok", status: "ok" }), truncated: false, onAssert() {}, onWatch() {},
+    }));
+    expect(html.match(/Pick JSON value/g)).toHaveLength(2);
+    expect(html).toContain("This key cannot be written as a JSON path");
+  });
+
+  it("refuses values below a redacted key because their real path is unknown", () => {
+    const html = renderToStaticMarkup(createElement(HttpResponsePicker, {
+      body: JSON.stringify({ "[redacted]": { status: "ok" }, status: "ok" }), truncated: false, onAssert() {}, onWatch() {},
+    }));
+    expect(html.match(/Pick JSON value/g)).toHaveLength(2);
+    expect(html).toContain("Pick JSON value $.status");
   });
 
   it("refuses an ancestor object when a deep descendant is redacted", () => {

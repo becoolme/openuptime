@@ -46,7 +46,7 @@ export function jsonPathFor(steps: (string | number)[]): string | null {
       path += `[${step}]`;
       continue;
     }
-    if (step.length && !/[.[\]]/.test(step)) {
+    if (step.length && !/[.[\]]/.test(step) && step.trim() === step) {
       path += `.${step}`;
       continue;
     }
@@ -69,6 +69,7 @@ type Budget = { count: number; hit: boolean };
 
 const MAX_NODES = 240;
 const MAX_DEPTH = 10;
+const MAX_JSON_PATH_LENGTH = 256;
 
 function redacted(value: unknown, depth = 0): boolean {
   if (typeof value === "string") return value.includes("[redacted]") || value.includes("[email]");
@@ -90,7 +91,8 @@ function jsonNode(value: unknown, name: string | number, steps: (string | number
   budget.count++;
   const path = jsonPathFor(steps);
   const label = name === "$" ? "$" : typeof name === "number" ? `[${name}]` : JSON.stringify(name);
-  const canPick = path !== null && !redacted(value);
+  const hidden = redacted(value) || steps.some((step) => typeof step === "string" && (step.includes("[redacted]") || step.includes("[email]")));
+  const canPick = path !== null && path.length <= MAX_JSON_PATH_LENGTH && !hidden;
   const picked = selected?.path === path;
   const row = (
     <div className="jp-row" style={{ paddingLeft: depth * 14 }} key={`row-${depth}-${String(name)}`}>
@@ -98,7 +100,7 @@ function jsonNode(value: unknown, name: string | number, steps: (string | number
       {canPick ? (
         <button type="button" className={`jp-val${picked ? " on" : ""}`} title={path ?? undefined} aria-label={`${t("Pick JSON value")} ${path ?? ""}`} onClick={() => path && select({ path, value })}>{shownValue(value)}</button>
       ) : (
-        <span className="jp-val jp-off" title={redacted(value) ? t("Redacted values cannot be picked") : t("This key cannot be written as a JSON path")}>{shownValue(value)}</span>
+        <span className="jp-val jp-off" title={hidden ? t("Redacted values cannot be picked") : t("This key cannot be written as a JSON path")}>{shownValue(value)}</span>
       )}
     </div>
   );

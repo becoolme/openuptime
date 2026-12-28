@@ -283,6 +283,10 @@ describe("HTTP response previews", () => {
       res.setHeader("content-type", "application/json");
       return res.end(JSON.stringify({ token: "server-token", nested: { secret: "hidden", ok: false, count: 0, deleted: null }, message: "Bearer server-token" }));
     }
+    if (req.url === "/redirect") {
+      res.writeHead(302, { location: "/json", "content-type": "application/json" });
+      return res.end(JSON.stringify({ via: "redirect" }));
+    }
     if (req.url === "/big") return res.end("x".repeat(40 * 1024));
     if (req.url === "/large-json") { res.setHeader("content-type", "application/json"); return res.end(JSON.stringify({ pad: "x".repeat(40 * 1024), status: "ok" })); }
     if (req.url === "/missing") { res.statusCode = 404; return res.end(JSON.stringify({ error: "missing", token: "server-token" })); }
@@ -307,6 +311,16 @@ describe("HTTP response previews", () => {
     const parsed = JSON.parse(r.responsePreview!.body);
     expect(parsed.token).toBe("[redacted]");
     expect(parsed.nested).toMatchObject({ secret: "[redacted]", ok: false, count: 0, deleted: null });
+  });
+
+  it("captures redirect responses while checking their destination", async () => {
+    const wrong = await check("/redirect", { expectedStatus: 302, expectedLocation: "/elsewhere" });
+    expect(wrong).toMatchObject({ ok: false, statusCode: 302 });
+    expect(wrong.error).toMatch(/Redirects to .*\/json, expected .*\/elsewhere/);
+    expect(JSON.parse(wrong.responsePreview!.body)).toEqual({ via: "redirect" });
+    const right = await check("/redirect", { expectedStatus: 302, expectedLocation: "/json" });
+    expect(right).toMatchObject({ ok: true, statusCode: 302 });
+    expect(JSON.parse(right.responsePreview!.body)).toEqual({ via: "redirect" });
   });
 
   it("captures a failing response body too", async () => {
