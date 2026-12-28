@@ -29,6 +29,14 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "workspace-retry-scope", date: "2026-12-27", edition: "community",
+    title: { en: "Consistent workspace retries", zh: "工作区创建重试" },
+    summary: { en: "Retrying a workspace creation with the same idempotency key no longer creates a duplicate when no workspace is selected.", zh: "未选择工作区时，使用同一幂等键重试创建请求不会再重复创建工作区。" },
+    points: [
+      { en: "When no workspace is selected, requests consistently use the workspace you joined first.", zh: "未选择工作区时，请求默认使用你最早加入的工作区。" },
+    ],
+  },
+  {
     id: "monitor-templates", date: "2026-12-27", edition: "community",
     title: { en: "Monitor templates", zh: "监控模板" },
     summary: { en: "Start common health checks from reusable templates, then review and edit the finished monitor before creating it.", zh: "从可复用模板开始常见健康检查，创建前可审阅并修改完整监控配置。" },
