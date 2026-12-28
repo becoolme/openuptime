@@ -2,8 +2,10 @@ import { zValidator } from "@hono/zod-validator";
 import { Hono } from "hono";
 import { z } from "zod";
 import type { AppEnv } from "../env";
-import { listedProjects, requireManager, uuidParams } from "../middleware";
-import { isRegionConfigured, regionConfiguredFor } from "../probes";
+import { isManager, listedProjects, requireManager, uuidParams } from "../middleware";
+import { probeInstanceKey } from "../probe-contact";
+import { assembleProbeHealth, PROBE_WORKLOAD_WINDOW_MS, readLiveProbes, recentWorkload } from "../probe-health";
+import { configuredProbes, isRegionConfigured, regionConfiguredFor } from "../probes";
 import { AUTO, REGION_ID } from "../regions";
 import { hashProbeToken, newProbeToken, probeTokenHint } from "../probe-protocol";
 import { enrolledProbeView } from "../outbound-probes";
@@ -14,15 +16,42 @@ const enrollBody = z.object({
 });
 
 /**
- * Enrolled outbound probes of a project. Enrollment returns the bearer token once; the list exposes only connection
- * state, capabilities and last-seen times so the health view never reveals a credential or a private target.
+ * Operator view of the remote probes: the ones this deployment is configured with (`probes`) and the outbound ones the
+ * caller's projects enrolled (`enrolled`). Every configured probe is read live for readiness and capabilities (the
+ * capability GET and `/ready`, never a check; answers are reused for a few seconds), while contact history and
+ * workload come from the shared records scoped to the active project or the caller's permitted projects in the
+ * all-projects view. Enrollment and rotation return the bearer token once; the list never carries a credential or a
+ * private target.
  */
 export const probes = new Hono<AppEnv>()
   .get("/", async (c) => {
-    const rows = await c.get("repo").listEnrolledProbes(c.get("orgId"), await listedProjects(c));
-    const now = Date.now();
+    const repo = c.get("repo");
+    const orgId = c.get("orgId");
+    const definitions = await Promise.all(configuredProbes().map(async (region) => ({
+      id: region.id, name: region.name,
+      instances: await Promise.all(region.instances.map(async ({ id, url }) => ({ id, url, key: await probeInstanceKey(url) }))),
+    })));
+    const projectIds = await listedProjects(c);
+    const projectList = ([] as string[]).concat(projectIds);
+    const now = new Date();
+    const since = new Date(now.getTime() - PROBE_WORKLOAD_WINDOW_MS);
+    const [statuses, monitors, workload, live, enrolled] = await Promise.all([
+      repo.listProbeStatus(definitions.map((d) => d.id)),
+      repo.listMonitors(orgId, projectIds),
+      recentWorkload(orgId, projectList, now, () => repo.regionWorkload(orgId, projectIds, since)),
+      readLiveProbes(definitions, now),
+      repo.listEnrolledProbes(orgId, projectIds),
+    ]);
+    const allProjects = c.get("allProjects");
     c.header("cache-control", "no-store");
-    return c.json({ probes: rows.map((p) => enrolledProbeView(p, now)), observedAt: new Date(now).toISOString() });
+    return c.json({
+      ...assembleProbeHealth({
+        definitions, statuses, monitors, workload, live, now,
+        scope: { workspaceId: orgId, projectId: allProjects ? null : c.get("projectId"), allProjects, projectIds: projectList },
+      }),
+      enrolled: enrolled.map((p) => enrolledProbeView(p, now.getTime())),
+      canManage: !allProjects && await isManager(c),
+    });
   })
   .post("/", requireManager, zValidator("json", enrollBody), async (c) => {
     const repo = c.get("repo");

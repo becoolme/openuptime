@@ -2,8 +2,9 @@ import { Hono } from "hono";
 import type { AppEnv } from "../env";
 import type { EnrolledProbe, Repo } from "@openuptime/repo";
 import { hashProbeToken, PROBE_TOKEN_PATTERN } from "../probe-protocol";
+import { parseProbeAdvertisement, probeReason } from "../probe-info";
 import { probeJobResultOf } from "../probe-outcome";
-import { PROBE_CLAIM_DEFAULT, PROBE_CLAIM_MAX, PROBE_LEASE_DEFAULT_SEC, PROBE_LEASE_MAX_SEC, redactProbeText } from "../outbound-probes";
+import { PROBE_CLAIM_DEFAULT, PROBE_CLAIM_MAX, PROBE_LEASE_DEFAULT_SEC, PROBE_JOB_GRACE_MS, PROBE_LEASE_MAX_SEC } from "../outbound-probes";
 
 /** The bearer token of an enrolled probe, if present in the expected shape. */
 export function probeTokenOf(header: string | undefined): string | null {
@@ -30,16 +31,16 @@ export const probeJobs = new Hono<AppEnv>()
     const raw = await c.req.json().catch(() => null);
     const body = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
     if (raw !== null && (typeof raw !== "object" || Array.isArray(raw))) return c.json({ error: "Expected a JSON object" }, 400);
-    const limit = validInt(body.limit, PROBE_CLAIM_DEFAULT, 1, PROBE_CLAIM_MAX);
+    // 0 only says the probe is alive: one with every slot in use must not look disconnected.
+    const limit = validInt(body.limit, PROBE_CLAIM_DEFAULT, 0, PROBE_CLAIM_MAX);
     const leaseSec = validInt(body.leaseSec, PROBE_LEASE_DEFAULT_SEC, 1, PROBE_LEASE_MAX_SEC);
-    const capabilities = Array.isArray(body.capabilities)
-      ? [...new Set(body.capabilities.filter((v): v is string => typeof v === "string").map((v) => v.slice(0, 64)))].slice(0, 64)
-      : auth.probe.capabilities;
-    const version = typeof body.version === "string" ? body.version.trim().slice(0, 40) : auth.probe.version;
+    const advertised = parseProbeAdvertisement(body);
+    const capabilities = advertised?.capabilities ?? auth.probe.capabilities;
+    const version = advertised?.version ?? auth.probe.version;
     const now = new Date();
-    const alive = await repo.touchEnrolledProbe(auth.probe.id, { at: now, capabilities, version, claimed: true });
+    const alive = await repo.touchEnrolledProbe(auth.probe.id, { at: now, capabilities, version, claimed: limit > 0 });
     if (!alive) return c.json({ error: "Probe was revoked", code: "probe_revoked" }, 401);
-    const jobs = await repo.claimProbeJobs(auth.probe.id, limit, leaseSec, now);
+    const jobs = limit ? await repo.claimProbeJobs(auth.probe.id, limit, leaseSec, now, PROBE_JOB_GRACE_MS) : [];
     c.header("cache-control", "no-store");
     return c.json({
       jobs: jobs.map((job) => ({
@@ -64,7 +65,7 @@ export const probeJobs = new Hono<AppEnv>()
     const now = new Date();
     const outcome = await repo.completeProbeJob({ probeId: auth.probe.id, jobId, leaseToken, result, now });
     if (outcome === "accepted") {
-      const error = result.inconclusive ? redactProbeText(result.error ?? "Probe refused the check") : null;
+      const error = result.inconclusive ? probeReason(result.error ?? "") || "Probe refused the check" : null;
       await repo.recordEnrolledProbeResult(auth.probe.id, { at: now, error });
       c.header("cache-control", "no-store");
       return c.json({ accepted: true });

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { EnrolledProbe } from "@openuptime/repo";
-import { enrolledProbeView, probeConnectionState, probeJobPayload, redactProbeText } from "./outbound-probes";
+import { enrolledProbeView, probeConnectionState, probeJobPayload } from "./outbound-probes";
+import { probeReason } from "./probe-info";
 import { probeJobResultOf } from "./probe-outcome";
 import { probeTokenOf } from "./routes/probe-jobs";
 import { hashProbeToken, newProbeToken, probeTokenHint, PROBE_TOKEN_PATTERN } from "./probe-protocol";
@@ -37,7 +38,7 @@ describe("outbound probe helpers", () => {
   });
 
   it("redacts URLs, addresses and control characters from operator-visible errors", () => {
-    const text = redactProbeText("connect to https://internal.example/secret?token=abc 10.0.0.5:8080 localhost:9000\nboom");
+    const text = probeReason("connect to https://internal.example/secret?token=abc 10.0.0.5:8080 localhost:9000\nboom");
     expect(text).not.toMatch(/internal\.example|10\.0\.0\.5|localhost|token=abc/);
     expect(text).toContain("boom");
   });

@@ -79,7 +79,7 @@ const crumb = [...main, ...workspace].find(([k]) => k === active)?.[2] ?? title;
       {main.slice(0, 4).map(([k, href, label]) => (
         <a data-nav={k} class={active === k ? "on" : ""} href={href}><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" set:html={I[k]} /><span data-t>{label}</span></a>
       ))}
-      <button id="tab-more" class={["alerting", "team", "settings"].includes(active) ? "on" : ""}><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg><span data-t>More</span></button>
+      <button id="tab-more" class={["alerting", "probes", "team", "settings", "usage"].includes(active) ? "on" : ""}><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg><span data-t>More</span></button>
     </nav>
   </div>
   <script>import "../lib/boot";</script>

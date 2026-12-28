@@ -26,6 +26,7 @@ import {
   type EnrolledProbe,
   type ProbeJob,
   type ProbeJobOutcome,
+  type ProbeStatus,
 } from "@openuptime/repo";
 import { and, asc, count, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne, notInArray, or, sql, type SQL, type SQLWrapper } from "drizzle-orm";
 import type { DbExecutor } from "./client";
@@ -328,7 +329,10 @@ export function createRepo(db: DbExecutor): Repo {
       return m?.role ?? null;
     },
     async anyWorkspaceOf(userId) {
-      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member).where(eq(schema.member.userId, userId)).limit(1);
+      // Without an active workspace, creating another one must not change the scope of a retry.
+      const [m] = await db.select({ id: schema.member.organizationId }).from(schema.member)
+        .where(eq(schema.member.userId, userId))
+        .orderBy(asc(schema.member.createdAt), asc(schema.member.organizationId)).limit(1);
       return m?.id ?? null;
     },
     async hasOAuthConsent(userId, clientId) {
@@ -866,6 +870,65 @@ export function createRepo(db: DbExecutor): Repo {
           latency_sum = check_rollup.latency_sum + excluded.latency_sum,
           latency_n = check_rollup.latency_n + excluded.latency_n`);
     },
+    async recordProbeStatus(u) {
+      const hasInfo = u.info !== undefined;
+      await db.insert(schema.probeStatus).values({
+        region: u.region,
+        instance: u.instance,
+        lastAttemptAt: u.attemptedAt ?? null,
+        lastSuccessAt: u.succeededAt ?? null,
+        lastFailureAt: u.failedAt ?? null,
+        lastFailureReason: u.failedAt ? (u.failureReason ?? null) : null,
+        version: hasInfo ? u.info!.version : null,
+        capabilities: hasInfo ? u.info!.capabilities : null,
+        infoObservedAt: hasInfo ? u.info!.observedAt : null,
+        updatedAt: new Date(),
+      }).onConflictDoUpdate({
+        target: [schema.probeStatus.region, schema.probeStatus.instance],
+        set: {
+          // PostgreSQL GREATEST ignores nulls, so an absent field never erases a known one.
+          lastAttemptAt: sql`greatest(${schema.probeStatus.lastAttemptAt}, excluded.last_attempt_at)`,
+          lastSuccessAt: sql`greatest(${schema.probeStatus.lastSuccessAt}, excluded.last_success_at)`,
+          lastFailureAt: sql`greatest(${schema.probeStatus.lastFailureAt}, excluded.last_failure_at)`,
+          lastFailureReason: sql`case when excluded.last_failure_at is not null and (${schema.probeStatus.lastFailureAt} is null or excluded.last_failure_at >= ${schema.probeStatus.lastFailureAt}) then excluded.last_failure_reason else ${schema.probeStatus.lastFailureReason} end`,
+          ...(hasInfo ? {
+            version: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.version else ${schema.probeStatus.version} end`,
+            capabilities: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.capabilities else ${schema.probeStatus.capabilities} end`,
+            infoObservedAt: sql`greatest(${schema.probeStatus.infoObservedAt}, excluded.info_observed_at)`,
+          } : {}),
+          updatedAt: sql`now()`,
+        },
+      });
+    },
+    async listProbeStatus(regions) {
+      if (!regions.length) return [];
+      const rows = await db.select().from(schema.probeStatus).where(inArray(schema.probeStatus.region, regions));
+      return rows as unknown as ProbeStatus[];
+    },
+    async regionWorkload(orgId, projectId, since) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const rows = await db.select({
+        region: schema.checkResult.region,
+        checks: sql<number>`count(*)::int`,
+        failed: sql<number>`count(*) filter (where not ${schema.checkResult.ok})::int`,
+        lastCheckAt: sql<Date | string | null>`max(${schema.checkResult.checkedAt})`,
+      }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(
+          eq(schema.monitor.organizationId, orgId),
+          inArray(schema.monitor.projectId, ids),
+          gte(schema.checkResult.checkedAt, since),
+          ne(schema.checkResult.region, "auto"),
+        ))
+        .groupBy(schema.checkResult.region);
+      return rows.map((r) => ({
+        region: r.region,
+        checks: Number(r.checks),
+        failed: Number(r.failed),
+        lastCheckAt: r.lastCheckAt ? new Date(r.lastCheckAt) : null,
+      }));
+    },
     async recordRegionResults(monitorId, results, summary) {
       if (!results.length) return;
       await db.insert(schema.checkResult).values(
@@ -1214,7 +1277,7 @@ export function createRepo(db: DbExecutor): Repo {
       const [row] = await db.insert(schema.probeJob).values(input).returning();
       return probeJobOf(row);
     },
-    async claimProbeJobs(probeId, limit, leaseSec, now = new Date()) {
+    async claimProbeJobs(probeId, limit, leaseSec, now = new Date(), runGraceMs) {
       const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit) || 1));
       const lease = Math.max(1, Math.min(300, Math.trunc(leaseSec) || 30));
       return db.transaction(async (tx) => {
@@ -1230,8 +1293,11 @@ export function createRepo(db: DbExecutor): Repo {
         const out: ProbeJob[] = [];
         for (const job of due) {
           const leaseToken = crypto.randomUUID();
+          // The first claim ends the wait for a slot and starts the time the check itself has; claiming again never extends it.
+          const timeoutMs = Number((job.payload as { timeoutMs?: unknown } | null)?.timeoutMs) || 10_000;
+          const expiresAt = runGraceMs !== undefined && job.state === "pending" ? new Date(now.getTime() + timeoutMs + runGraceMs) : job.expiresAt;
           const [updated] = await tx.update(schema.probeJob).set({
-            state: "leased", leaseToken, leaseUntil: new Date(now.getTime() + lease * 1000), attempts: job.attempts + 1,
+            state: "leased", leaseToken, leaseUntil: new Date(now.getTime() + lease * 1000), attempts: job.attempts + 1, expiresAt,
           }).where(eq(schema.probeJob.id, job.id)).returning();
           if (updated) out.push(probeJobOf(updated));
         }

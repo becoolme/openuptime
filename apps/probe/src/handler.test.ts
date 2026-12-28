@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { ENVELOPE_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, signProbe, signProbeEnvelope } from "../../api/src/probe-protocol";
 import { configureNetGuard } from "../../api/src/netguard";
 import { MAX_BODY_BYTES, MAX_CONCURRENT_CHECKS, SMALL_BODY_BYTES, handleProbe, parseCheck } from "./handler";
+import { PROBE_VERSION } from "./version";
 
 const secret = "s3cret";
 const check = { type: "http", target: "https://example.com", method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", headers: {} };
@@ -23,7 +24,9 @@ async function signed(body: unknown, o: { secret?: string; ts?: number } = {}) {
 describe("probe handler", () => {
   it("answers a health GET without credentials", async () => {
     const res = await handleProbe(new Request("http://probe/"), { secret, region: "fra1" });
-    expect(await res.json()).toMatchObject({ ok: true, region: "fra1", capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+    expect(await res.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION, capabilities: expect.arrayContaining(["http-request-body-v1", "mcp-monitor-v2", "json-assert-v1", "status-spec-v1", "keyword-regex-v1", "api-flow-v1", "field-changes-v1", "body-changes-v1"]) });
+    const unready = await handleProbe(new Request("http://probe/"), { secret: undefined, region: "fra1" });
+    expect(await unready.json()).toMatchObject({ ok: true, ready: false, capabilities: expect.any(Array) });
   });
 
   it("validates field paths and preserves them in probe input", () => {
@@ -42,9 +45,21 @@ describe("probe handler", () => {
     expect(await ready.json()).toMatchObject({ ok: false, ready: false });
     const readyUp = await handleProbe(new Request("http://probe/api/probe/fra1/ready"), { secret, region: "fra1" });
     expect(readyUp.status).toBe(200);
-    expect(await readyUp.json()).toMatchObject({ ok: true, ready: true, region: "fra1" });
+    expect(await readyUp.json()).toMatchObject({ ok: true, ready: true, region: "fra1", version: PROBE_VERSION });
     // only the root and a region function's own paths: anything else ending in /live is the capability answer
     expect(await (await handleProbe(new Request("http://probe/some/where/live"), { secret })).json()).toHaveProperty("capabilities");
+  });
+
+  it("is ready in outbound mode only while the API accepts its token", async () => {
+    const ready = (outbound: "active" | "rejected" | undefined, own?: string) => handleProbe(new Request("http://probe/ready"), { secret: own, outbound: () => outbound });
+    expect((await ready("active")).status).toBe(200);
+    const refused = await ready("rejected");
+    expect(refused.status).toBe(503);
+    expect(await refused.json()).toMatchObject({ ready: false, error: "Probe token was rejected" });
+    // it still serves signed checks with its own secret
+    expect((await ready("rejected", secret)).status).toBe(200);
+    // the capability answer speaks for signed checks, which a probe without a secret refuses
+    expect(await (await handleProbe(new Request("http://probe/"), { secret: undefined, outbound: () => "active" })).json()).toMatchObject({ ready: false });
   });
 
   it("serves probe counters as Prometheus text at /metrics", async () => {
@@ -61,12 +76,15 @@ describe("probe handler", () => {
   it("is not an open proxy: unsigned, wrongly signed and stale requests are refused", async () => {
     const unsigned = await handleProbe(new Request("http://probe/", { method: "POST", body: JSON.stringify(check) }), { secret });
     expect(unsigned.status).toBe(401);
+    expect(await unsigned.json()).toMatchObject({ code: "bad_signature" });
     expect((await handleProbe(await signed(check, { secret: "other" }), { secret })).status).toBe(401);
     expect((await handleProbe(await signed(check, { ts: Math.floor(Date.now() / 1000) - 600 }), { secret })).status).toBe(401);
   });
 
   it("refuses everything when no secret is configured", async () => {
-    expect((await handleProbe(await signed(check), { secret: undefined })).status).toBe(503);
+    const res = await handleProbe(await signed(check), { secret: undefined });
+    expect(res.status).toBe(503);
+    expect(await res.json()).toMatchObject({ code: "probe_not_ready" });
   });
 
   it("refuses a replayed signature, even when its hex case changes", async () => {
@@ -76,7 +94,9 @@ describe("probe handler", () => {
     const signature = await signProbe(secret, ts, body);
     const request = (sig: string) => new Request("http://probe/", { method: "POST", headers: { [TIMESTAMP_HEADER]: String(ts), [SIGNATURE_HEADER]: sig }, body });
     expect((await handleProbe(request(signature), { secret })).status).toBe(400);
-    expect((await handleProbe(request(signature.toUpperCase()), { secret })).status).toBe(401);
+    const again = await handleProbe(request(signature.toUpperCase()), { secret });
+    expect(again.status).toBe(401);
+    expect(await again.json()).toMatchObject({ code: "duplicate_request" });
   });
 
   it("does not burn a signature when the body does not match it", async () => {

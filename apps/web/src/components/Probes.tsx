@@ -1,47 +1,141 @@
 import { useEffect, useState } from "react";
+import { useConfirm } from "@openuptime/ui/confirm";
 import EmptyState from "@openuptime/ui/empty-state";
 import PageHeader from "@openuptime/ui/page-header";
-import { useConfirm } from "@openuptime/ui/confirm";
-import { api, type EnrolledProbe, type ProbeList } from "../lib/api";
+import { api, type EnrolledProbe, type ProbeEnrollment, type ProbeHealth, type ProbeHealthItem } from "../lib/api";
 import { t } from "../lib/i18n";
 import { pollWhileVisible } from "../lib/poll";
 import { since } from "../lib/servers";
 
-const STATE_LABEL: Record<EnrolledProbe["connection"], string> = {
+const STATE_LABEL: Record<ProbeHealthItem["state"], string> = {
+  new: "New",
+  idle: "Idle",
+  healthy: "Healthy",
+  degraded: "Degraded",
+  stale: "Stale",
+  unreachable: "Unreachable",
+  not_ready: "Not ready",
+  unsupported: "Unsupported",
+  unknown: "Unknown",
+};
+const STATE_CLASS: Record<ProbeHealthItem["state"], string> = {
+  new: "unknown",
+  idle: "unknown",
+  healthy: "up",
+  degraded: "warn",
+  stale: "warn",
+  unreachable: "down",
+  not_ready: "down",
+  unsupported: "warn",
+  unknown: "unknown",
+};
+
+const when = (iso: string | null) => (iso ? since(iso) : t("Unknown"));
+
+function ProbeCard({ probe }: { probe: ProbeHealthItem }) {
+  const capabilityText = probe.capabilities === null
+    ? t("Unknown")
+    : probe.capabilities.length
+      ? probe.capabilities.join(" · ")
+      : t("None advertised");
+  const workload = probe.workload;
+  return (
+    <article className="card probe-card">
+      <header className="probe-head">
+        <div>
+          <h3>{probe.name}</h3>
+          <small className="mono faint">{probe.region}</small>
+        </div>
+        <span className={`pill ${STATE_CLASS[probe.state]}`}>{t(STATE_LABEL[probe.state])}</span>
+      </header>
+      {probe.reason && <p className="probe-reason" role="status">{t(probe.reason)}</p>}
+      <dl className="kv">
+        <div><dt>{t("Readiness")}</dt><dd>{probe.readiness === "ready" ? t("Ready for checks") : probe.readiness === "not_ready" ? t("Not ready") : t("Unknown")}</dd></div>
+        <div><dt>{t("Version")}</dt><dd className="mono">{probe.version ?? (new Set(probe.instances.map((i) => i.version)).size > 1 ? t("Mixed") : t("Unknown"))}</dd></div>
+        <div><dt>{t("Last successful contact")}</dt><dd>{when(probe.lastSuccessAt)}</dd></div>
+        <div><dt>{t("Last attempted contact")}</dt><dd>{when(probe.lastAttemptAt)}</dd></div>
+        {probe.lastFailureReason && <div><dt>{t("Last failure")}</dt><dd>{t(probe.lastFailureReason)} · {when(probe.lastFailureAt)}</dd></div>}
+        {probe.state === "stale" && <div><dt>{t("Observation")}</dt><dd className="warn">{t("Stale observation")}</dd></div>}
+      </dl>
+      {probe.instances.length > 1 && (
+        <div className="probe-instances">
+          <span className="faint">{t("Probes in this region")}</span>
+          <ul>
+            {probe.instances.map((i) => (
+              <li key={i.id}>
+                <span className="mono">{i.id}</span>
+                <span className={`pill ${STATE_CLASS[i.state]}`}>{t(STATE_LABEL[i.state])}</span>
+                <span className="faint">{t("Version")} {i.version ?? t("Unknown")} · {t("Last successful contact")} {when(i.lastSuccessAt)}{i.reason ? ` · ${t(i.reason)}` : ""}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      <div className="probe-cap">
+        <span className="faint">{t("Capabilities")}</span>
+        <span className="mono">{capabilityText}</span>
+      </div>
+      <div className="probe-work">
+        <span className="faint">{t("Recent workload (24 h)")}</span>
+        <span>
+          {workload.checks
+            ? t("{checks} checks, {failed} failed").replace("{checks}", String(workload.checks)).replace("{failed}", String(workload.failed))
+            : t("No recent checks in this scope")}
+          {workload.lastCheckAt ? ` · ${t("last")} ${when(workload.lastCheckAt)}` : ""}
+        </span>
+        <span className="faint">{probe.selectedMonitors ? t("Used by {n} active monitors").replace("{n}", String(probe.selectedMonitors)) : t("No active monitor uses this region")}</span>
+      </div>
+      {probe.blocked.length > 0 && (
+        <div className="probe-blocked">
+          <span className="faint">{t("Cannot run selected checks")}</span>
+          <ul>
+            {probe.blocked.map((b) => <li key={`${b.monitorId}-${b.reason}`}><b>{b.monitorName}</b>: {t(b.reason)}</li>)}
+          </ul>
+          {probe.blockedCount > probe.blocked.length && <small className="faint">{t("and {n} more").replace("{n}", String(probe.blockedCount - probe.blocked.length))}</small>}
+        </div>
+      )}
+    </article>
+  );
+}
+
+const CONNECTION_LABEL: Record<EnrolledProbe["connection"], string> = {
   connected: "Connected",
   disconnected: "Disconnected",
   revoked: "Revoked",
 };
-const STATE_CLASS: Record<EnrolledProbe["connection"], string> = {
+const CONNECTION_CLASS: Record<EnrolledProbe["connection"], string> = {
   connected: "up",
   disconnected: "down",
   revoked: "warn",
 };
 
-function ProbeCard({ probe, onRotate, onRevoke }: { probe: EnrolledProbe; onRotate: (p: EnrolledProbe) => void; onRevoke: (p: EnrolledProbe) => void }) {
+function EnrolledCard({ probe, canManage, onRotate, onRevoke }: { probe: EnrolledProbe; canManage: boolean; onRotate: (p: EnrolledProbe) => void; onRevoke: (p: EnrolledProbe) => void }) {
   const when = (iso: string | null) => (iso ? since(iso) : t("Never"));
   return (
-    <article className="card">
-      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start" }}>
+    <article className="card probe-card">
+      <header className="probe-head">
         <div>
-          <h3 style={{ margin: 0 }}>{probe.name}</h3>
+          <h3>{probe.name}</h3>
           <small className="mono faint">{probe.region}</small>
         </div>
-        <span className={`pill ${STATE_CLASS[probe.connection]}`}>{t(STATE_LABEL[probe.connection])}</span>
-      </div>
-      <dl className="kv" style={{ marginTop: 12 }}>
+        <span className={`pill ${CONNECTION_CLASS[probe.connection]}`}>{t(CONNECTION_LABEL[probe.connection])}</span>
+      </header>
+      <dl className="kv">
         <div><dt>{t("Last seen")}</dt><dd>{when(probe.lastSeenAt)}</dd></div>
         <div><dt>{t("Last claimed a job")}</dt><dd>{when(probe.lastClaimAt)}</dd></div>
         <div><dt>{t("Last submitted a result")}</dt><dd>{when(probe.lastResultAt)}</dd></div>
         <div><dt>{t("Token ending")}</dt><dd className="mono">…{probe.tokenHint}</dd></div>
         <div><dt>{t("Version")}</dt><dd className="mono">{probe.version || t("Unknown")}</dd></div>
-        <div><dt>{t("Capabilities")}</dt><dd className="mono">{probe.capabilities.length ? probe.capabilities.join(" · ") : t("None advertised")}</dd></div>
-        {probe.lastError && <div><dt>{t("Last error")}</dt><dd>{probe.lastError}</dd></div>}
+        {probe.lastError && <div><dt>{t("Last error")}</dt><dd>{t(probe.lastError)}</dd></div>}
       </dl>
+      <div className="probe-cap">
+        <span className="faint">{t("Capabilities")}</span>
+        <span className="mono">{probe.capabilities.length ? probe.capabilities.join(" · ") : t("None advertised")}</span>
+      </div>
       {probe.revokedAt
-        ? <p className="muted" style={{ marginBottom: 0 }}>{t("Revoked {d}").replace("{d}", when(probe.revokedAt))}</p>
-        : (
-          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
+        ? <p className="muted" style={{ margin: 0 }}>{t("Revoked {d}").replace("{d}", when(probe.revokedAt))}</p>
+        : canManage && (
+          <div className="probe-actions">
             <button className="btn" onClick={() => onRotate(probe)}>{t("Rotate token")}</button>
             <button className="btn" onClick={() => onRevoke(probe)}>{t("Revoke probe")}</button>
           </div>
@@ -51,17 +145,17 @@ function ProbeCard({ probe, onRotate, onRevoke }: { probe: EnrolledProbe; onRota
 }
 
 export default function Probes() {
-  const [data, setData] = useState<ProbeList | null>(null);
+  const [data, setData] = useState<ProbeHealth | null>(null);
   const [err, setErr] = useState("");
   const [name, setName] = useState("");
   const [region, setRegion] = useState("");
   const [busy, setBusy] = useState(false);
-  const [issued, setIssued] = useState<{ probe: EnrolledProbe; token: string } | null>(null);
+  const [issued, setIssued] = useState<ProbeEnrollment | null>(null);
   const [copied, setCopied] = useState(false);
   const [confirmUi, askConfirm] = useConfirm();
-
   const load = () => api.probes().then((d) => { setData(d); setErr(""); }).catch((e) => setErr((e as Error).message));
   useEffect(() => { load(); return pollWhileVisible(load, 15_000); }, []);
+  const scope = data?.scope;
 
   const create = async () => {
     setErr("");
@@ -107,17 +201,9 @@ export default function Probes() {
 
   return (
     <>
-      <PageHeader title={t("Probes")} description={t("Outbound private probes enrolled in this project. They poll this server over HTTPS, so no inbound connection is needed.")} />
+      <PageHeader title={t("Probes")} description={t("Readiness, capabilities and workload of each probe region. Viewing this page never runs a target check.")}
+        actions={<button className="btn" onClick={load}>{t("Refresh")}</button>} />
       {err && <p className="err" role="alert">{err}</p>}
-      <div className="card" style={{ marginBottom: 16 }}>
-        <h3 style={{ marginTop: 0 }}>{t("Enroll a probe")}</h3>
-        <p className="muted">{t("Choose a private region id; monitors in this project can then select it for HTTP GET and TCP checks inside that network.")}</p>
-        <div className="srv-opts">
-          <label className="fld">{t("Name")}<input className="in" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Office network")} /></label>
-          <label className="fld">{t("Private region")}<input className="in mono" maxLength={24} value={region} onChange={(e) => setRegion(e.target.value.toLowerCase())} placeholder="office-lan" /></label>
-        </div>
-        <button className="btn primary" disabled={busy || !name.trim() || !/^[a-z0-9][a-z0-9-]{1,23}$/.test(region)} onClick={create}>{busy ? t("Enrolling…") : t("Enroll probe")}</button>
-      </div>
       {issued && (
         <div className="card" style={{ marginBottom: 16 }} role="status">
           <h3 style={{ marginTop: 0 }}>{t("Probe token for {name}").replace("{name}", issued.probe.name)}</h3>
@@ -130,13 +216,35 @@ export default function Probes() {
         </div>
       )}
       {!data && !err && <p className="muted">{t("Loading…")}</p>}
-      {data && data.probes.length === 0 && !issued && (
-        <EmptyState title={t("No probes enrolled")} description={t("Enroll one above, or run the probe in inbound mode with PROBE_REGIONS.")} />
-      )}
-      {data && data.probes.length > 0 && (
-        <div className="probe-list" style={{ display: "grid", gap: 12 }}>
-          {data.probes.map((p) => <ProbeCard key={p.id} probe={p} onRotate={rotate} onRevoke={revoke} />)}
-        </div>
+      {data && (
+        <>
+          <div className="probe-meta">
+            <span>{t("Observed")} {since(data.observedAt)}</span>
+            <span>{t("Scope")}: {scope?.allProjects ? t("All permitted projects") : t("This project")}</span>
+            <span>{t("Contact is stale after {n} minutes, or after two check intervals when that is longer").replace("{n}", String(Math.round(data.staleAfterMs / 60_000)))}</span>
+          </div>
+          <h2 className="probe-group">{t("Deployment probes")}</h2>
+          <p className="muted">{t("Probes this deployment reaches at their URLs, shared by every project.")}</p>
+          {data.probes.length === 0
+            ? <EmptyState title={t("No remote probes configured")} description={t("Add probes to PROBE_REGIONS and PROBE_SECRET on the API. The multi-region guide explains how.")} />
+            : <div className="probe-list">{data.probes.map((p) => <ProbeCard key={p.region} probe={p} />)}</div>}
+          <h2 className="probe-group">{t("Private probes")}</h2>
+          <p className="muted">{t("Outbound private probes enrolled in this project. They poll this server over HTTPS, so no inbound connection is needed.")}</p>
+          {data.canManage ? (
+            <div className="card" style={{ marginBottom: 14 }}>
+              <h3 style={{ marginTop: 0 }}>{t("Enroll a probe")}</h3>
+              <p className="muted">{t("Choose a private region id; monitors in this project can then select it for HTTP GET and TCP checks inside that network.")}</p>
+              <div className="srv-opts">
+                <label className="fld">{t("Name")}<input className="in" maxLength={80} value={name} onChange={(e) => setName(e.target.value)} placeholder={t("Office network")} /></label>
+                <label className="fld">{t("Private region")}<input className="in mono" maxLength={24} value={region} onChange={(e) => setRegion(e.target.value.toLowerCase())} placeholder="office-lan" /></label>
+              </div>
+              <button className="btn primary" disabled={busy || !name.trim() || !/^[a-z0-9][a-z0-9-]{1,23}$/.test(region)} onClick={create}>{busy ? t("Enrolling…") : t("Enroll probe")}</button>
+            </div>
+          ) : data.scope.allProjects && <p className="muted">{t("Choose a project to enroll or manage its probes.")}</p>}
+          {data.enrolled.length === 0
+            ? <EmptyState title={t("No probes enrolled")} description={t("Enroll a probe to check services inside a private network.")} />
+            : <div className="probe-list">{data.enrolled.map((p) => <EnrolledCard key={p.id} probe={p} canManage={data.canManage} onRotate={rotate} onRevoke={revoke} />)}</div>}
+        </>
       )}
       {confirmUi}
     </>

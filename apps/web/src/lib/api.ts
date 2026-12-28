@@ -42,6 +42,18 @@ export type Monitor = {
   /** several regions: how many must fail before it goes down; 0 = a majority of those that answered */
   minRegionsFailing?: number;
 };
+export type MonitorTemplateText = { en: string; zh: string };
+export type MonitorTemplateInput = {
+  key: string; type: "string" | "number" | "boolean" | "url" | "secret";
+  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: MonitorTemplateText;
+};
+export type MonitorTemplate = {
+  version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;
+  inputs: MonitorTemplateInput[]; supportedSettings: string[]; monitor?: Record<string, unknown>;
+};
+export type MonitorTemplateDraft = Partial<Monitor> & { name: string; type: Monitor["type"]; target: string };
+export type MonitorTemplateList = { version: number; templates: MonitorTemplate[] };
+
 export type Project = { id: string; name: string };
 /** One project's line in the "All projects" overview. */
 export type ProjectOverview = Project & { monitors: number; down: number; openIncidents: number };
@@ -60,8 +72,46 @@ export type EnrolledProbe = {
   lastSeenAt: string | null; lastClaimAt: string | null; lastResultAt: string | null; lastError: string | null;
   createdAt: string; rotatedAt: string | null; revokedAt: string | null;
 };
-export type ProbeList = { probes: EnrolledProbe[]; observedAt: string };
 export type ProbeEnrollment = { probe: EnrolledProbe; token: string };
+export type ProbeBlocker = { monitorId: string; monitorName: string; monitorType: string; reason: string };
+export type ProbeHealthItem = {
+  region: string; name: string;
+  state: "new" | "idle" | "healthy" | "degraded" | "stale" | "unreachable" | "not_ready" | "unsupported" | "unknown";
+  reason: string | null;
+  readiness: "ready" | "not_ready" | "unknown";
+  version: string | null;
+  capabilities: string[] | null;
+  metadataObservedAt: string | null;
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastFailureAt: string | null;
+  lastFailureReason: string | null;
+  live: { checkedAt: string; reachable: boolean; error: string | null };
+  observedAt: string;
+  stale: boolean;
+  selectedMonitors: number;
+  workload: { windowSec: number; checks: number; ok: number; failed: number; lastCheckAt: string | null };
+  blocked: ProbeBlocker[];
+  blockedCount: number;
+  /** contact with this region is stale after this long */
+  staleAfterMs: number;
+  /** each probe of the region; the fields above sum them up */
+  instances: ProbeInstanceHealth[];
+};
+export type ProbeInstanceHealth = Pick<ProbeHealthItem, "reason" | "readiness" | "version" | "capabilities" | "metadataObservedAt" | "lastAttemptAt" | "lastSuccessAt" | "lastFailureAt" | "lastFailureReason" | "live" | "stale"> & {
+  id: string; state: "new" | "healthy" | "stale" | "unreachable" | "not_ready" | "unknown";
+};
+export type ProbeHealth = {
+  observedAt: string;
+  staleAfterMs: number;
+  workloadWindowSec: number;
+  scope: { workspaceId: string; projectId: string | null; allProjects: boolean; projectIds: string[] };
+  probes: ProbeHealthItem[];
+  /** outbound probes enrolled in the listed projects */
+  enrolled: EnrolledProbe[];
+  /** the caller may enroll, rotate and revoke here: an owner or admin with one project selected */
+  canManage: boolean;
+};
 export type SpotCheck = { ok: true; region?: string; result?: { ok: boolean; statusCode?: number; latencyMs?: number; error?: string } };
 export type DiagnosisKind = "dns" | "connect" | "tls" | "timeout" | "http" | "assertion" | "blocked" | "other";
 export type CheckDiagnosis = {
@@ -103,7 +153,9 @@ export type Incident = {
   deliveries?: AlertDelivery[];
 };
 
-export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
+export type ChatTemplates = { opened?: string; resolved?: string };
+export type ChannelMessagePreview = { opened: string; resolved: string };
+export type Channel = { id: string; type: "slack" | "webhook" | "email" | "telegram" | "pagerduty" | "lark" | "push" | "discord" | "teams" | "ntfy" | "bark" | "apprise" | "browser"; name: string; config: { url?: string; secret?: string; to?: string; chatId?: string; botToken?: string; routingKey?: string; topic?: string; token?: string; priority?: string; deviceKey?: string; tag?: string; method?: string; headers?: Record<string, string>; events?: string[]; template?: string; contentType?: string; templates?: ChatTemplates }; enabled: boolean; autoEnable?: boolean; projectId?: string | null };
 export type WorkspaceSettings = { alertLogRetentionDays: number; checkRetentionDays: number; monthlyReport: boolean };
 export type StatusPage = { id: string; projectId?: string | null; slug: string; title: string; theme: "light" | "dark" | "auto"; showLatency: boolean; externalUrl?: string | null; hideBranding?: boolean; uptimeOkPct?: number; uptimeWarnPct?: number; mcpEnabled?: boolean; maintenanceReminderHours?: number; customCss?: string | null; branding?: { allowed: boolean; upgradeUrl?: string }; monitorIds?: string[]; components?: { monitorId: string; groupName: string | null }[] };
 
@@ -272,7 +324,11 @@ export const api = {
   monitors: () => req<Monitor[]>("/monitors"),
   monitor: (id: string) => req<Monitor & { results: CheckResult[]; regionStats: RegionStat[] }>(`/monitors/${id}`),
   regions: () => req<RegionList>("/regions"),
+  probes: () => req<ProbeHealth>("/probes"),
   createMonitor: (b: Partial<Monitor> & { name: string }) => req<Monitor>("/monitors", { method: "POST", body: JSON.stringify(b) }),
+  listMonitorTemplates: () => req<MonitorTemplateList>("/monitor-templates"),
+  getMonitorTemplate: (id: string) => req<MonitorTemplate>(`/monitor-templates/${encodeURIComponent(id)}`),
+  prepareMonitorTemplate: (id: string, inputs: Record<string, unknown>) => req<{ template: MonitorTemplate; draft: MonitorTemplateDraft }>(`/monitor-templates/${encodeURIComponent(id)}/draft`, { method: "POST", body: JSON.stringify({ inputs }) }),
   updateMonitor: (id: string, b: Partial<Monitor>) => req<Monitor>(`/monitors/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   deleteMonitor: (id: string) => req<void>(`/monitors/${id}`, { method: "DELETE" }),
   bulkMonitors: (b: { ids: string[]; action: "pause" | "resume" | "delete" | "add_channels" | "remove_channels"; channelIds?: string[] }) =>
@@ -292,7 +348,6 @@ export const api = {
   createProject: (name: string) => req<Project>("/projects", { method: "POST", body: JSON.stringify({ name }) }),
   renameProject: (id: string, name: string) => req<Project>(`/projects/${id}`, { method: "PATCH", body: JSON.stringify({ name }) }),
   deleteProject: (id: string) => req<void>(`/projects/${id}`, { method: "DELETE" }),
-  probes: () => req<ProbeList>("/probes"),
   createProbe: (b: { name: string; region: string }) => req<ProbeEnrollment>("/probes", { method: "POST", body: JSON.stringify(b) }),
   rotateProbe: (id: string) => req<ProbeEnrollment>(`/probes/${id}/rotate`, { method: "POST" }),
   revokeProbe: (id: string) => req<void>(`/probes/${id}`, { method: "DELETE" }),
@@ -328,6 +383,8 @@ export const api = {
   updateChannel: (id: string, b: { name?: string; enabled?: boolean; autoEnable?: boolean; config?: Record<string, unknown> }) => req<Channel>(`/channels/${id}`, { method: "PATCH", body: JSON.stringify(b) }),
   rotateChannelSecret: (id: string) => req<Channel>(`/channels/${id}/rotate-secret`, { method: "POST" }),
   testChannel: (id: string) => req<{ ok: boolean }>(`/channels/${id}/test`, { method: "POST" }),
+  previewChannel: (b: { type: "slack" | "lark"; templates: ChatTemplates }) => req<ChannelMessagePreview>("/channels/preview", { method: "POST", body: JSON.stringify(b) }),
+  previewChannelMessages: (id: string, b: { templates?: ChatTemplates } = {}) => req<ChannelMessagePreview>(`/channels/${id}/preview`, { method: "POST", body: JSON.stringify(b) }),
   deleteChannel: (id: string) => req<void>(`/channels/${id}`, { method: "DELETE" }),
   statusPages: () => req<StatusPage[]>("/status-pages"),
   subscribers: (pageId: string) => req<Subscriber[]>(`/status-pages/${pageId}/subscribers`),

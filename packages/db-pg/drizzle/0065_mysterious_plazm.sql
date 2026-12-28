@@ -41,7 +41,7 @@ ALTER TABLE "probe_job" ADD CONSTRAINT "probe_job_probe_id_enrolled_probe_id_fk"
 ALTER TABLE "probe_job" ADD CONSTRAINT "probe_job_monitor_id_monitor_id_fk" FOREIGN KEY ("monitor_id") REFERENCES "public"."monitor"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "probe_job" ADD CONSTRAINT "probe_job_org_project_fk" FOREIGN KEY ("organization_id","project_id") REFERENCES "public"."project"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "enrolled_probe_token_idx" ON "enrolled_probe" USING btree ("token_hash");--> statement-breakpoint
-CREATE UNIQUE INDEX "enrolled_probe_region_active_idx" ON "enrolled_probe" USING btree ("region") WHERE "enrolled_probe"."revoked_at" is null;--> statement-breakpoint
+CREATE UNIQUE INDEX "enrolled_probe_region_active_idx" ON "enrolled_probe" USING btree ("organization_id","project_id","region") WHERE "enrolled_probe"."revoked_at" is null;--> statement-breakpoint
 CREATE INDEX "enrolled_probe_org_project_idx" ON "enrolled_probe" USING btree ("organization_id","project_id");--> statement-breakpoint
 CREATE INDEX "probe_job_claim_idx" ON "probe_job" USING btree ("probe_id","state","lease_until");--> statement-breakpoint
 CREATE INDEX "probe_job_expiry_idx" ON "probe_job" USING btree ("expires_at");

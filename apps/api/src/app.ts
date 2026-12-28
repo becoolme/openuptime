@@ -8,7 +8,7 @@ import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, t
 import { connectionString, databaseOptions, type AppEnv } from "./env";
 import { lazy } from "./lazy";
 import { mountMcp } from "./mcp-route";
-import { apiBodyLimit, credentialRateLimit, listedProjects, rejectInAllProjects, requireOrg } from "./middleware";
+import { apiBodyLimit, channelPreviewPost, credentialRateLimit, listedProjects, nonMutatingPost, rejectInAllProjects, requireOrg } from "./middleware";
 import { alertLog, settings } from "./routes/alert-log";
 import { channels } from "./routes/channels";
 import { push } from "./routes/push";
@@ -17,6 +17,7 @@ import { probeJobs } from "./routes/probe-jobs";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
 import { monitors } from "./routes/monitors";
+import { monitorTemplates } from "./routes/monitor-templates";
 import { projects } from "./routes/projects";
 import { publicStatus, statusPages } from "./routes/status";
 import { configureEmail, emailEnabled } from "./email";
@@ -335,7 +336,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   if (edition.audit) {
     authed.use("*", async (c, next) => {
       await next();
-      if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method)) return;
+      if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method) || nonMutatingPost(c.req.method, c.req.path) || channelPreviewPost(c.req.method, c.req.path)) return;
       const status = c.res.status;
       if (status < 200 || status >= 300) return;
       const principal = c.get("requestPrincipal");
@@ -351,6 +352,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   }
   authed.route("/projects", projects);
   authed.route("/monitors", monitors);
+  authed.route("/monitor-templates", monitorTemplates);
   authed.route("/incidents", incidents);
   authed.route("/channels", channels);
   authed.route("/push", push);

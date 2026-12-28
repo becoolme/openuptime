@@ -68,8 +68,9 @@ OPENUPTIME_URL=https://status.example.com PROBE_TOKEN=oup_… ALLOW_PRIVATE_TARG
 inside that network. `PROBE_ALLOWED_TARGETS` is an additional local restriction enforced by the probe before any
 connection: comma-separated hostnames, exact IPs, IPv4 CIDRs and optional `:port` (or `*.example.com` for subdomains).
 Invalid entries are logged and ignored; if the list has no valid entries, every job is refused. Jobs outside the
-allowlist are answered as inconclusive and the target is never contacted. `PROBE_CONCURRENCY` (default 4, maximum 16)
-bounds how many claimed checks run at once.
+allowlist are answered as inconclusive and the target is never contacted. `PROBE_CONCURRENCY` (default and maximum 16)
+bounds how many claimed checks run at once; a check waits up to 35 seconds for a free slot, and its own timeout starts
+when the probe claims it.
 
 ### Credential rotation, upgrade and removal
 
@@ -80,8 +81,8 @@ bounds how many claimed checks run at once.
 - **Removal:** revoke the probe in **Probes** (or `DELETE /api/probes/:id`), then stop its container. A revoked probe
   receives no more jobs and cannot have results accepted; monitors that still select its region report inconclusive
   checks until you move them to another region. Revoked probes keep their connection history in the list.
-- **Health:** in outbound mode `GET /ready` answers while the outbound worker is configured, so the container health
-  check keeps working without an inbound listener on the API side.
+- **Health:** in outbound mode `GET /ready` answers 200 while the probe's token is accepted, and 503 while the API rejects it.
+  The probe keeps running and tries again about once a minute, so a short-lived refusal clears by itself.
 
 Outbound mode requires the Node/Docker probe; the Vercel functions remain inbound probes.
 
@@ -126,7 +127,7 @@ PROBE_SECRET=… PROBE_REGION=sao-paulo node apps/probe/dist/server.mjs
 | `OPENUPTIME_URL` | Outbound mode: API origin (`https://…`, or `http://localhost` for testing). Set with `PROBE_TOKEN`. |
 | `PROBE_TOKEN` | Outbound mode: the `oup_…` token shown once when the probe was enrolled or rotated. |
 | `PROBE_ALLOWED_TARGETS` | Outbound mode (optional): local allowlist of comma-separated hosts, IPs, IPv4 CIDRs, optional `:port`; jobs outside it are refused without connecting. Private targets still require `ALLOW_PRIVATE_TARGETS=true`. |
-| `PROBE_CONCURRENCY` | Outbound mode: jobs run at once (default 4, maximum 16). |
+| `PROBE_CONCURRENCY` | Outbound mode: jobs run at once (default and maximum 16). |
 | `PROBE_REGION` | Label returned by the health check. The name users see comes from the API's `PROBE_REGIONS`. |
 | `PORT`, `HOST` | Where to listen. Default `8787` on `0.0.0.0`. |
 | `CHECK_USER_AGENT` | User-Agent of HTTP checks. Set it to the same value as on the API so every region looks alike. |
@@ -138,10 +139,13 @@ The server answers `SIGTERM` by finishing checks in flight, so `docker stop` is 
 
 Health and metrics: `GET /live` answers whenever the process is up; `GET /ready` answers when a
 `PROBE_SECRET` or outbound mode (`PROBE_TOKEN` with `OPENUPTIME_URL`) is configured, so a probe that would refuse every
-check does not report healthy (the Docker image's `HEALTHCHECK` uses `/ready`). `GET /metrics`, with `Authorization: Bearer <PROBE_SECRET>`, returns Prometheus text with the checks this probe ran by type
-and outcome (`openuptime_probe_checks_total`) and the requests it refused (`openuptime_probe_refused_total`,
+check does not report healthy (the Docker image's `HEALTHCHECK` uses `/ready`). An outbound-only probe whose token is
+rejected is not ready until a claim succeeds again. `GET /ready` and the plain `GET /` capability answer also include
+the probe `version`, which the dashboard's Probes page shows when known. `GET /metrics`, with
+`Authorization: Bearer <PROBE_SECRET>`, returns Prometheus text with the checks this probe ran by type and outcome
+(`openuptime_probe_checks_total`) and the requests it refused (`openuptime_probe_refused_total`,
 by reason), reset on restart. Logs are one JSON object per line. The plain `GET /` capability answer the
-scheduler discovers probes with is unchanged.
+scheduler discovers probes with includes `ready` (whether a `PROBE_SECRET` is configured).
 
 ## Deploy to Vercel (several regions)
 
@@ -173,7 +177,8 @@ PROBE_SECRET=<the same secret>
 PROBE_REGIONS='{"us-east":"https://probe.example.app/api/probe/us-east","eu-central":"https://probe.example.app/api/probe/eu-central","ap-southeast":{"url":"https://probe.example.app/api/probe/ap-southeast","name":"Singapore"},"sao-paulo":{"url":"https://probe-sao.example.com/","name":"São Paulo"}}'
 ```
 
-A value is a URL, or `{ "url": …, "name": … }` to label it yourself. Nothing configured means every monitor runs from
+A value is a URL, `{ "url": …, "name": … }` to label it yourself, a list of URLs, or
+`{ "name": …, "private": true, "instances": [ … ] }` for several probe instances in one region. Nothing configured means every monitor runs from
 `auto`, the scheduler's own location, exactly as before. Regions show up in the dashboard and in `GET /api/regions`.
 
 ## Develop

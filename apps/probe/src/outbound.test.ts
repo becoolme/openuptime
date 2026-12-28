@@ -128,15 +128,67 @@ describe("outbound probe runner", () => {
     }
   });
 
-  it("stops polling when the probe token is rejected", async () => {
-    const fetchImpl = vi.fn(async () => new Response('{"error":"invalid"}', { status: 401 })) as unknown as typeof fetch;
+  it("slows down while the probe token is rejected and recovers once it is accepted", async () => {
+    let refuse = 3;
+    const fetchImpl = vi.fn(async () => refuse-- > 0
+      ? new Response('{"error":"invalid"}', { status: 403 })
+      : new Response('{"jobs":[]}', { status: 200 })) as unknown as typeof fetch;
     const logs: string[] = [];
     const logger = { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m), error: (m: string) => logs.push(m) } as never;
-    const probe = new OutboundProbe({ apiUrl: "https://api.example", token, concurrency: 1, pollMs: 5, fetchImpl, log: logger });
-    await probe.start();
-    expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(logs.join("\n")).toContain("polling stopped");
-    expect(logs.join("\n")).not.toContain(token);
+    const probe = new OutboundProbe({ apiUrl: "https://api.example", token, concurrency: 1, pollMs: 5, rejectedMs: 60, fetchImpl, log: logger });
+    const at = Date.now();
+    const started = probe.start();
+    await vi.waitFor(() => expect(probe.rejected).toBe(true));
+    await vi.waitFor(() => expect(probe.rejected).toBe(false), { timeout: 3000 });
+    expect(Date.now() - at).toBeGreaterThanOrEqual(150);
+    probe.stop();
+    await started;
+    // said once per change, not once per attempt
+    expect(logs).toEqual(["outbound probe token was rejected; trying again later", "outbound probe token was accepted again"]);
+  });
+
+  it("keeps reporting that it is alive while every slot is in use", async () => {
+    const jobs = [{ id: "long", region: "office", payload: payload(), leaseToken: "lease" }, { id: "next", region: "office", payload: payload(), leaseToken: "lease" }];
+    const coordinator = fakeCoordinator(jobs);
+    let finish = () => {};
+    const run = vi.fn(() => new Promise<CheckOutcome>((resolve) => { finish = () => resolve(okOutcome()); }));
+    const probe = new OutboundProbe({ apiUrl: "https://api.example", token, concurrency: 1, pollMs: 5, heartbeatMs: 20, fetchImpl: coordinator.fetchImpl, runCheckImpl: run, log: silent });
+    const limits = () => (coordinator.fetchImpl as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(([url]) => String(url).endsWith("/claim")).map(([, init]) => JSON.parse(init.body).limit);
+    const started = probe.start();
+    await vi.waitFor(() => expect(limits().filter((n) => n === 0).length).toBeGreaterThanOrEqual(2));
+    expect(coordinator.claimed).toEqual(["long"]);
+    finish();
+    await vi.waitFor(() => expect(coordinator.claimed).toEqual(["long", "next"]));
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    finish();
+    probe.stop();
+    await started;
+    expect(coordinator.submitted).toHaveLength(2);
+  });
+
+  it("sends a result again after a lost answer or a server error, but not after a refusal", async () => {
+    const answers: Record<string, (() => Response)[]> = {
+      lost: [() => { throw new TypeError("fetch failed"); }, () => new Response('{"code":"duplicate_result"}', { status: 409 })],
+      flaky: [() => new Response("", { status: 503 }), () => new Response("{}", { status: 200 })],
+      stale: [() => new Response('{"code":"stale_lease"}', { status: 409 })],
+    };
+    const tries: Record<string, number> = { lost: 0, flaky: 0, stale: 0 };
+    let queued = Object.keys(answers).map((id) => ({ id, region: "office", payload: payload(), leaseToken: "lease" }));
+    const warnings: unknown[] = [];
+    const fetchImpl = vi.fn(async (input: RequestInfo | URL) => {
+      const id = /jobs\/([^/]+)\/result$/.exec(String(input))?.[1];
+      if (id) return answers[id][tries[id]++]();
+      const jobs = queued;
+      queued = [];
+      return new Response(JSON.stringify({ jobs }), { status: 200 });
+    }) as unknown as typeof fetch;
+    const probe = new OutboundProbe({
+      apiUrl: "https://api.example", token, concurrency: 3, pollMs: 5, fetchImpl, runCheckImpl: async () => okOutcome(),
+      log: { info() {}, error() {}, warn: (_m: string, o: unknown) => warnings.push(o) } as never,
+    });
+    await probe.runUntilIdle();
+    expect(tries).toEqual({ lost: 2, flaky: 2, stale: 1 });
+    expect(warnings).toEqual([{ jobId: "stale", status: 409 }]);
   });
 
   it("redacts thrown errors and never logs or submits credentials", async () => {

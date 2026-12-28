@@ -39,7 +39,7 @@ const outbound = outboundToken && outboundUrl && !outboundProblem
   ? new OutboundProbe({ apiUrl: outboundUrl, token: outboundToken, concurrency, pollMs: OUTBOUND_POLL_MS_DEFAULT, policy, log })
   : null;
 
-const server = createProbeServer({ secret, region, outbound: Boolean(outbound) });
+const server = createProbeServer({ secret, region, outbound: outbound ? () => outbound.rejected ? "rejected" : "active" : undefined });
 server.listen(port, host, () => log.info("probe listening", { host, port: (server.address() as AddressInfo).port, region: region ?? null, outbound: Boolean(outbound) }));
 
 if (outboundProblem) log.error(outboundProblem);

@@ -3,10 +3,13 @@ import type { EnrolledProbe } from "@openuptime/repo";
 
 /** A probe that has not called claim within this window is shown as disconnected and receives no new private jobs. */
 export const PROBE_CONNECTED_MS = 15_000;
-/** How long the coordinator waits for a connected probe's result beyond the check's own timeout. */
+/** How long a probe has beyond the check's own timeout, counted from the claim, to submit its result. */
 export const PROBE_JOB_GRACE_MS = 8_000;
-/** How often the coordinator checks the database for a completed job. */
+/** How long a job may wait for a free slot on a connected probe; longer than the longest check, so a full round can finish. */
+export const PROBE_QUEUE_WAIT_MS = 35_000;
+/** How often the coordinator checks the database for a completed job: quickly at first, then less often. */
 export const PROBE_WAIT_POLL_MS = 100;
+export const PROBE_WAIT_POLL_MAX_MS = 500;
 /** Default and maximum jobs handed to one claim call; the probe enforces its own concurrency bound too. */
 export const PROBE_CLAIM_DEFAULT = 4;
 export const PROBE_CLAIM_MAX = 20;
@@ -28,19 +31,6 @@ export function enrolledProbeView(probe: EnrolledProbe, now = Date.now()) {
     lastSeenAt: probe.lastSeenAt, lastClaimAt: probe.lastClaimAt, lastResultAt: probe.lastResultAt,
     lastError: probe.lastError, createdAt: probe.createdAt, rotatedAt: probe.rotatedAt, revokedAt: probe.revokedAt,
   };
-}
-
-/** Removes URLs, endpoint addresses and control characters from an operator-visible probe error. */
-export function redactProbeText(value: string): string {
-  return value
-    .replace(/https?:\/\/[^\s"'<>]+/gi, "[target]")
-    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d+)?\b/g, "[target]")
-    .replace(/\[[0-9a-f:]{2,}\](?::\d+)?/gi, "[target]")
-    .replace(/\blocalhost(?::\d+)?\b/gi, "[target]")
-    .replace(/[\u0000-\u001f\u007f]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 240);
 }
 
 /** The check fields a probe needs; mirrors the synchronous probe body so both run the same checker. */

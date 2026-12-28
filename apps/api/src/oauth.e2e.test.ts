@@ -112,6 +112,8 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
     const ro = await authorize("mcp:read", homeGrant);
     const roHeaders = { authorization: `Bearer ${ro.access_token}`, ...json(1) };
     expect((await req("/api/monitors", { headers: roHeaders })).status).toBe(200);
+    expect((await req("/api/monitor-templates", { headers: roHeaders })).status).toBe(200);
+    expect((await req("/api/monitor-templates/spring-boot-actuator-health/draft", { method: "POST", headers: roHeaders, body: JSON.stringify({ inputs: { healthUrl: "https://api.example.com/actuator/health" } }) })).status).toBe(200);
     expect((await req("/api/monitors", { method: "POST", headers: roHeaders, body: JSON.stringify({ name: "x", target: "https://example.com" }) })).status).toBe(403);
 
     const first = ((await (await req("/api/auth/organization/list", { headers: { cookie } })).json()) as { id: string }[])[0].id;

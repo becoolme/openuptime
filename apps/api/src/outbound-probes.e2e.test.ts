@@ -37,6 +37,7 @@ describe.skipIf(!url)("outbound private probes", () => {
       hits.set(path, (hits.get(path) ?? 0) + 1);
       if (path === "/fail") { res.statusCode = 503; res.end("down"); return; }
       if (path === "/echo-auth") { res.statusCode = 500; res.end(`upstream saw ${req.headers.authorization ?? ""}`); return; }
+      if (path === "/hang") { setTimeout(() => res.end("late"), 3000).unref(); return; }
       if (path === "/slow") {
         slowActive++;
         slowPeak = Math.max(slowPeak, slowActive);
@@ -142,7 +143,7 @@ describe.skipIf(!url)("outbound private probes", () => {
     const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 2, pollMs: 30, log: silent });
     const started = runner.start();
     try {
-      await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+      await waitFor(async () => (await call("GET", "/probes")).body.enrolled.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
 
       const httpCheck = await call("POST", `/monitors/${httpMonitor.body.id}/check`);
       expect(httpCheck.status).toBe(200);
@@ -173,7 +174,7 @@ describe.skipIf(!url)("outbound private probes", () => {
       runner.stop();
       await started;
       await admin.repo.touchEnrolledProbe(probeId, { at: new Date(Date.now() - 60_000), capabilities: [], version: "" });
-      await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "disconnected");
+      await waitFor(async () => (await call("GET", "/probes")).body.enrolled.find((p: { id: string }) => p.id === probeId)?.connection === "disconnected");
       const before = hits.get("/ok") ?? 0;
       const offline = await call("POST", `/monitors/${httpMonitor.body.id}/check`);
       expect(offline.status).toBe(502);
@@ -186,7 +187,7 @@ describe.skipIf(!url)("outbound private probes", () => {
       const restarted = new OutboundProbe({ apiUrl: origin, token, concurrency: 2, pollMs: 30, log: silent });
       const again = restarted.start();
       try {
-        await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+        await waitFor(async () => (await call("GET", "/probes")).body.enrolled.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
         expect((await call("POST", `/monitors/${httpMonitor.body.id}/check`)).status).toBe(200);
         const reconnected = await call("GET", `/monitors/${httpMonitor.body.id}`);
         expect(reconnected.body.results).toHaveLength(2);
@@ -311,7 +312,7 @@ describe.skipIf(!url)("outbound private probes", () => {
     const runner = new OutboundProbe({ apiUrl: origin, token: tokenB, concurrency: 1, pollMs: 20, policy, log: silent });
     const started = runner.start();
     try {
-      await waitFor(async () => (await otherCall("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeBId)?.connection === "connected");
+      await waitFor(async () => (await otherCall("GET", "/probes")).body.enrolled.find((p: { id: string }) => p.id === probeBId)?.connection === "connected");
       const tcpMonitor = await otherCall("POST", "/monitors", { name: "Denied tcp", type: "tcp", target: `127.0.0.1:${tcpPort}`, regions: [regionB] });
       expect(tcpMonitor.status).toBe(201);
       await park(tcpMonitor.body.id);
@@ -356,10 +357,10 @@ describe.skipIf(!url)("outbound private probes", () => {
     expect((await submit(token, job2.id, secondLease.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 5 })).status).toBe(200);
     expect((await submit(token, job2.id, secondLease.jobs[0].leaseToken, { ok: true })).status).toBe(409);
 
-    const job3 = await makeJob(new Date(Date.now() + 800));
+    const job3 = await makeJob(new Date(Date.now() + 30_000));
     const third = await (await claim(token, { limit: 1, leaseSec: 5 })).json() as { jobs: { id: string; leaseToken: string }[] };
     expect(third.jobs[0].id).toBe(job3.id);
-    await new Promise((r) => setTimeout(r, 900));
+    await admin.query("update probe_job set expires_at = now() - interval '1 second' where id = $1", [job3.id]);
     const expired = await submit(token, job3.id, third.jobs[0].leaseToken, { ok: true });
     expect(expired.status).toBe(410);
     expect(await expired.json()).toMatchObject({ code: "job_expired" });
@@ -408,6 +409,111 @@ describe.skipIf(!url)("outbound private probes", () => {
     expect((await submit(newToken, jobAfter.id, claimed.jobs[0].leaseToken, { ok: true, statusCode: 200, latencyMs: 2 })).status).toBe(200);
   });
 
+  it("accepts the same region name in another project and another workspace, but not twice in one project", async () => {
+    const a = await signUp();
+    const b = await signUp();
+    const region = "shared-name";
+    const first = await a.call("POST", "/probes", { name: "A", region });
+    expect(first.status).toBe(201);
+    expect((await a.call("POST", "/probes", { name: "Again", region })).body.code).toBe("region_in_use");
+    expect((await b.call("POST", "/probes", { name: "B", region })).status).toBe(201);
+    const other = (await a.call("POST", "/projects", { name: "Second" })).body.id as string;
+    expect((await a.call("POST", "/probes", { name: "A2", region }, { "x-project-id": other })).status).toBe(201);
+    // each project resolves the name to its own probe
+    const mine = (await a.call("GET", "/probes")).body;
+    expect(mine.enrolled.map((p: { id: string }) => p.id)).toEqual([first.body.probe.id]);
+    expect(mine.canManage).toBe(true);
+    const all = (await a.call("GET", "/probes", undefined, { "x-project-id": "all" })).body;
+    expect(all.enrolled).toHaveLength(2);
+    expect(all.canManage).toBe(false);
+  });
+
+  it("starts a check's own time when it is claimed, and never extends it on a later claim", async () => {
+    const { call, orgId, projectId } = await signUp();
+    const enrolled = await call("POST", "/probes", { name: "Clock", region: "clock" });
+    const token = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+    const job = await admin.repo.createProbeJob({ probeId, organizationId: orgId, projectId, monitorId: null, region: "clock", payload: payload({ timeoutMs: 20_000 }), expiresAt: new Date(Date.now() + 5000) });
+    const before = Date.now();
+    expect((await (await claim(token, { limit: 1, leaseSec: 1 })).json() as { jobs: unknown[] }).jobs).toHaveLength(1);
+    const claimed = (await admin.repo.probeJob(job.id))!.expiresAt.getTime();
+    expect(claimed).toBeGreaterThanOrEqual(before + 27_000);
+    await new Promise((r) => setTimeout(r, 1100));
+    expect((await (await claim(token, { limit: 1, leaseSec: 1 })).json() as { jobs: unknown[] }).jobs).toHaveLength(1);
+    expect((await admin.repo.probeJob(job.id))!.expiresAt.getTime()).toBe(claimed);
+  });
+
+  it("keeps a full probe connected through claims that take no work", async () => {
+    const { call, orgId, projectId } = await signUp();
+    const enrolled = await call("POST", "/probes", { name: "Full", region: "full" });
+    const token = enrolled.body.token as string;
+    const probeId = enrolled.body.probe.id as string;
+    const job = await admin.repo.createProbeJob({ probeId, organizationId: orgId, projectId, monitorId: null, region: "full", payload: payload(), expiresAt: new Date(Date.now() + 30_000) });
+    const beat = await claim(token, { limit: 0, capabilities: ["outbound-probe-v1"], version: "0.1.0" });
+    expect(await beat.json()).toEqual({ jobs: [] });
+    expect((await admin.repo.probeJob(job.id))?.state).toBe("pending");
+    expect((await call("GET", "/probes")).body.enrolled[0]).toMatchObject({ connection: "connected", lastClaimAt: null, version: "0.1.0" });
+  });
+
+  it("does not queue a check the probe is too old to understand", async () => {
+    const { call } = await signUp();
+    const enrolled = await call("POST", "/probes", { name: "Old", region: "old" });
+    const monitor = await call("POST", "/monitors", { name: "Pattern", type: "http", target: `${httpBase}/old`, keyword: "o+k", keywordMode: "matches", regions: ["old"] });
+    expect(monitor.status).toBe(201);
+    await park(monitor.body.id);
+    await claim(enrolled.body.token, { limit: 0, capabilities: ["outbound-probe-v1"], version: "0.0.1" });
+    const refused = await call("POST", `/monitors/${monitor.body.id}/check`);
+    expect(refused.status).toBe(502);
+    expect(refused.body.code).toBe("probe_unreachable");
+    const queued = await admin.query("select id from probe_job where probe_id = $1", [enrolled.body.probe.id]);
+    expect(queued).toHaveLength(0);
+  });
+
+  it("records every one of several checks that time out together on a probe with one slot", async () => {
+    const { call, orgId } = await signUp();
+    const enrolled = await call("POST", "/probes", { name: "Narrow", region: "narrow" });
+    const runner = new OutboundProbe({ apiUrl: origin, token: enrolled.body.token, concurrency: 1, pollMs: 20, heartbeatMs: 100, log: silent });
+    const started = runner.start();
+    try {
+      await waitFor(async () => (await call("GET", "/probes")).body.enrolled[0]?.connection === "connected");
+      const made = await call("POST", "/monitors", { name: "Hang", type: "http", target: `${httpBase}/hang`, timeoutMs: 1000, regions: ["narrow"] });
+      expect(made.status).toBe(201);
+      await park(made.body.id);
+      const stored = (await admin.repo.getMonitor(orgId, made.body.id, null))!;
+      const runs = await Promise.all(Array.from({ length: 6 }, () => measure(stored, admin.repo)));
+      for (const run of runs) {
+        expect(run.out.inconclusive).toBeFalsy();
+        expect(run.results).toEqual([expect.objectContaining({ region: "narrow", ok: false })]);
+      }
+    } finally {
+      runner.stop();
+      await started;
+    }
+  }, 60_000);
+
+  it("does not let HTTP or TCP monitors reach private targets through a deployment's private region", async () => {
+    const { call } = await signUp();
+    const before = { ...env };
+    Object.assign(env, { ALLOW_PRIVATE_TARGETS: "", PROBE_REGIONS: JSON.stringify({ "ops-net": { url: "http://127.0.0.1:9/", private: true } }), PROBE_SECRET: "fixture-only" });
+    try {
+      for (const v of [{ type: "http", target: `${httpBase}/ok` }, { type: "tcp", target: `127.0.0.1:${tcpPort}` }]) {
+        const res = await call("POST", "/monitors", { name: "Reach in", regions: ["ops-net"], ...v });
+        expect(res.status).toBe(400);
+        expect(JSON.stringify(res.body)).toMatch(/private|allowed|internal/i);
+      }
+      // the project's own probe is the place for such a target
+      expect((await call("POST", "/probes", { name: "Own", region: "own-net" })).status).toBe(201);
+      const own = await call("POST", "/monitors", { name: "Own", type: "http", target: `${httpBase}/ok`, regions: ["own-net"] });
+      expect(own.status).toBe(201);
+      await park(own.body.id);
+    } finally {
+      for (const k of Object.keys(env)) if (!(k in before)) delete env[k];
+      Object.assign(env, before);
+      configureProbes({});
+      configureNetGuard({ ALLOW_PRIVATE_TARGETS: "true" });
+    }
+  });
+
   it("redacts credentials from results, incidents and finished jobs", async () => {
     const { call, orgId } = await signUp();
     const suffix = Math.random().toString(36).slice(2, 8);
@@ -424,7 +530,7 @@ describe.skipIf(!url)("outbound private probes", () => {
     const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 1, pollMs: 20, log: silent });
     const started = runner.start();
     try {
-      await waitFor(async () => (await call("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
+      await waitFor(async () => (await call("GET", "/probes")).body.enrolled.find((p: { id: string }) => p.id === probeId)?.connection === "connected");
       expect((await call("POST", `/monitors/${monitor.body.id}/check`)).status).toBe(200);
     } finally {
       runner.stop();
