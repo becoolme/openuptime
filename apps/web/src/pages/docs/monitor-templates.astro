@@ -11,7 +11,7 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
   <div lang="en">
     <h1>Monitor templates</h1>
     <p class="lede">Start with a ready-to-edit check for a common service, then change the target, credentials and thresholds before saving anything.</p>
-    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="Search templates" data-aria-zh="搜索模板" placeholder="Search templates" autocomplete="off" /></div>
+    <label class="tpl-search"><span class="tpl-sr">Search templates</span><input class="tpl-input" type="search" placeholder="Search templates" autocomplete="off" /></label>
     <div class="tpl-grid">
       {templateDocuments.map((template) => (
         <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
@@ -70,7 +70,7 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
   <div lang="zh-CN">
     <h1>监控模板</h1>
     <p class="lede">从可直接编辑的常见服务检查开始，在保存前修改目标、凭据和阈值。</p>
-    <div class="tpl-search"><input class="tpl-input" type="search" aria-label="Search templates" data-aria-zh="搜索模板" placeholder="搜索模板" autocomplete="off" /></div>
+    <label class="tpl-search"><span class="tpl-sr">搜索模板</span><input class="tpl-input" type="search" placeholder="搜索模板" autocomplete="off" /></label>
     <div class="tpl-grid">
       {templateDocuments.map((template) => (
         <article class="tpl-card" data-template-id={template.id} data-search={searchText(template)}>
@@ -156,7 +156,8 @@ const typeLabel = (template: TemplateDocument) => String(template.monitor.type ?
 </script>
 
 <style is:global>
-  .doc .tpl-search { margin: 0 0 14px; }
+  .doc .tpl-search { display: block; position: relative; margin: 0 0 14px; }
+  .doc .tpl-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .doc .tpl-search input { width: 100%; box-sizing: border-box; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: 16px var(--sans); padding: 10px 12px; outline: none; }
   .doc .tpl-search input:focus { border-color: var(--accent); }
   .doc .tpl-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 0 0 16px; }
