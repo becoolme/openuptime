@@ -1,5 +1,6 @@
 import { SkeletonRows } from "@openuptime/ui/skeleton";
 import MonitorImport from "./MonitorImport";
+import MonitorInventory from "./MonitorInventory";
 import MonitorTemplates from "./MonitorTemplates";
 import { monitorState } from "../lib/domain-expiry";
 import Select from "@openuptime/ui/select";
@@ -199,6 +200,7 @@ export default function Monitors() {
   const [draft, setDraft] = useState<MonitorTemplateDraft | null>(null);
   const [templatesOpen, setTemplatesOpen] = useState(false);
   const [importText, setImportText] = useState<string | null>(null);
+  const [inventoryOpen, setInventoryOpen] = useState(false);
   const [tab, setTab] = useState<"all" | "up" | "down" | "paused">("all");
   const [q, setQ] = useState("");
   const [tag, setTag] = useState("");
@@ -294,12 +296,14 @@ export default function Monitors() {
         description={items === null ? <i className="sk" style={{ width: 180, height: 14, marginTop: 4 }} aria-label={t("Loading…")} /> : down.length ? `${down.length} ${t(down.some((m) => m.type === "domain") ? "checks need attention" : "down right now")}` : all.length ? t("Everything is up.") : t("Nothing is being watched yet.")}
         actions={!everything && <>
           <input id="mon-import" type="file" accept="application/json,.json" hidden onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) importFile(f); }} />
+          <button className="btn" onClick={() => setInventoryOpen(true)}>{t("Inventories")}</button>
           <button className="btn" onClick={() => document.getElementById("mon-import")?.click()}>{t("Import")}</button>
           <button className="btn" onClick={() => setTemplatesOpen(true)}>{t("Templates")}</button>
           {all.length > 0 && <a className="btn" href="/api/monitors/export" download="openuptime-monitors.json">{t("Export")}</a>}
           <button className="btn primary" onClick={() => setOpen(true)}>{t("+ New monitor")}</button>
         </>} />
       {importText !== null && <MonitorImport raw={importText} onClose={() => setImportText(null)} onImported={() => { load(); window.dispatchEvent(new Event("ou:changed")); }} />}
+      {inventoryOpen && <MonitorInventory onClose={() => setInventoryOpen(false)} onImported={() => { load(); window.dispatchEvent(new Event("ou:changed")); }} />}
       {templatesOpen && !everything && <MonitorTemplates initialSearch={window.location.search} onClose={closeTemplates} onDraft={(next) => { setDraft(next); closeTemplates(); setOpen(true); }} />}
       {everything && <p className="muted" style={{ marginTop: -10, marginBottom: 16 }}>{t("Read-only overview. Choose a project to make changes.")}</p>}
       {everything && <ProjectStrip rows={overview} />}

@@ -18,6 +18,7 @@ import { probeJobs } from "./routes/probe-jobs";
 import { incidents } from "./routes/incidents";
 import { maintenance } from "./routes/maintenance";
 import { monitors } from "./routes/monitors";
+import { inventories } from "./routes/inventories";
 import { monitorTemplates } from "./routes/monitor-templates";
 import { projects } from "./routes/projects";
 import { publicStatus, statusPages } from "./routes/status";
@@ -355,6 +356,8 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
     });
   }
   authed.route("/projects", projects);
+  // inventories live under /monitors/inventories and must match before /monitors/:id
+  authed.route("/monitors/inventories", inventories);
   authed.route("/monitors", monitors);
   authed.route("/monitor-templates", monitorTemplates);
   authed.route("/incidents", incidents);

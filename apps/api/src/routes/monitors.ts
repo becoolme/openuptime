@@ -33,17 +33,19 @@ const bulkBody = z.object({
 });
 
 const IMPORT_MAX = 500;
-const sourceSchema = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._:-]+$/);
+export const sourceSchema = z.string().trim().min(1).max(80).regex(/^[a-zA-Z0-9._:-]+$/);
 export const monitorImportSchema = z.object({
   source: sourceSchema.optional().describe("Stable source namespace, such as uptime-kuma:production. Reuse it on retries; defaults to the format (json, uptimerobot or uptime-kuma). Per-row source takes precedence."),
   format: z.enum(IMPORT_FORMATS).optional().describe("Shape of the records: json (OpenUptime fields), uptimerobot (monitors from the UptimeRobot v2 getMonitors answer) or uptime-kuma (monitorList of an Uptime Kuma 1.x backup). Detected from the records when omitted. Source monitor ids are kept as sourceId; settings without an equivalent are reported per row."),
   destination: z.object({ organizationId: z.string(), projectId: z.string().uuid() }).optional().describe("Optional on preview. For import_monitors, pass the destination returned by the preview: the import is then refused if the active workspace or project changed. Without it the monitors go to the active project."),
   monitors: z.array(z.record(z.string(), z.unknown())).min(1).max(IMPORT_MAX).describe("Monitor records. Give each a stable sourceId (or id). Source IDs ignore surrounding whitespace. Missing ids use a hash of type, name and target. Repeated identities are skipped, never overwritten."),
 });
-const FIELD_KEYS = Object.keys(fields);
+export const FIELD_KEYS = Object.keys(fields);
+/** Keys accepted from other tools or carrying import metadata rather than monitor fields. */
+export const IMPORT_ALIASES = new Set(["outboundOnly", "source", "sourceId", "id", "friendly_name", "friendlyName", "url", "hostname", "host", "port", "interval", "keyword_value", "expectedKeyword", "accepted_statuscodes"]);
 
 /** Accepts our own export plus the common spellings of other tools (UptimeRobot, Uptime Kuma, UptimeFlare style). */
-function normaliseImport(raw: unknown): unknown {
+export function normaliseImport(raw: unknown): unknown {
   if (!raw || typeof raw !== "object") return raw;
   const r = { ...(raw as Record<string, unknown>) };
   r.name ??= r.friendly_name ?? r.friendlyName ?? r.id;
@@ -75,8 +77,8 @@ const PING_UNAVAILABLE = "This server cannot send ping (ICMP), so a ping monitor
 const DNS_DEFAULTS = { dnsRecordType: "A", dnsExpectedValue: null, dnsMatchMode: "exact" } as const;
 
 /** Every step URL is held to the same target rules as the monitor's own; placeholders cannot reach the host. */
-async function flowTargetProblem(c: Context<AppEnv>, type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[], projectId = c.get("projectId")) {
-  if (!flow || await usesOnlyPrivateRegions(c.get("repo"), type, regions, c.get("orgId"), projectId)) return null;
+export async function flowStepsProblem(flow: { steps: { url: string }[] } | null | undefined) {
+  if (!flow) return null;
   for (const [i, s] of flow.steps.entries()) {
     const error = await targetProblem("http", fillBlank(s.url));
     if (error) return `Step ${i + 1}: ${error}`;
@@ -84,7 +86,13 @@ async function flowTargetProblem(c: Context<AppEnv>, type: string, flow: { steps
   return null;
 }
 
-const newMonitor = (v: MonitorCreateInput) => ({
+/** As flowStepsProblem, unless the monitor runs only on private probes, where the steps need not be public. */
+async function flowTargetProblem(c: Context<AppEnv>, type: string, flow: { steps: { url: string }[] } | null | undefined, regions: string[], projectId = c.get("projectId")) {
+  if (!flow || await usesOnlyPrivateRegions(c.get("repo"), type, regions, c.get("orgId"), projectId)) return null;
+  return flowStepsProblem(flow);
+}
+
+export const newMonitor = (v: MonitorCreateInput) => ({
   ...v,
   ...(v.type !== "dns" ? DNS_DEFAULTS : {}),
   heartbeatToken: v.type === "heartbeat" ? crypto.randomUUID().replace(/-/g, "") : null,
@@ -244,7 +252,7 @@ const shown = async <T extends { headers?: Record<string, string> | null; reques
 };
 
 /** Source fields that look like credentials: a record carrying one is refused rather than imported without its authentication. */
-const CREDENTIAL_KEY = /auth|user|pass|secret|token|cred|bearer|oauth/i;
+export const CREDENTIAL_KEY = /auth|user|pass|secret|token|cred|bearer|oauth/i;
 
 /** Preview and execution share normalization and validation; only execution writes monitor rows. */
 async function importMonitors(c: Context<AppEnv>, preview: boolean) {
@@ -264,6 +272,12 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   const format: ImportFormat = askedFormat.data ?? detectFormat(envelope, list);
   const defaultSource = sourceSchema.safeParse(envelope.source ?? format);
   if (!defaultSource.success) return c.json({ error: "Invalid source namespace" }, 400);
+  const inventorySources = new Set(await c.get("repo").inventorySources(c.get("orgId"), c.get("projectId")));
+  // only when a row would actually use it: rows that name their own source are judged one by one below
+  const usesDefault = format !== "json" || list.some((item) => !item || typeof item !== "object" || (item as Record<string, unknown>).source == null);
+  if (usesDefault && inventorySources.has(defaultSource.data)) {
+    return c.json({ error: "This source namespace belongs to an inventory connection; choose another source", code: "inventory_source_reserved" }, 409);
+  }
   type Row = { index: number; name: string | null; source?: string; sourceId?: string; status: string; monitorId?: string | null; error?: string; warnings: string[]; type?: string; intervalSec?: number; regions?: string[] };
   const report: Row[] = [];
   const candidates: { row: Row; value: MonitorCreateInput; source: string; sourceId: string }[] = [];
@@ -272,7 +286,7 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   const reserved = new Set(enrollments.map((p) => p.region));
   const enrolledRegions = new Map(enrollments
     .filter((p) => !p.revokedAt && !isRegionConfigured(p.region)).map((p) => [p.region, p] as const));
-  const aliases = new Set(["outboundOnly", "source", "sourceId", "id", "friendly_name", "friendlyName", "url", "hostname", "host", "port", "interval", "keyword_value", "expectedKeyword", "accepted_statuscodes"]);
+  const aliases = IMPORT_ALIASES;
   const lookups = new Map<string, Promise<string | null>>();
   for (const [index, original] of list.entries()) {
     // another tool's record becomes ours first; what did not carry over is reported on the row
@@ -300,6 +314,7 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
     if (invalid) { row.error = invalid; continue; }
     const source = sourceSchema.safeParse(r.source ?? defaultSource.data);
     if (!source.success) { row.error = "Invalid source namespace"; continue; }
+    if (inventorySources.has(source.data)) { row.error = "This source namespace belongs to an inventory connection"; continue; }
     const unknown = Object.keys(r).filter((k) => !FIELD_KEYS.includes(k) && !aliases.has(k));
     if (unknown.length) row.warnings.push(`Unsupported fields: ${unknown.sort().join(", ")}`);
     // Never turn a secret placeholder or unsupported authentication into an unauthenticated monitor.
@@ -361,6 +376,7 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   const repo = c.get("repo");
   const auto = candidates.length ? await repo.autoEnabledChannelIds(c.get("orgId"), c.get("projectId")) : [];
   const batch = await repo.importMonitors(c.get("orgId"), c.get("projectId"), candidates.map(({ value, source, sourceId }) => ({ source, sourceId, input: newMonitor({ ...value, channelIds: auto }) })), { preview, maxActive: plan?.maxActiveMonitors ?? null });
+  if (batch.reservedSource) return c.json({ error: "This source namespace belongs to an inventory connection; choose another source", code: "inventory_source_reserved" }, 409);
   batch.rows.forEach((r, i) => {
     const { existing, ...rest } = r;
     Object.assign(candidates[i].row, rest);
