@@ -77,7 +77,7 @@ async function readDocument(c: Context<AppEnv>, inventory: MonitorInventory, att
   } catch (e) {
     const message = inventoryFailureMessage(e);
     const documentError = e instanceof InventoryDocumentError;
-    await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, fetched: false, error: message });
+    await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, expectedUpdatedAt: inventory.updatedAt, fetched: false, error: message });
     return {
       response: c.json({ error: message, code: documentError ? e.code : "inventory_fetch_failed" }, documentError ? 400 : 502),
     };
@@ -161,6 +161,10 @@ export const inventories = new Hono<AppEnv>()
     if (v.url !== undefined) {
       const urlProblem = await inventoryUrlProblem(v.url);
       if (urlProblem) return c.json({ error: urlProblem, code: "inventory_url_not_allowed" }, 400);
+      if (new URL(v.url).origin !== new URL(stored.url).origin && Object.keys(stored.headers).length
+        && (v.headers === undefined || Object.values(v.headers).includes(MASK))) {
+        return c.json({ error: "Clear or replace headers when moving an inventory to another origin", code: "inventory_headers_required" }, 400);
+      }
     }
     const refreshEnabled = v.refreshEnabled ?? stored.refreshEnabled;
     const refreshIntervalSec = v.refreshIntervalSec ?? stored.refreshIntervalSec;
@@ -176,8 +180,8 @@ export const inventories = new Hono<AppEnv>()
       ...(rest.refreshEnabled !== undefined ? { refreshEnabled: rest.refreshEnabled } : {}),
       ...(rest.refreshIntervalSec !== undefined ? { refreshIntervalSec: rest.refreshIntervalSec } : {}),
       nextRefreshAt,
-    });
-    if (!updated) return c.json({ error: "Not found" }, 404);
+    }, stored.updatedAt);
+    if (!updated) return c.json({ error: "The connection changed. Reload it and try again", code: "inventory_connection_changed" }, 409);
     return c.json(shown(updated));
   })
   .delete("/:id", requireManager, uuidParams, async (c) => {
@@ -198,7 +202,7 @@ export const inventories = new Hono<AppEnv>()
     if ("response" in read) return read.response;
     const plan = await c.get("entitlements").plan(c.get("orgId"));
     const { analysis, autoChannelIds } = await analyzeCurrent(c, inventory, read.entries, plan);
-    const updated = await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, fetched: true, error: null });
+    const updated = await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, expectedUpdatedAt: inventory.updatedAt, fetched: true, error: null });
     return c.json({
       inventory: shown(updated ?? inventory),
       destination: await destinationOf(c),
@@ -232,6 +236,7 @@ export const inventories = new Hono<AppEnv>()
       if (!("error" in candidate) && prepared.analysis.creates.length === 0 && prepared.analysis.updates.length === 0 && candidate.removals.length === 0) {
         const noOp = await c.get("repo").applyInventory(c.get("orgId"), c.get("projectId"), inventory.id, {
           source: inventory.source,
+          expectedUpdatedAt: inventory.updatedAt,
           expectedStateHash: prepared.analysis.stateHash,
           create: [],
           update: [],
@@ -261,6 +266,7 @@ export const inventories = new Hono<AppEnv>()
     if ("error" in derived) return c.json({ error: derived.error, code: "inventory_removal_not_missing" }, 400);
     let result = await c.get("repo").applyInventory(c.get("orgId"), c.get("projectId"), inventory.id, {
       source: inventory.source,
+      expectedUpdatedAt: inventory.updatedAt,
       expectedStateHash: prepared.analysis.stateHash,
       create: prepared.analysis.creates,
       update: prepared.analysis.updates,
@@ -277,6 +283,7 @@ export const inventories = new Hono<AppEnv>()
       if (!("error" in derived) && prepared.analysis.creates.length === 0 && prepared.analysis.updates.length === 0 && derived.removals.length === 0) {
         result = await c.get("repo").applyInventory(c.get("orgId"), c.get("projectId"), inventory.id, {
           source: inventory.source,
+          expectedUpdatedAt: inventory.updatedAt,
           expectedStateHash: prepared.analysis.stateHash,
           create: [],
           update: [],
@@ -295,12 +302,12 @@ export const inventories = new Hono<AppEnv>()
     }
     if (result.status === "conflict") {
       const message = `Service ID "${result.sourceId}" conflicts with an existing monitor`;
-      await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, fetched: true, error: message });
+      await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, expectedUpdatedAt: inventory.updatedAt, fetched: true, error: message });
       return c.json({ error: message, code: "inventory_identity_conflict" }, 409);
     }
     if (result.status === "limit") {
       const message = `The ${plan?.name} plan allows ${result.limit.max} active monitors`;
-      await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, fetched: true, error: message });
+      await c.get("repo").recordInventoryAttempt(c.get("orgId"), inventory.id, { at: attemptedAt, expectedUpdatedAt: inventory.updatedAt, fetched: true, error: message });
       return c.json({
         ...prepared.analysis.report,
         destination: await destinationOf(c),

@@ -677,7 +677,13 @@ export function createRepo(db: DbExecutor): Repo {
         // A read-only preview never writes or reserves ids. Executions take the same per-workspace cap lock as
         // single creates and resumes, so no path can raise the count past the cap under another; the unique index
         // remains a second safeguard against duplicate source identities.
-        if (!options.preview) await monitorCapLock(tx, orgId);
+        if (!options.preview) {
+          await monitorCapLock(tx, orgId);
+          const sources = [...new Set(inputs.map((r) => r.source))];
+          const [reserved] = await tx.select({ id: schema.monitorInventory.id }).from(schema.monitorInventory)
+            .where(and(eq(schema.monitorInventory.organizationId, orgId), eq(schema.monitorInventory.projectId, projectId), inArray(schema.monitorInventory.source, sources))).limit(1);
+          if (reserved) return { reservedSource: true, rows: [], limit: null };
+        }
         const existing = await tx.select({ id: schema.monitor.id, source: schema.monitor.importSource, sourceId: schema.monitor.importSourceId, name: schema.monitor.name, target: schema.monitor.target })
           .from(schema.monitor).where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId)));
         const seen = new Map(existing.map((r) => [r.id as string, { name: r.name, target: r.target }]));
@@ -765,18 +771,25 @@ export function createRepo(db: DbExecutor): Repo {
       return rows.map((r) => r.source);
     },
     async createInventory(orgId, projectId, input) {
-      const [row] = await db
-        .insert(schema.monitorInventory)
-        .values({ ...input, organizationId: orgId, projectId })
-        .onConflictDoNothing({ target: [schema.monitorInventory.organizationId, schema.monitorInventory.projectId, schema.monitorInventory.source] })
-        .returning();
-      return row ?? null;
+      return db.transaction(async (tx) => {
+        // Imports and inventory creation must reserve a source under the same lock.
+        await monitorCapLock(tx, orgId);
+        const [used] = await tx.select({ id: schema.monitor.id }).from(schema.monitor)
+          .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source))).limit(1);
+        if (used) return null;
+        const [row] = await tx.insert(schema.monitorInventory)
+          .values({ ...input, organizationId: orgId, projectId })
+          .onConflictDoNothing({ target: [schema.monitorInventory.organizationId, schema.monitorInventory.projectId, schema.monitorInventory.source] })
+          .returning();
+        return row ?? null;
+      });
     },
-    async updateInventory(orgId, id, scope, patch) {
-      const [row] = await db
-        .update(schema.monitorInventory)
-        .set({ ...patch, updatedAt: new Date() })
-        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId), inScope(scope, schema.monitorInventory.projectId)))
+    async updateInventory(orgId, id, scope, patch, expectedUpdatedAt) {
+      const t = schema.monitorInventory;
+      const [row] = await db.update(t)
+        .set({ ...patch, updatedAt: new Date(Math.max(Date.now(), expectedUpdatedAt.getTime() + 1)) })
+        .where(and(eq(t.id, id), eq(t.organizationId, orgId), inScope(scope, t.projectId),
+          sql`date_trunc('milliseconds', ${t.updatedAt}) = ${expectedUpdatedAt.toISOString()}::timestamptz`))
         .returning();
       return row ?? null;
     },
@@ -803,7 +816,9 @@ export function createRepo(db: DbExecutor): Repo {
       const [row] = await db
         .update(schema.monitorInventory)
         .set(set)
-        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId)))
+        .where(and(eq(schema.monitorInventory.id, id), eq(schema.monitorInventory.organizationId, orgId),
+          sql`date_trunc('milliseconds', ${schema.monitorInventory.updatedAt}) = ${attempt.expectedUpdatedAt.toISOString()}::timestamptz`,
+          or(isNull(schema.monitorInventory.lastAttemptAt), lte(schema.monitorInventory.lastAttemptAt, attempt.at))))
         .returning();
       return row ?? null;
     },
@@ -829,7 +844,11 @@ export function createRepo(db: DbExecutor): Repo {
             .where(and(eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId), eq(schema.monitor.importSource, input.source)))
             .for("update");
           const actualState = await input.stateHash(current);
-          if (actualState !== input.expectedStateHash) return { status: "stale", stateHash: actualState } as InventoryApplyResult;
+          const claim = input.refreshClaim;
+          if (inventory.source !== input.source || inventory.updatedAt.getTime() !== input.expectedUpdatedAt.getTime()
+            || (claim && (!inventory.refreshEnabled || inventory.nextRefreshAt?.getTime() !== claim.nextRefreshAt?.getTime()
+              || inventory.lastSyncedAt?.getTime() !== claim.lastSyncedAt?.getTime()))
+            || actualState !== input.expectedStateHash) return { status: "stale", stateHash: actualState } as InventoryApplyResult;
           const bySourceId = new Map(current.map((m) => [(m.importSourceId ?? "").trim(), m] as const));
           const byId = new Map(current.map((m) => [m.id, m] as const));
           for (const u of input.update) {

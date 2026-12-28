@@ -52,12 +52,17 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
     finally { setBusy(false); }
   }
 
+  function clearPreview(id: string) {
+    setPreviews((p) => { const next = { ...p }; delete next[id]; return next; });
+    setPicked((p) => { const next = { ...p }; delete next[id]; return next; });
+  }
+
   async function runPreview(inventory: Inventory) {
+    clearPreview(inventory.id);
     setError(""); setBusy(true);
     try {
       const result = await api.previewInventory(inventory.id);
       setPreviews((p) => ({ ...p, [inventory.id]: result }));
-      setPicked((p) => ({ ...p, [inventory.id]: [] }));
       replace(result.inventory);
     } catch (x) {
       setError(`${inventory.name}: ${(x as Error).message || t("Preview failed")}`);
@@ -72,19 +77,23 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
     try {
       const remove = picked[inventory.id] ?? [];
       await api.applyInventory(inventory.id, { destination: preview.destination, previewToken: preview.previewToken, ...(remove.length ? { remove } : {}) });
-      setPreviews((p) => { const next = { ...p }; delete next[inventory.id]; return next; });
+      clearPreview(inventory.id);
       await load();
       onImported();
     } catch (x) {
+      clearPreview(inventory.id);
       setError(`${inventory.name}: ${(x as Error).message || t("Apply failed")}`);
       await load();
     } finally { setBusy(false); }
   }
 
   async function updateRefresh(inventory: Inventory, patch: { refreshEnabled?: boolean; refreshIntervalSec?: number }) {
-    setError("");
-    try { replace(await api.updateInventory(inventory.id, patch)); }
-    catch (x) { setError((x as Error).message); }
+    setError(""); setBusy(true);
+    try {
+      replace(await api.updateInventory(inventory.id, patch));
+      clearPreview(inventory.id);
+    } catch (x) { setError((x as Error).message); }
+    finally { setBusy(false); }
   }
 
   const toggleRemoval = (inventoryId: string, sourceId: string, on: boolean) =>
@@ -99,14 +108,12 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
     }>
       <form className="card sect" onSubmit={create}>
         <h3>{t("New inventory connection")}</h3>
-        <p className="muted">{t("Connect a bounded HTTPS JSON list of HTTP services. Each entry needs a stable id; only fields present in the feed are managed.")}</p>
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
           <label className="fld">{t("Name")}<input className="in" maxLength={120} value={name} onChange={(e) => setName(e.target.value)} /></label>
           <label className="fld">{t("Source namespace")}<input className="in mono" maxLength={80} value={source} onChange={(e) => setSource(e.target.value)} /></label>
         </div>
         <label className="fld">{t("Inventory URL (HTTPS)")}<input className="in mono" maxLength={2048} value={url} placeholder="https://inventory.example.com/services.json" onChange={(e) => setUrl(e.target.value)} /></label>
         <label className="fld">{t("Headers (JSON object, optional)")}<textarea className="in mono" rows={2} value={headers} placeholder={'{"Authorization":"Bearer …"}'} onChange={(e) => setHeaders(e.target.value)} /></label>
-        <p className="muted">{t("Inventory headers are stored masked and are never copied to discovered monitors or sent to another origin after a redirect.")}</p>
         {formError && <p className="err" role="alert">{formError}</p>}
         <div><button className="btn primary" disabled={busy}>{busy ? t("Creating…") : t("Create connection")}</button></div>
       </form>
@@ -160,7 +167,7 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
                 </select>
               </label>
             )}
-            <span className="muted" style={{ fontSize: 12 }}>{t("Periodic refresh applies valid additions and managed fields; removals stay explicit.")}</span>
+            <span className="muted" style={{ fontSize: 12 }}>{t("Removals require confirmation.")}</span>
           </div>
 
           {preview && <div style={{ marginTop: 12 }}>
@@ -173,7 +180,7 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
                 <tbody>
                   {preview.additions.map((a) => <tr key={`add-${a.sourceId}`}><td>{a.name}<div className="muted mono" style={{ fontSize: 11 }}>{a.sourceId}</div></td><td>{t("Add")}</td><td><span className="mono">{a.target}</span>{a.warnings.map((w) => <div className="muted" key={w}>{t(w)}</div>)}</td></tr>)}
                   {preview.edits.map((e) => <tr key={`edit-${e.sourceId}`}><td>{e.name}<div className="muted mono" style={{ fontSize: 11 }}>{e.sourceId}</div></td><td>{t("Edit")}</td><td>{e.changes.map((c) => <div key={c.field}><span className="mono">{c.field}</span>: {valueText(c.from)} → {valueText(c.to)}</div>)}{e.warnings.map((w) => <div className="muted" key={w}>{t(w)}</div>)}</td></tr>)}
-                  {preview.missing.map((m) => <tr key={`miss-${m.sourceId}`}><td>{m.name}<div className="muted mono" style={{ fontSize: 11 }}>{m.sourceId}</div></td><td>{t("Missing")}</td><td>{m.target} <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}><input type="checkbox" checked={selected.includes(m.sourceId)} onChange={(e) => toggleRemoval(inv.id, m.sourceId, e.target.checked)} />{t("Remove")}</label></td></tr>)}
+                  {preview.missing.map((m) => <tr key={`miss-${m.sourceId}`}><td>{m.name}<div className="muted mono" style={{ fontSize: 11 }}>{m.sourceId}</div></td><td>{t("Missing")}</td><td>{m.target} <label style={{ display: "inline-flex", gap: 4, alignItems: "center" }}><input type="checkbox" disabled={busy} checked={selected.includes(m.sourceId)} onChange={(e) => toggleRemoval(inv.id, m.sourceId, e.target.checked)} />{t("Remove")}</label></td></tr>)}
                   {preview.conflicts.map((c) => <tr key={`conflict-${c.index}-${c.sourceId}`}><td>{c.name ?? c.sourceId}<div className="muted mono" style={{ fontSize: 11 }}>{c.sourceId}</div></td><td>{t("Conflict")}</td><td className="err">{c.error}</td></tr>)}
                   {preview.skipped.map((s) => <tr key={`skip-${s.index}`}><td>#{s.index + 1} {s.name ?? ""}{s.sourceId && <div className="muted mono" style={{ fontSize: 11 }}>{s.sourceId}</div>}</td><td>{t("skipped")}</td><td className="err">{s.error}</td></tr>)}
                 </tbody>
@@ -181,7 +188,7 @@ export default function MonitorInventory({ onClose, onImported }: { onClose: () 
             </div>
             <div style={{ marginTop: 8 }}>
               <button type="button" className="btn primary" disabled={applyDisabled} onClick={() => runApply(inv)}>{busy ? t("Applying…") : t("Apply changes")}</button>
-              {!preview.canApply && selected.length === 0 && <span className="muted"> {t("No changes to apply.")}</span>}
+              {!preview.additions.length && !preview.edits.length && selected.length === 0 && <span className="muted"> {t("No changes to apply.")}</span>}
             </div>
           </div>}
         </div>;

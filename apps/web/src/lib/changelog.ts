@@ -30,13 +30,13 @@ export interface ChangelogEntry {
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
     id: "json-monitor-inventories", date: "2026-12-27", edition: "community",
-    title: { en: "Sync monitors from a JSON inventory", zh: "从 JSON 清单同步监控项" },
-    summary: { en: "Connect a bounded HTTPS JSON inventory of HTTP services and preview changes before applying them.", zh: "连接有大小限制的 HTTPS HTTP 服务 JSON 清单，在应用前先预览变化。" },
+    title: { en: "Sync monitors from JSON inventories", zh: "从 JSON 清单同步监控项" },
+    summary: { en: "Preview changes to HTTP monitors from a JSON inventory over HTTPS.", zh: "通过 HTTPS 读取 JSON 清单，预览并应用 HTTP 监控项变更。" },
     points: [
-      { en: "A project manager gets a dedicated inventory connection: preview shows additions, edits, missing targets, conflicts and skipped rows before anything is applied.", zh: "项目管理员可以创建专属清单连接：应用前预览会列出新增、修改、缺失目标、冲突和跳过的行。" },
+      { en: "The preview lists additions, edits, missing targets, conflicts and skipped rows and expires when the connection or proposed changes differ.", zh: "预览列出新增、修改、缺失目标、冲突和跳过的行，连接或待应用的变更有调整时需重新预览。" },
       { en: "Stable service IDs preserve monitor history across renames, local fields and manually created monitors stay untouched, removals are explicit and applying the same inventory twice changes nothing.", zh: "稳定的服务 ID 在重命名后仍保留监控历史，本地字段和手动创建的监控项不受影响，移除需要明确确认，重复应用同一清单不会产生变化。" },
       { en: "Opt-in periodic refresh applies valid additions and managed fields only; a timeout, empty list or invalid document shows a readable reason, keeps the last successful sync and never pauses or deletes a monitor.", zh: "可选的定期刷新只应用有效的新增条目和清单管理的字段；超时、空列表或无效文档会显示可读原因、保留上次成功同步时间，且绝不会暂停或删除监控项。" },
-      { en: "Duplicate IDs, non-HTTPS or private destinations, unsafe redirects and invalid targets are refused, and inventory credentials are never forwarded to discovered targets.", zh: "重复 ID、非 HTTPS 或私有目标、不安全重定向和无效目标都会被拒绝，清单凭据绝不会转发给发现的监控目标。" },
+      { en: "Incomplete downloads and unsafe redirects are rejected, and changing origins requires clearing or replacing stored credentials.", zh: "系统会拒绝不完整的下载和不安全的重定向，跨源更换地址需清除或替换已保存的凭据。" },
     ],
     cloud: { en: "On the hosted service, plan limits for active monitors and check intervals are checked again when an inventory is applied and on periodic refresh.", zh: "在托管服务上，应用清单和定期刷新时会再次检查套餐的活跃监控项和检测间隔限制。" },
     link: { href: "/docs/inventories", label: { en: "Read the inventory docs", zh: "阅读清单同步文档" } },

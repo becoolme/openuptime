@@ -72,6 +72,7 @@ export function inventoryHeadersProblem(headers: Record<string, string>): string
   for (const [name, value] of entries) {
     if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(name)) return `Invalid header name: ${clean(name)}`;
     if (/[\r\n]/.test(value)) return `Header ${clean(name)} contains a line break`;
+    if (/[^\t\x20-\x7e\x80-\xff]/.test(value)) return `Header ${clean(name)} contains invalid characters`;
     if (value.length > 2000) return `Header ${clean(name)} is too long`;
     if (["host", "content-length", "transfer-encoding", "connection"].includes(name.toLowerCase())) return `Header ${clean(name)} is set by the request`;
   }
@@ -88,7 +89,7 @@ function networkError(e: unknown, timedOut: boolean): InventoryFetchError {
   const message = e instanceof Error ? e.message : String(e);
   if (/too many redirects/i.test(message)) return new InventoryFetchError("Too many redirects while fetching the inventory");
   if (/unsupported protocol/i.test(message)) return new InventoryFetchError("The inventory URL must use https://");
-  return new InventoryFetchError(`Could not fetch the inventory: ${clean(message) || "request failed"}`);
+  return new InventoryFetchError("Could not fetch the inventory");
 }
 
 /**
@@ -151,6 +152,10 @@ export async function fetchInventoryDocument(
         if (next.origin !== parsed.origin) custom = new Headers();
         current = next.toString();
         continue;
+      }
+      if (res.status === 206 || res.headers.has("content-range")) {
+        await res.body?.cancel().catch(() => {});
+        throw new InventoryFetchError("The inventory response was incomplete");
       }
       if (res.status < 200 || res.status >= 300) {
         await res.body?.cancel().catch(() => {});
@@ -369,8 +374,17 @@ export async function analyzeInventory(input: {
       report.skipped.push({ index, sourceId, name: displayName, error: "MCP OAuth credentials are not imported; remove mcpConfig.oauth" });
       continue;
     }
-    const normalized = normaliseImport(r.name === undefined ? { ...r, id: sourceId } : item) as Record<string, unknown>;
-    const parsed = monitorCreateSchema.safeParse(normalized);
+    const existingMonitor = existing.get(sourceId);
+    const normalized = normaliseImport({ ...r, id: sourceId }) as Record<string, unknown>;
+    // The importer supplies a default name and drops nulls for new rows. Updates must distinguish
+    // omitted fields from explicit clears, and validate the request that will actually run.
+    if (existingMonitor && r.name == null && r.friendly_name == null && r.friendlyName == null) delete normalized.name;
+    for (const field of ["requestBody", "apiFlow", "acceptedStatuses", "expectedLocation", "keyword"]) {
+      if (r[field] === null && normalized[field] === undefined) normalized[field] = null;
+    }
+    const parsed = monitorCreateSchema.safeParse(existingMonitor
+      ? { ...existingMonitor, ...normalized, target: normalized.target }
+      : normalized);
     if (!parsed.success) {
       report.skipped.push({ index, sourceId, name: displayName, error: parsed.error.issues.map((i) => `${i.path.join(".") || "item"}: ${i.message}`).join("; ") });
       continue;
@@ -431,7 +445,6 @@ export async function analyzeInventory(input: {
       warnings.push("Regions adjusted to this deployment and plan");
       v.regions = regions;
     }
-    const existingMonitor = existing.get(sourceId);
     const isCreate = !existingMonitor;
     if ((isCreate || managedKeys.includes("intervalSec")) && v.intervalSec < (plan?.minIntervalSec ?? 0)) {
       v.intervalSec = plan!.minIntervalSec;
@@ -440,6 +453,13 @@ export async function analyzeInventory(input: {
     if (existingMonitor) {
       if (existingMonitor.type !== "http") {
         report.conflicts.push({ index, sourceId, monitorId: existingMonitor.id, name: existingMonitor.name, error: "Existing monitor is not an HTTP monitor and cannot be synced" });
+        continue;
+      }
+      const movesOrigin = !URL.canParse(existingMonitor.target) || new URL(existingMonitor.target).origin !== new URL(v.target).origin;
+      if (movesOrigin && ((!managedKeys.includes("headers") && Object.keys(existingMonitor.headers).length > 0)
+        || (!managedKeys.includes("requestBody") && existingMonitor.requestBody)
+        || (!managedKeys.includes("apiFlow") && existingMonitor.apiFlow))) {
+        report.conflicts.push({ index, sourceId, monitorId: existingMonitor.id, name: existingMonitor.name, error: "Clear or replace stored request credentials before moving to another origin" });
         continue;
       }
       const changes: InventoryChange[] = [];
@@ -459,7 +479,7 @@ export async function analyzeInventory(input: {
         report.unchanged.push({ sourceId, monitorId: existingMonitor.id, name: existingMonitor.name });
       }
     } else {
-      const inputMonitor: NewMonitor = newMonitor({ ...v, channelIds: autoChannelIds });
+      const inputMonitor: NewMonitor = newMonitor({ ...v, channelIds: [...autoChannelIds].sort() });
       creates.push({ sourceId, input: inputMonitor });
       report.additions.push({ sourceId, name: v.name, type: "http", target: v.target, intervalSec: v.intervalSec, regions: v.regions, fields: managedKeys, warnings });
     }
@@ -476,7 +496,8 @@ export async function analyzeInventory(input: {
   const overCapacity = max !== null && creates.length > 0 && activeCount + creates.length > max;
   report.canApply = !overCapacity && creates.length + updates.length > 0;
 
-  const feedHash = await digest(canonicalJson(entries));
+  // Validation and plan limits can change even for identical JSON. Bind the effective writes to the preview.
+  const feedHash = await digest(canonicalJson({ entries, creates, updates }));
   const stateHash = await inventoryStateHash(current);
   const previewToken = await inventoryPreviewToken(inventory, feedHash, stateHash);
   return { report, creates, updates, stateHash, feedHash, previewToken };
@@ -494,14 +515,14 @@ export type InventoryRefreshSummary = { checked: number; applied: number; failed
 async function refreshInventory(repo: Repo, entitlements: Entitlements, inventory: MonitorInventory): Promise<"applied" | "failed"> {
   const attemptedAt = new Date();
   try {
-    const plan = await entitlements.plan(inventory.organizationId);
     const text = await fetchInventoryDocument(inventory.url, inventory.headers);
     const entries = parseInventoryDocument(text);
     for (let attempt = 0; attempt < 2; attempt++) {
-      const [allMonitors, activeCount, autoChannelIds] = await Promise.all([
+      const [allMonitors, activeCount, autoChannelIds, plan] = await Promise.all([
         repo.exportMonitors(inventory.organizationId, inventory.projectId),
         repo.activeMonitorCount(inventory.organizationId),
         repo.autoEnabledChannelIds(inventory.organizationId, inventory.projectId),
+        entitlements.plan(inventory.organizationId),
       ]);
       const current = allMonitors.filter((m) => (m.importSource ?? "") === inventory.source);
       const analysis = await analyzeInventory({ inventory, entries, current, plan, activeCount, autoChannelIds });
@@ -509,6 +530,8 @@ async function refreshInventory(repo: Repo, entitlements: Entitlements, inventor
       // the fresh analysis once, still never applying removals automatically.
       const result = await repo.applyInventory(inventory.organizationId, inventory.projectId, inventory.id, {
         source: inventory.source,
+        expectedUpdatedAt: inventory.updatedAt,
+        refreshClaim: { nextRefreshAt: inventory.nextRefreshAt, lastSyncedAt: inventory.lastSyncedAt },
         expectedStateHash: analysis.stateHash,
         create: analysis.creates,
         update: analysis.updates,
@@ -528,6 +551,7 @@ async function refreshInventory(repo: Repo, entitlements: Entitlements, inventor
   } catch (e) {
     await repo.recordInventoryAttempt(inventory.organizationId, inventory.id, {
       at: attemptedAt,
+      expectedUpdatedAt: inventory.updatedAt,
       fetched: !(e instanceof InventoryFetchError || e instanceof InventoryDocumentError),
       error: inventoryFailureMessage(e),
     }).catch(() => {});
@@ -539,17 +563,16 @@ async function refreshInventory(repo: Repo, entitlements: Entitlements, inventor
 export async function refreshDueInventories(repo: Repo, entitlements: Entitlements, options: { limit?: number } = {}): Promise<InventoryRefreshSummary> {
   const summary: InventoryRefreshSummary = { checked: 0, applied: 0, failed: 0 };
   if (!repo.claimDueInventories) return summary;
-  const limit = options.limit ?? 10;
-  for (let round = 0; round < 10; round++) {
-    const due = await repo.claimDueInventories(limit);
-    if (!due.length) break;
-    for (const inventory of due) {
+  // Claim one bounded batch per tick. A slow feed must not keep the scheduler reclaiming
+  // the same short-interval connections before the original batch finishes.
+  const due = await repo.claimDueInventories(options.limit ?? 10);
+  for (let i = 0; i < due.length; i += 3) {
+    await Promise.all(due.slice(i, i + 3).map(async (inventory) => {
       summary.checked++;
       const outcome = await refreshInventory(repo, entitlements, inventory).catch(() => "failed" as const);
       if (outcome === "applied") summary.applied++;
       else summary.failed++;
-    }
-    if (due.length < limit) break;
+    }));
   }
   return summary;
 }

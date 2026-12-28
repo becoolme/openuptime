@@ -443,6 +443,7 @@ async function importMonitors(c: Context<AppEnv>, preview: boolean) {
   const repo = c.get("repo");
   const auto = candidates.length ? await repo.autoEnabledChannelIds(c.get("orgId"), c.get("projectId")) : [];
   const batch = await repo.importMonitors(c.get("orgId"), c.get("projectId"), candidates.map(({ value, source, sourceId }) => ({ source, sourceId, input: newMonitor({ ...value, channelIds: auto }) })), { preview, maxActive: plan?.maxActiveMonitors ?? null });
+  if (batch.reservedSource) return c.json({ error: "This source namespace belongs to an inventory connection; choose another source", code: "inventory_source_reserved" }, 409);
   batch.rows.forEach((r, i) => {
     const { existing, ...rest } = r;
     Object.assign(candidates[i].row, rest);

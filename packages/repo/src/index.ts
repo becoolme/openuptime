@@ -195,7 +195,7 @@ export type MonitorInput = Pick<
 >;
 export type ImportMonitor = { source: string; sourceId: string; input: NewMonitor };
 export type ImportResult = { source: string; sourceId: string; status: "ready" | "created" | "duplicate"; monitorId: string | null; /** For a duplicate: what already holds this identity. */ existing?: { name: string; target: string } };
-export type ImportBatch = { rows: ImportResult[]; limit: { active: number; max: number; requested: number } | null };
+export type ImportBatch = { reservedSource?: boolean; rows: ImportResult[]; limit: { active: number; max: number; requested: number } | null };
 export type NewMonitor = MonitorInput & { heartbeatToken?: string | null; nextCheckAt?: Date };
 
 /** A bounded HTTPS JSON inventory whose entries are synced into HTTP monitors under its own source namespace. */
@@ -236,6 +236,8 @@ export type InventoryUpdate = { id: string; sourceId: string; patch: MonitorPatc
 export type InventoryRemoval = { id: string; sourceId: string };
 export type InventoryApplyInput = {
   source: string;
+  expectedUpdatedAt: Date;
+  refreshClaim?: Pick<MonitorInventory, "nextRefreshAt" | "lastSyncedAt">;
   expectedStateHash: string;
   create: InventoryCreate[];
   update: InventoryUpdate[];
@@ -778,10 +780,10 @@ export interface Repo {
   inventorySources(orgId: string, projectId: string): Promise<string[]>;
   /** Returns null when another inventory of the project already uses the source namespace. */
   createInventory(orgId: string, projectId: string, input: NewMonitorInventory): Promise<MonitorInventory | null>;
-  updateInventory(orgId: string, id: string, scope: Scope, patch: MonitorInventoryPatch): Promise<MonitorInventory | null>;
+  updateInventory(orgId: string, id: string, scope: Scope, patch: MonitorInventoryPatch, expectedUpdatedAt: Date): Promise<MonitorInventory | null>;
   deleteInventory(orgId: string, id: string, scope: Scope): Promise<boolean>;
   /** Record a retrieval/validation/sync attempt without changing the connection's configuration timestamp. */
-  recordInventoryAttempt(orgId: string, id: string, attempt: { at: Date; fetched?: boolean; synced?: boolean; error?: string | null }): Promise<MonitorInventory | null>;
+  recordInventoryAttempt(orgId: string, id: string, attempt: { at: Date; expectedUpdatedAt: Date; fetched?: boolean; synced?: boolean; error?: string | null }): Promise<MonitorInventory | null>;
   /** Atomically lease due periodic refreshes, advancing each row's next due time by its interval. */
   claimDueInventories?(limit: number): Promise<MonitorInventory[]>;
   /** Apply creates, edits and explicit removals atomically, re-checking capacity and the previewed state under lock. */

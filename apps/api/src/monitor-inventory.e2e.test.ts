@@ -131,6 +131,70 @@ describe.skipIf(!url)("JSON monitor inventories", () => {
     expect((await memberCall("PATCH", `/monitors/inventories/${created.body.id}`, { name: "Nope" })).status).toBe(403);
   });
 
+  it("requires fresh headers when moving a connection to another origin", async () => {
+    const { call } = await account();
+    const created = await createInventory(call, { headers: { Authorization: "Bearer inventory-fixture" } });
+    const path = `/monitors/inventories/${created.body.id}`;
+    const url = "https://8.8.8.8/new.json";
+    expect((await call("PATCH", path, { url })).status).toBe(400);
+    expect((await call("PATCH", path, { url, headers: created.body.headers })).status).toBe(400);
+    expect((await call("PATCH", path, { url, headers: {} })).status).toBe(200);
+    reply = () => new Response(services(service("a", "A")));
+    expect((await preview(call, created.body.id)).status).toBe(200);
+    expect(calls.at(-1)?.headers.has("authorization")).toBe(false);
+  });
+
+  it("rejects a connection change that races the apply fetch", async () => {
+    const { call } = await account();
+    const { id } = (await createInventory(call)).body;
+    const document = services(service("a", "A"));
+    reply = () => new Response(document);
+    const { destination, previewToken } = (await preview(call, id)).body;
+    reply = async () => {
+      const edit = await call("PATCH", `/monitors/inventories/${id}`, { url: "https://1.1.1.1/inventory-v2" });
+      expect(edit.status).toBe(200);
+      return new Response(document);
+    };
+    const result = await apply(call, id, { destination, previewToken });
+    expect(result.status).toBe(409);
+    expect(result.body.code).toBe("inventory_preview_stale");
+    expect((await call("GET", "/monitors")).body).toEqual([]);
+  });
+
+  it("checks the actual merged request and keeps omitted local names and credentials in place", async () => {
+    const { call } = await account();
+    const { id } = (await createInventory(call)).body;
+    const target = "https://1.1.1.1/health";
+    reply = () => new Response(services(service("a", "Local", "/health", { method: "POST", requestBody: "fixture", headers: { "X-Local": "fixture" } })));
+    const { destination, previewToken } = (await preview(call, id)).body;
+    expect((await apply(call, id, { destination, previewToken })).status).toBe(200);
+    reply = () => new Response(services({ id: "a", target, intervalSec: 120 }));
+    const { body } = await preview(call, id);
+    expect(body.edits[0].changes.map((c: { field: string }) => c.field)).toEqual(["intervalSec"]);
+    expect(body.edits[0].name).toBe("Local");
+    reply = () => new Response(services({ id: "a", target, method: "GET" }));
+    expect((await preview(call, id)).body).toMatchObject({ edits: [], skipped: [expect.objectContaining({ sourceId: "a" })] });
+    reply = () => new Response(services({ id: "a", target: "https://8.8.8.8/health" }));
+    const blocked = await preview(call, id);
+    expect(blocked.body).toMatchObject({ edits: [], conflicts: [expect.objectContaining({ sourceId: "a" })] });
+    expect(JSON.stringify(blocked.body)).not.toContain("fixture");
+    reply = () => new Response(services({ id: "a", target: "https://8.8.8.8/health", method: "GET", headers: {}, requestBody: null }));
+    const clear = await preview(call, id);
+    expect(clear.body.edits[0].changes).toContainEqual({ field: "requestBody", from: "••••••••", to: null });
+    expect((await apply(call, id, { destination, previewToken: clear.body.previewToken })).status).toBe(200);
+    expect((await call("GET", "/monitors")).body[0]).toMatchObject({ name: "Local", headers: {}, requestBody: null, method: "GET" });
+  });
+
+  it("requires a new preview when the effective plan-adjusted changes differ", async () => {
+    const { call } = await account(dynamic);
+    const { id } = (await createInventory(call)).body;
+    reply = () => new Response(services(service("a", "A", "/a", { intervalSec: 60 })));
+    const { destination, previewToken } = (await preview(call, id)).body;
+    planValue = { id: "limited", name: "Limited", maxActiveMonitors: 5, minIntervalSec: 600, maxRegions: 1, upgradeUrl: "/upgrade" };
+    expect((await apply(call, id, { destination, previewToken })).status).toBe(409);
+    expect((await call("GET", "/monitors")).body).toEqual([]);
+  });
+
   it("previews, applies idempotently, renames in place, keeps local fields and explicit removals", async () => {
     const { call } = await account();
     const inventory = await createInventory(call, { headers: { Authorization: "Bearer inventory-secret" } });
@@ -412,6 +476,32 @@ describe.skipIf(!url)("JSON monitor inventories", () => {
     const stranger = await account();
     expect((await preview(stranger.call, id)).status).toBe(404);
     expect((await apply(stranger.call, id, { destination: current.body.destination, previewToken: current.body.previewToken })).status).toBe(404);
+  });
+
+  it("discards a scheduled response if refresh was disabled during the fetch", async () => {
+    const { call } = await account();
+    const { id } = (await createInventory(call, { url: "https://1.1.1.1/inventory-slow", refreshEnabled: true })).body;
+    reply = async (url) => {
+      if (url.endsWith("inventory-slow")) {
+        const disabled = await call("PATCH", `/monitors/inventories/${id}`, { refreshEnabled: false });
+        expect(disabled.status).toBe(200);
+      }
+      return new Response(services(service("stale", "Outdated")));
+    };
+    await refreshDueInventories(db!.repo, unmetered);
+    expect((await call("GET", "/monitors")).body).toEqual([]);
+    expect((await call("GET", `/monitors/inventories/${id}`)).body).toMatchObject({ refreshEnabled: false, lastSyncedAt: null, lastError: null });
+  });
+
+  it("reserves a source atomically when an import and connection creation race", async () => {
+    const { call } = await account();
+    const source = "inventory:race";
+    const [connection, imported] = await Promise.all([
+      createInventory(call, { source }),
+      call("POST", "/monitors/import", { source, monitors: [service("service", "Manual")] }),
+    ]);
+    expect([connection.status, imported.status].sort()).toEqual([201, 409]);
+    expect((await call("GET", "/monitors")).body.length + (await call("GET", "/monitors/inventories")).body.length).toBe(1);
   });
 
   it("serializes overlapping syncs and periodically refreshes additions and managed fields without removing anything", async () => {

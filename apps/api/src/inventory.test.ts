@@ -27,6 +27,7 @@ describe("inventory URL and header validation", () => {
     expect(inventoryHeadersProblem({ Authorization: "Bearer ok" })).toBeNull();
     expect(inventoryHeadersProblem({ "Bad Name": "x" })).toMatch(/header name/i);
     expect(inventoryHeadersProblem({ Authorization: "line\r\nbreak" })).toMatch(/line break/i);
+    expect(inventoryHeadersProblem({ Authorization: "value\0" })).toMatch(/invalid characters/i);
     expect(inventoryHeadersProblem({ Host: "evil.example" })).toMatch(/set by the request/i);
     expect(inventoryHeadersProblem(Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`x-${i}`, "v"])))).toMatch(/at most 20/);
   });
@@ -98,6 +99,13 @@ describe("bounded inventory retrieval", () => {
         controller.error(new Error("socket closed"));
       },
     })));
+    await expect(fetchInventoryDocument("https://1.1.1.1/services.json", {})).rejects.toThrow(/incomplete/i);
+  });
+
+  it("rejects partial JSON even when the returned subset is valid", async () => {
+    vi.stubGlobal("fetch", async () => Response.json({ services: [{ id: "a" }] }, { status: 206 }));
+    await expect(fetchInventoryDocument("https://1.1.1.1/services.json", {})).rejects.toThrow(/incomplete/i);
+    vi.stubGlobal("fetch", async () => Response.json([{ id: "a" }], { headers: { "content-range": "bytes 0-11/40" } }));
     await expect(fetchInventoryDocument("https://1.1.1.1/services.json", {})).rejects.toThrow(/incomplete/i);
   });
 
