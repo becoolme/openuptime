@@ -153,6 +153,14 @@ async function runOutboundProbe(
     log.error("could not queue private probe job", { err: e, monitorId });
     return lost("Could not queue the private probe job");
   }
+  const completed = (snapshot: Awaited<ReturnType<Repo["probeJob"]>>): RegionRun | null => {
+    if (!snapshot || snapshot.state !== "completed") return null;
+    const result = snapshot.result as (CheckOutcome & { inconclusive?: boolean }) | null;
+    if (!result) return lost("Private probe returned no result");
+    if (result.inconclusive === true) return lost(redactProbeText(typeof result.error === "string" && result.error ? result.error : "Private probe refused the check"));
+    const outcome = outcomeOf(result);
+    return outcome ? answered(outcome) : lost("Private probe answered with something that is not a result");
+  };
   for (;;) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) break;
@@ -165,15 +173,14 @@ async function runOutboundProbe(
       return lost("Could not read the private probe job");
     }
     if (!snapshot) return lost("Private probe job disappeared");
-    if (snapshot.state === "completed") {
-      const result = snapshot.result as (CheckOutcome & { inconclusive?: boolean }) | null;
-      if (!result) return lost("Private probe returned no result");
-      if (result.inconclusive === true) return lost(redactProbeText(typeof result.error === "string" && result.error ? result.error : "Private probe refused the check"));
-      const outcome = outcomeOf(result);
-      return outcome ? answered(outcome) : lost("Private probe answered with something that is not a result");
-    }
+    const done = completed(snapshot);
+    if (done) return done;
     if (snapshot.state === "expired" || snapshot.state === "cancelled") return lost("Private probe did not answer in time");
   }
+  // one last read covers a result committed right at the deadline before the job is closed
+  const final = await repo.probeJob(job.id).catch(() => null);
+  const done = completed(final);
+  if (done) return done;
   await repo.expireProbeJob(job.id, new Date(deadline)).catch((e) => log.warn("could not expire private probe job", { err: e, monitorId }));
   return lost("Private probe did not answer in time");
 }

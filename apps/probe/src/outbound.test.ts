@@ -128,6 +128,17 @@ describe("outbound probe runner", () => {
     }
   });
 
+  it("stops polling when the probe token is rejected", async () => {
+    const fetchImpl = vi.fn(async () => new Response('{"error":"invalid"}', { status: 401 })) as unknown as typeof fetch;
+    const logs: string[] = [];
+    const logger = { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m), error: (m: string) => logs.push(m) } as never;
+    const probe = new OutboundProbe({ apiUrl: "https://api.example", token, concurrency: 1, pollMs: 5, fetchImpl, log: logger });
+    await probe.start();
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(logs.join("\n")).toContain("polling stopped");
+    expect(logs.join("\n")).not.toContain(token);
+  });
+
   it("redacts thrown errors and never logs or submits credentials", async () => {
     const secret = "Bearer super-secret-value";
     const coordinator = fakeCoordinator([{ id: "boom", region: "office", payload: payload({ headers: { authorization: secret } }), leaseToken: "lease-b" }]);
