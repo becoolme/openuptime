@@ -37,6 +37,7 @@ export const zh: Record<string, string> = {
   "No checks were recorded for the related monitors in this window.": "相关监控在此时间窗口内没有检测记录。",
   "No server readings were recorded in this window.": "此时间窗口内没有服务器读数记录。",
   "No authorized source supplies historical provider status events.": "没有经授权的来源提供历史服务商状态事件。",
+  "Only workspace owners and admins can see this evidence.": "只有工作区所有者和管理员可以查看此类证据。",
   "Skip to content": "跳到主要内容",
   "Cancelling…": "正在取消…",
   "Choose a day": "选择日期",

@@ -259,7 +259,7 @@ describe.skipIf(!url)("incident investigation evidence", () => {
     expect(viaMcp.scope).toEqual(inv.scope);
 
     // Opening later keeps the original window.
-    const later = await investigateIncident(db.repo, user.orgId, incidentId, null, { now: new Date(T.getTime() + 3 * DAY) });
+    const later = await investigateIncident(db.repo, user.orgId, incidentId, null, { now: new Date(T.getTime() + 3 * DAY), manager: true });
     expect(later?.window).toEqual(inv.window);
     expect(later?.generatedAt).not.toBe(inv.generatedAt);
 
@@ -466,5 +466,73 @@ describe.skipIf(!url)("incident investigation evidence", () => {
 
     await db.query("delete from organization where id=$1", [user.orgId]);
     await db.query('delete from "user" where email=$1', [user.email]);
+  });
+
+  it("withholds MCP contract changes from a plain member, and keeps the rest", async () => {
+    const owner = await signedIn();
+    const member = await signedIn();
+    const T = new Date(Date.now() - DAY);
+    const mcpMonitor = await seedMonitor({ orgId: owner.orgId, projectId: owner.projectId, name: "Private contract", type: "mcp", mcp: true });
+    await seedCheck({ monitorId: mcpMonitor, at: T, ok: false, error: "The tool contract changed", mcp: {
+      id: crypto.randomUUID(), schemaHash: "c".repeat(64), checkedAt: T.toISOString(), stage: "schema", timings: {},
+      changes: ["Tool internal_refund: /v type changed"], drift: [], protocolVersion: "2025-06-18", transport: "streamable-http",
+    } });
+    const incidentId = await seedIncident({ orgId: owner.orgId, projectId: owner.projectId, monitorId: mcpMonitor, startedAt: T });
+    const [{ id: memberId }] = await db.query<{ id: string }>('select id from "user" where email=$1', [member.email]);
+    await db.query("insert into member (id, organization_id, user_id, role, created_at) values ($1, $2, $3, 'member', now())", [crypto.randomUUID(), owner.orgId, memberId]);
+
+    const path = `/incidents/${incidentId}/investigation`;
+    const asOwner = await owner.call("GET", path);
+    expect(asOwner.body.sources.mcpContract).toMatchObject({ status: "available", count: 1 });
+    expect(JSON.stringify(asOwner.body)).toContain("internal_refund");
+
+    const active = await member.call("POST", "/auth/organization/set-active", { organizationId: owner.orgId });
+    expect(active.status).toBe(200);
+    const cookie = active.raw.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") || member.cookie;
+    const asMember = await member.call("GET", path, undefined, { cookie });
+    expect(asMember.status).toBe(200);
+    expect(asMember.body.sources.mcpContract).toEqual({ status: "missing", complete: false, truncated: false, count: 0, reason: "not_authorized" });
+    expect(asMember.body.sources.checks).toMatchObject({ status: "available", count: 1 });
+    expect(JSON.stringify(asMember.body)).not.toContain("internal_refund");
+
+    // left out by a caller, the permission is refused, not assumed
+    const unstated = await investigateIncident(db.repo, owner.orgId, incidentId, null);
+    expect(unstated?.sources.mcpContract).toMatchObject({ status: "missing", reason: "not_authorized" });
+    for (const u of [owner, member]) {
+      await db.query("delete from organization where id=$1", [u.orgId]);
+      await db.query('delete from "user" where email=$1', [u.email]);
+    }
+  });
+
+  it("keeps the evidence closest to the first failure when a source has more than fits", async () => {
+    const { orgId, projectId, email } = await signedIn();
+    const T = new Date(Date.now() - DAY);
+    const monitorId = await seedMonitor({ orgId, projectId, name: "Busy API", changePaths: ["$.version"], historySince: new Date(T.getTime() - DAY) });
+    const serverId = crypto.randomUUID();
+    await db.query(`insert into server (id, organization_id, project_id, monitor_id, machine_id, name, created_at)
+      values ($1, $2, $3, $4, $5, 'busy-host', $6)`, [serverId, orgId, projectId, monitorId, `machine-${serverId}`, new Date(T.getTime() - DAY).toISOString()]);
+    // every 5 seconds for the 15 minutes before the failure: more than any limit, all of it older than the failure
+    await db.query(`insert into check_result (id, monitor_id, region, ok, checked_at)
+      select gen_random_uuid(), $1, 'auto', true, $2::timestamptz - (n * 5 || ' seconds')::interval from generate_series(1, 170) n`, [monitorId, T.toISOString()]);
+    await db.query(`insert into server_metric (server_id, ts, cpu, mem_used)
+      select $1, $2::timestamptz - (n * 5 || ' seconds')::interval, 10, 1 from generate_series(1, 170) n`, [serverId, T.toISOString()]);
+    await db.query(`insert into field_change_event (organization_id, project_id, monitor_id, changed_at, generation, changes)
+      select $1, $2, $3, $4::timestamptz - (n * 5 || ' seconds')::interval, n,
+        '[{"path":"$.version","previous":{"found":true,"text":"v1"},"current":{"found":true,"text":"v2"}}]'::jsonb
+      from generate_series(1, 170) n`, [orgId, projectId, monitorId, T.toISOString()]);
+    const failure = await seedCheck({ monitorId, at: T, ok: false, statusCode: 503 });
+    await db.query("insert into server_metric (server_id, ts, cpu, mem_used) values ($1, $2, 99, 1)", [serverId, T.toISOString()]);
+    const incidentId = await seedIncident({ orgId, projectId, monitorId, startedAt: T });
+
+    const result = await investigateIncident(db.repo, orgId, incidentId, null);
+    const of = (source: string) => result!.items.filter((i) => i.source === source);
+    expect(result!.sources.checks).toMatchObject({ count: INVESTIGATION_LIMITS.checks, truncated: true });
+    expect(of("checks").at(-1)).toMatchObject({ id: `check:${failure}`, ok: false });
+    expect(of("serverReadings").at(-1)).toMatchObject({ at: T.toISOString(), reading: { cpu: 99 } });
+    expect(of("fieldChanges").at(-1)!.at).toBe(new Date(T.getTime() - 5000).toISOString());
+    const times = result!.items.map((i) => Date.parse(i.at));
+    expect(times).toEqual([...times].sort((a, b) => a - b));
+    await db.query("delete from organization where id=$1", [orgId]);
+    await db.query('delete from "user" where email=$1', [email]);
   });
 });

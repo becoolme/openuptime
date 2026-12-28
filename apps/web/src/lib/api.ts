@@ -96,7 +96,7 @@ export type Incident = {
 
 export type InvestigationSourceName = "diagnostics" | "checks" | "fieldChanges" | "mcpContract" | "relatedIncidents" | "serverReadings" | "providerStatus";
 export type InvestigationAvailability = "available" | "empty" | "missing" | "expired";
-export type InvestigationReason = "not_applicable" | "not_configured" | "not_linked" | "no_baseline" | "before_tracking" | "retention" | "partial" | "no_checks_recorded" | "no_readings" | "no_authorized_source";
+export type InvestigationReason = "not_applicable" | "not_configured" | "not_linked" | "no_baseline" | "before_tracking" | "retention" | "partial" | "no_checks_recorded" | "no_readings" | "no_authorized_source" | "not_authorized";
 export type InvestigationSourceState = { status: InvestigationAvailability; complete: boolean; truncated: boolean; count: number; reason?: InvestigationReason };
 export type InvestigationLink =
   | { kind: "monitor" | "server" | "incident"; id: string; label: string; href: string }

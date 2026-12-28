@@ -94,6 +94,10 @@ async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldA
 }
 
 /** Postgres implementation of the storage contract, on drizzle + postgres.js. */
+/** Sorts a bounded read by how close a row is to a moment, so a limit drops the rows furthest from it. */
+const distanceFrom = (column: SQLWrapper, moment: Date) => sql`abs(extract(epoch from (${column} - ${moment.toISOString()}::timestamptz)))`;
+const oldestFirst = <T>(rows: T[], at: (row: T) => Date): T[] => rows.sort((a, b) => at(a).getTime() - at(b).getTime());
+
 export function createRepo(db: DbExecutor): Repo {
   const rows = async <T>(q: PromiseLike<unknown>) => (await q) as unknown as T[];
 
@@ -1253,7 +1257,7 @@ export function createRepo(db: DbExecutor): Repo {
       ]);
       return { incident: inc, updates, monitor, assignee, checks };
     },
-    async fieldChangeHistory(orgId, projectId, monitorIds, from, to, limit) {
+    async fieldChangeHistory(orgId, projectId, monitorIds, from, to, anchor, limit) {
       if (!monitorIds.length) return { items: [], truncated: false };
       const rows = await db.select().from(schema.fieldChangeEvent).where(and(
         eq(schema.fieldChangeEvent.organizationId, orgId),
@@ -1261,8 +1265,8 @@ export function createRepo(db: DbExecutor): Repo {
         inArray(schema.fieldChangeEvent.monitorId, monitorIds),
         gte(schema.fieldChangeEvent.changedAt, from),
         lte(schema.fieldChangeEvent.changedAt, to),
-      )).orderBy(asc(schema.fieldChangeEvent.changedAt), asc(schema.fieldChangeEvent.id)).limit(limit + 1);
-      return { items: rows as FieldChangeEvent[], truncated: rows.length > limit };
+      )).orderBy(distanceFrom(schema.fieldChangeEvent.changedAt, anchor), asc(schema.fieldChangeEvent.id)).limit(limit + 1);
+      return { items: oldestFirst((rows as FieldChangeEvent[]).slice(0, limit), (r) => r.changedAt), truncated: rows.length > limit };
     },
     async recordFieldChange(orgId, projectId, monitorId, changedAt, generation, changes) {
       if (!changes.length) return;
@@ -1288,7 +1292,7 @@ export function createRepo(db: DbExecutor): Repo {
         (select max(changed_at) from trimmed) + interval '1 millisecond')
       where id = ${monitorId} and change_history_since is not null and exists (select 1 from trimmed)`);
     },
-    async windowChecks(orgId, projectId, monitorIds, from, to, limit) {
+    async windowChecks(orgId, projectId, monitorIds, from, to, anchor, limit) {
       if (!monitorIds.length) return { items: [], truncated: false };
       const rows = await db.select({
         id: schema.checkResult.id, monitorId: schema.checkResult.monitorId, region: schema.checkResult.region,
@@ -1300,10 +1304,10 @@ export function createRepo(db: DbExecutor): Repo {
           eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId),
           inArray(schema.checkResult.monitorId, monitorIds),
           gte(schema.checkResult.checkedAt, from), lte(schema.checkResult.checkedAt, to),
-        )).orderBy(asc(schema.checkResult.checkedAt), asc(schema.checkResult.id)).limit(limit + 1);
-      return { items: rows as import("@openuptime/repo").CheckResult[], truncated: rows.length > limit };
+        )).orderBy(distanceFrom(schema.checkResult.checkedAt, anchor), asc(schema.checkResult.id)).limit(limit + 1);
+      return { items: oldestFirst((rows as import("@openuptime/repo").CheckResult[]).slice(0, limit), (r) => r.checkedAt), truncated: rows.length > limit };
     },
-    async mcpContractRows(orgId, projectId, monitorIds, from, to, limit) {
+    async mcpContractRows(orgId, projectId, monitorIds, from, to, anchor, limit) {
       if (!monitorIds.length) return { items: [], observed: false, truncated: false };
       const scope = and(
         eq(schema.monitor.organizationId, orgId), eq(schema.monitor.projectId, projectId),
@@ -1318,9 +1322,9 @@ export function createRepo(db: DbExecutor): Repo {
         .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
         .where(and(scope, sql`(jsonb_array_length(coalesce(${schema.checkResult.mcp}->'changes', '[]'::jsonb)) > 0
           or jsonb_array_length(coalesce(${schema.checkResult.mcp}->'drift', '[]'::jsonb)) > 0)`))
-        .orderBy(asc(schema.checkResult.checkedAt), asc(schema.checkResult.id)).limit(limit + 1);
+        .orderBy(distanceFrom(schema.checkResult.checkedAt, anchor), asc(schema.checkResult.id)).limit(limit + 1);
       return {
-        items: rows.map((r) => r.check_result) as import("@openuptime/repo").CheckResult[],
+        items: oldestFirst(rows.slice(0, limit).map((r) => r.check_result) as import("@openuptime/repo").CheckResult[], (r) => r.checkedAt),
         observed: !!seen, truncated: rows.length > limit,
       };
     },
@@ -1333,7 +1337,7 @@ export function createRepo(db: DbExecutor): Repo {
       )).orderBy(asc(schema.incident.startedAt), asc(schema.incident.id)).limit(limit + 1);
       return { items: rows, truncated: rows.length > limit };
     },
-    async serverMetricReadings(orgId, projectId, serverIds, from, to, limit) {
+    async serverMetricReadings(orgId, projectId, serverIds, from, to, anchor, limit) {
       if (!serverIds.length) return { items: [], truncated: false };
       const rows = await db.select({
         serverId: schema.serverMetric.serverId, t: schema.serverMetric.ts,
@@ -1348,15 +1352,15 @@ export function createRepo(db: DbExecutor): Repo {
           eq(schema.server.organizationId, orgId), eq(schema.server.projectId, projectId),
           inArray(schema.serverMetric.serverId, serverIds),
           gte(schema.serverMetric.ts, from), lte(schema.serverMetric.ts, to),
-        )).orderBy(asc(schema.serverMetric.ts), asc(schema.serverMetric.id)).limit(limit + 1);
-      const items: ServerMetricReading[] = rows.map((r) => ({
+        )).orderBy(distanceFrom(schema.serverMetric.ts, anchor), asc(schema.serverMetric.id)).limit(limit + 1);
+      const items: ServerMetricReading[] = rows.slice(0, limit).map((r) => ({
         serverId: r.serverId, t: r.t, cpu: Number(r.cpu), memUsed: Number(r.memUsed), memCached: Number(r.memCached),
         swapUsed: Number(r.swapUsed), diskUsed: Number(r.diskUsed), diskTotal: Number(r.diskTotal),
         diskReadBps: Number(r.diskReadBps), diskWriteBps: Number(r.diskWriteBps),
         netRxBps: Number(r.netRxBps), netTxBps: Number(r.netTxBps),
         load1: Number(r.load1), load5: Number(r.load5), load15: Number(r.load15),
       }));
-      return { items, truncated: rows.length > limit };
+      return { items: oldestFirst(items, (r) => r.t), truncated: rows.length > limit };
     },
     async createIncident(inc, firstUpdate) {
       // the incident and its first update land together or not at all

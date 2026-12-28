@@ -109,6 +109,8 @@ export interface InvestigationProviderSource {
 
 export interface InvestigationOptions {
   now?: Date;
+  /** True when the caller is a workspace owner or admin. MCP contract data is only for them; absent means it is withheld. */
+  manager?: boolean;
   /** Historical provider-status events supplied by an authorized edition source; absent means none is available. */
   providerStatus?: InvestigationProviderSource;
 }
@@ -206,7 +208,7 @@ export async function investigateIncident(
     if (!affectedMonitor || !monitorIds.length) {
       sources.checks = state("missing", { reason: "not_applicable" });
     } else {
-      const res = await repo.windowChecks(orgId, inc.projectId, monitorIds, from, to, INVESTIGATION_LIMITS.checks);
+      const res = await repo.windowChecks(orgId, inc.projectId, monitorIds, from, to, anchor, INVESTIGATION_LIMITS.checks);
       const rows = res.items.slice(0, INVESTIGATION_LIMITS.checks);
       for (const row of rows) {
         const monitor = refs.get(row.monitorId);
@@ -243,7 +245,7 @@ export async function investigateIncident(
       sources.fieldChanges = state("missing", { reason: "not_applicable" });
     } else {
       const configured = monitors.filter((m) => m.changePaths?.length);
-      const res = await repo.fieldChangeHistory(orgId, inc.projectId, monitorIds, from, to, INVESTIGATION_LIMITS.fieldChanges);
+      const res = await repo.fieldChangeHistory(orgId, inc.projectId, monitorIds, from, to, anchor, INVESTIGATION_LIMITS.fieldChanges);
       const rows = res.items.slice(0, INVESTIGATION_LIMITS.fieldChanges);
       for (const row of rows) {
         const monitor = refs.get(row.monitorId);
@@ -282,9 +284,12 @@ export async function investigateIncident(
     const mcpMonitors = monitors.filter((m) => m.type === "mcp");
     if (!monitorIds.length) {
       sources.mcpContract = state("missing", { reason: "not_applicable" });
+    } else if (mcpMonitors.length && !options.manager) {
+      // Same rule as the monitor's own MCP history: withheld rather than reported as "no changes".
+      sources.mcpContract = state("missing", { complete: false, reason: "not_authorized" });
     } else {
       const res = mcpMonitors.length
-        ? await repo.mcpContractRows(orgId, inc.projectId, monitorIds, from, to, INVESTIGATION_LIMITS.mcpChanges)
+        ? await repo.mcpContractRows(orgId, inc.projectId, monitorIds, from, to, anchor, INVESTIGATION_LIMITS.mcpChanges)
         : { items: [], observed: false, truncated: false };
       const rows = res.items.slice(0, INVESTIGATION_LIMITS.mcpChanges);
       for (const row of rows) {
@@ -364,7 +369,7 @@ export async function investigateIncident(
     if (!ids.length) {
       sources.serverReadings = state("missing", { reason: "not_linked" });
     } else {
-      const res = await repo.serverMetricReadings(orgId, inc.projectId, ids, from, to, INVESTIGATION_LIMITS.serverReadings);
+      const res = await repo.serverMetricReadings(orgId, inc.projectId, ids, from, to, anchor, INVESTIGATION_LIMITS.serverReadings);
       const rows = res.items.slice(0, INVESTIGATION_LIMITS.serverReadings);
       for (const reading of rows) {
         const serverRef = serverRefs.get(reading.serverId);

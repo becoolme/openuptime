@@ -377,7 +377,7 @@ export type InvestigationSourceName = "diagnostics" | "checks" | "fieldChanges" 
 export type InvestigationAvailability = "available" | "empty" | "missing" | "expired";
 export type InvestigationReason =
   | "not_applicable" | "not_configured" | "not_linked" | "no_baseline" | "before_tracking"
-  | "retention" | "partial" | "no_checks_recorded" | "no_readings" | "no_authorized_source";
+  | "retention" | "partial" | "no_checks_recorded" | "no_readings" | "no_authorized_source" | "not_authorized";
 export interface InvestigationWindow {
   /** The first failure the incident records; the window never moves when the incident is opened later. */
   anchor: string;
@@ -949,18 +949,18 @@ export interface Repo {
   /** Is the incident in one of the projects the key may read? */
   incidentVisible(orgId: string, id: string, scope: Scope): Promise<boolean>;
   incidentDetail(orgId: string, id: string, scope: Scope): Promise<IncidentDetail | null>;
-  /** Bounded, redacted field-change history for monitors in one project and time window, oldest first. */
-  fieldChangeHistory(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, limit: number): Promise<{ items: FieldChangeEvent[]; truncated: boolean }>;
+  /** Bounded, redacted field-change history for monitors in one project and time window: the ones closest to `anchor`, oldest first. */
+  fieldChangeHistory(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, anchor: Date, limit: number): Promise<{ items: FieldChangeEvent[]; truncated: boolean }>;
   /** Store one redacted field-change event; keeps the per-monitor cap and retention bounded. */
   recordFieldChange(orgId: string, projectId: string, monitorId: string, changedAt: Date, generation: number, changes: RedactedFieldChange[]): Promise<void>;
-  /** Recorded check results of the project's monitors in a time window, oldest first, bounded. */
-  windowChecks(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, limit: number): Promise<{ items: CheckResult[]; truncated: boolean }>;
-  /** MCP checks in a time window: whether any were observed, and the ones that recorded a contract change, oldest first. */
-  mcpContractRows(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, limit: number): Promise<{ items: CheckResult[]; observed: boolean; truncated: boolean }>;
+  /** Recorded check results of the project's monitors in a time window: the ones closest to `anchor`, oldest first, bounded. */
+  windowChecks(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, anchor: Date, limit: number): Promise<{ items: CheckResult[]; truncated: boolean }>;
+  /** MCP checks in a time window: whether any were observed, and the ones closest to `anchor` that recorded a contract change, oldest first. */
+  mcpContractRows(orgId: string, projectId: string, monitorIds: string[], from: Date, to: Date, anchor: Date, limit: number): Promise<{ items: CheckResult[]; observed: boolean; truncated: boolean }>;
   /** Other incidents of the project overlapping a time window, oldest first, bounded. */
   incidentsOverlapping(orgId: string, projectId: string, from: Date, to: Date, excludeId: string, limit: number): Promise<{ items: Incident[]; truncated: boolean }>;
-  /** Raw server readings of the project's servers in a time window, oldest first, bounded. */
-  serverMetricReadings(orgId: string, projectId: string, serverIds: string[], from: Date, to: Date, limit: number): Promise<{ items: ServerMetricReading[]; truncated: boolean }>;
+  /** Raw server readings of the project's servers in a time window: the ones closest to `anchor`, oldest first, bounded. */
+  serverMetricReadings(orgId: string, projectId: string, serverIds: string[], from: Date, to: Date, anchor: Date, limit: number): Promise<{ items: ServerMetricReading[]; truncated: boolean }>;
   createIncident(inc: NewIncident, firstUpdate?: NewIncidentUpdate): Promise<Incident>;
   /**
    * Opens an automatic incident unless the monitor already has an open one of that kind (outage or latency): then

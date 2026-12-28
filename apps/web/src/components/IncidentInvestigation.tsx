@@ -31,6 +31,7 @@ const REASON_TEXT: Record<InvestigationReason, string> = {
   no_checks_recorded: "No checks were recorded for the related monitors in this window.",
   no_readings: "No server readings were recorded in this window.",
   no_authorized_source: "No authorized source supplies historical provider status events.",
+  not_authorized: "Only workspace owners and admins can see this evidence.",
 };
 const DIAGNOSIS_KIND: Record<string, string> = {
   dns: "Name lookup failed", connect: "Could not connect", tls: "TLS or certificate error", timeout: "Timed out",
@@ -170,6 +171,7 @@ export default function IncidentInvestigationCard({ id }: { id: string }) {
       <div className="cc-h">
         <h3>{t("Investigation")}</h3>
         {data && <span className="faint" style={{ fontSize: 13 }}>{fmtDateTime(data.window.from, { timeZone: "UTC" })} – {fmtDateTime(data.window.to, { timeZone: "UTC" })} UTC</span>}
+        <button className="btn sm" type="button" disabled={busy} onClick={() => setReload((n) => n + 1)}>{t("Refresh")}</button>
       </div>
       <small className="faint">{t("Evidence in the fixed window around the first failure, in timestamp order. The order alone does not set a root cause.")}</small>
       {busy && !data && <p className="muted">{t("Loading…")}</p>}

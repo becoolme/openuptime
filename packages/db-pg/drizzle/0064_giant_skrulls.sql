@@ -14,4 +14,6 @@ ALTER TABLE "field_change_event" ADD CONSTRAINT "field_change_event_monitor_id_m
 ALTER TABLE "field_change_event" ADD CONSTRAINT "field_change_event_org_project_fk" FOREIGN KEY ("organization_id","project_id") REFERENCES "public"."project"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "field_change_event_monitor_generation_idx" ON "field_change_event" USING btree ("monitor_id","generation");--> statement-breakpoint
 CREATE INDEX "field_change_event_monitor_time_idx" ON "field_change_event" USING btree ("monitor_id","changed_at");--> statement-breakpoint
-CREATE INDEX "field_change_event_project_time_idx" ON "field_change_event" USING btree ("organization_id","project_id","changed_at");
+CREATE INDEX "field_change_event_project_time_idx" ON "field_change_event" USING btree ("organization_id","project_id","changed_at");--> statement-breakpoint
+-- A monitor that already has a baseline is being tracked from now on; without this it would report "no baseline" until it next changes.
+UPDATE "monitor" SET "change_history_since" = now() WHERE "change_baseline" IS NOT NULL;

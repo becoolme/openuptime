@@ -4,7 +4,7 @@ import { z } from "zod";
 import { notifyIncidentUpdate } from "../alerts";
 import type { AppEnv } from "../env";
 import { investigateIncident } from "../investigation";
-import { listedProjects, requireManager, uuidParams } from "../middleware";
+import { isManager, listedProjects, requireManager, uuidParams } from "../middleware";
 import { purgePublicStatus } from "./status";
 
 const visibility = z.enum(["public", "internal"]);
@@ -65,7 +65,7 @@ export const incidents = new Hono<AppEnv>()
   })
   // Read-only, bounded evidence for the fixed investigation window; never runs checks or changes the incident.
   .get("/:id/investigation", uuidParams, async (c) => {
-    const result = await investigateIncident(c.get("repo"), c.get("orgId"), c.req.param("id"), c.get("projectScope"));
+    const result = await investigateIncident(c.get("repo"), c.get("orgId"), c.req.param("id"), c.get("projectScope"), { manager: await isManager(c) });
     if (!result) return c.json({ error: "Not found" }, 404);
     return c.json(result);
   })

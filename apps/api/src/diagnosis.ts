@@ -20,8 +20,11 @@ const SECRET_NAME = /(passw(or)?d|passphrase|^pass$|^pwd$|secret|token|api[-_]?k
 /** In a query string also the short names that carry one-time codes and signatures (OAuth, signed URLs). */
 const SECRET_PARAM = /^(code|state|sig|sid|key|ticket|nonce|hash|otp|x-amz-[a-z-]+)$/i;
 const secretParam = (k: string) => SECRET_NAME.test(k) || SECRET_PARAM.test(k);
-/** True when a query parameter or JSON field name is treated as carrying a secret. */
-export const isSecretName = (k: string) => secretParam(k) || /^(?:proxy-)?authorization$/i.test(k);
+/**
+ * True when a JSON field name is treated as carrying a secret. The short query-string names (`state`, `code`, `key`, `hash`)
+ * are ordinary fields in a response, and usually the very ones worth watching, so only the unambiguous ones count here.
+ */
+export const isSecretName = (k: string) => SECRET_NAME.test(k) || /^(?:(?:proxy-)?authorization|sig|sid|otp)$/i.test(k);
 /** True when a watched JSON path names a credential or secret field. */
 export const isSecretFieldPath = (path: string) => path.split(/[.[\]'"$]+/).some((part) => part.length > 0 && isSecretName(part));
 const R = "[redacted]";
