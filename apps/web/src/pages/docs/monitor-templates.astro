@@ -17,7 +17,7 @@ import Doc from "../../layouts/Doc.astro";
     <h2 id="api-mcp">API and MCP</h2>
     <p>The REST catalog is <code>GET /api/monitor-templates</code>, <code>GET /api/monitor-templates/:id</code> and <code>POST /api/monitor-templates/:id/draft</code>. MCP exposes the same catalog as the read-only tools <code>list_monitor_templates</code>, <code>get_monitor_template</code> and <code>prepare_monitor_template</code>. Neither browsing nor preparation creates a monitor, resolves the target's DNS or sends a request to the target. Creation is a separate explicit <code>POST /api/monitors</code> or <code>create_monitor</code> call with the reviewed draft.</p>
     <h2 id="format">Template format, version 1</h2>
-    <p>A template is data, not executable code. It has a numeric <code>version</code>, a stable kebab-case <code>id</code>, English and Chinese <code>name</code> and <code>description</code>, typed <code>inputs</code>, a <code>supportedSettings</code> list naming the monitor fields the template may set, and a declarative <code>monitor</code> object. Strings in the monitor object can contain <code is:raw>{{inputKey}}</code> placeholders. When the placeholder is the whole string, a number or boolean input keeps its JSON type; otherwise substitution produces a string.</p>
+    <p>A template is data, not executable code. It has a numeric <code>version</code>, a stable kebab-case <code>id</code>, English and Chinese <code>name</code> and <code>description</code>, typed <code>inputs</code> with translated labels, descriptions and placeholders, a <code>supportedSettings</code> list naming the monitor fields the template may set, and a declarative <code>monitor</code> object. Strings in the monitor object can contain <code is:raw>{{inputKey}}</code> placeholders. When the placeholder is the whole string, a number or boolean input keeps its JSON type; otherwise substitution produces a string.</p>
     <pre><code is:raw>{
   "version": 1,
   "id": "example-health",
@@ -59,7 +59,7 @@ import Doc from "../../layouts/Doc.astro";
     <h2 id="api-mcp-zh">API 与 MCP</h2>
     <p>REST 目录包含 <code>GET /api/monitor-templates</code>、<code>GET /api/monitor-templates/:id</code> 和 <code>POST /api/monitor-templates/:id/draft</code>。MCP 通过只读工具 <code>list_monitor_templates</code>、<code>get_monitor_template</code> 和 <code>prepare_monitor_template</code> 暴露同一个目录。浏览和准备都不会创建监控、解析目标 DNS 或向目标发送请求。审阅草稿后，必须通过独立的 <code>POST /api/monitors</code> 或 <code>create_monitor</code> 显式创建。</p>
     <h2 id="format-zh">模板格式版本 1</h2>
-    <p>模板是数据，不是可执行代码。它包含数字 <code>version</code>、稳定的 kebab-case <code>id</code>、英文和中文的 <code>name</code> 与 <code>description</code>、类型化 <code>inputs</code>、声明模板可设置监控字段的 <code>supportedSettings</code> 列表，以及声明式的 <code>monitor</code> 对象。monitor 中的字符串可以使用 <code is:raw>{{inputKey}}</code> 占位符。当占位符就是整个字符串时，数字或布尔输入会保留 JSON 类型；其他情况下替换结果为字符串。</p>
+    <p>模板是数据，不是可执行代码。它包含数字 <code>version</code>、稳定的 kebab-case <code>id</code>、英文和中文的 <code>name</code> 与 <code>description</code>、带双语标签、说明和占位提示的类型化 <code>inputs</code>、声明模板可设置监控字段的 <code>supportedSettings</code> 列表，以及声明式的 <code>monitor</code> 对象。monitor 中的字符串可以使用 <code is:raw>{{inputKey}}</code> 占位符。当占位符就是整个字符串时，数字或布尔输入会保留 JSON 类型；其他情况下替换结果为字符串。</p>
     <pre><code is:raw>{
   "version": 1,
   "id": "example-health",

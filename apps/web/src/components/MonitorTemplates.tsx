@@ -38,7 +38,7 @@ export function InputField({ input, value, disabled, onChange }: { input: Monito
       className="in mono"
       type={input.type === "number" ? "number" : input.type === "url" ? "url" : input.type === "secret" ? "password" : "text"}
       autoComplete={input.type === "secret" ? "off" : undefined}
-      placeholder={input.placeholder}
+      placeholder={input.placeholder ? text(input.placeholder) : undefined}
       required={input.required}
       disabled={disabled}
       value={value === undefined ? "" : String(value)}

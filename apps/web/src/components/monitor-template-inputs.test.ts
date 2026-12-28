@@ -5,7 +5,7 @@ import type { MonitorTemplateInput } from "../lib/api";
 import { InputField } from "./MonitorTemplates";
 
 const booleanInput: MonitorTemplateInput = { key: "enabled", type: "boolean", label: { en: "Enabled", zh: "启用" }, required: true };
-const stringInput: MonitorTemplateInput = { key: "serviceName", type: "string", label: { en: "Service", zh: "服务" }, required: false, default: "Spring Boot service" };
+const stringInput: MonitorTemplateInput = { key: "serviceName", type: "string", label: { en: "Service", zh: "服务" }, required: false, default: "Spring Boot service", placeholder: { en: "billing-api", zh: "计费 API" } };
 
 describe("monitor template inputs", () => {
   it("represents boolean inputs as unset, true or false instead of an ambiguous checkbox", () => {
@@ -21,5 +21,6 @@ describe("monitor template inputs", () => {
     expect(html).toContain("string");
     expect(html).toContain("Default");
     expect(html).toContain("Spring Boot service");
+    expect(html).toContain('placeholder="billing-api"');
   });
 });

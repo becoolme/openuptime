@@ -45,7 +45,7 @@ export type Monitor = {
 export type MonitorTemplateText = { en: string; zh: string };
 export type MonitorTemplateInput = {
   key: string; type: "string" | "number" | "boolean" | "url" | "secret";
-  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: string;
+  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: MonitorTemplateText;
 };
 export type MonitorTemplate = {
   version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;

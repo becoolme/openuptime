@@ -40,7 +40,7 @@ const inputSchema = z.object({
   description: translated.optional(),
   required: z.boolean().default(false),
   default: z.unknown().optional(),
-  placeholder: z.string().max(120).optional(),
+  placeholder: translated.optional(),
 }).strict();
 
 const templateSchema = z.object({
