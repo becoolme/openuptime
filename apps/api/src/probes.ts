@@ -486,6 +486,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
   const now = Date.now();
   const healthThisRun = new Map<string, HealthResult>();
   const lastReason = { value: "No eligible probe answered" };
+  let attemptReason: string | undefined;
   let missingReason: string | undefined;
   let ambiguousReason: string | undefined;
 
@@ -558,6 +559,7 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     }
     if (attempt.kind === "before") {
       lastReason.value = attempt.reason;
+      attemptReason = attempt.reason;
       if (attempt.busy) noteBusy(instance);
       else if (attempt.notReady) noteFailure(instance, attempt.reason);
       else if (attempt.refused) noteSuccess(instance);
@@ -566,12 +568,14 @@ export async function runInRegion(region: string, input: CheckInput, repo?: Repo
     }
     // Ambiguous execution: the probe may have sent the request. Never replay a mutating check on a peer.
     ambiguousReason ??= attempt.reason;
+    attemptReason = attempt.reason;
     lastReason.value = attempt.reason;
     noteFailure(instance, attempt.reason);
     if (!replaySafe) return lost(attempt.reason, true);
   }
   if (!attempts && !missingReason && !ambiguousReason) return lost(lastReason.value);
-  return lost(missingReason && attempts === 0 ? missingReason : lastReason.value, Boolean(ambiguousReason) && !replaySafe);
+  const reason = attemptReason ?? ambiguousReason ?? missingReason ?? lastReason.value;
+  return lost(reason, Boolean(ambiguousReason) && !replaySafe);
 }
 
 /** One region's line of a run; a failure keeps its diagnosis, for the incident it may open. */

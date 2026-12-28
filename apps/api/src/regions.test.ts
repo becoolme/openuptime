@@ -302,6 +302,31 @@ describe("multiple probe instances in one region", () => {
     busy = false;
   });
 
+  it("reports the refusal from an attempted probe rather than another probe's missing feature", async () => {
+    configureProbes({
+      PROBE_SECRET: "s",
+      PROBE_REGIONS: JSON.stringify({
+        "eu-central": [
+          { url: "https://old.example/" },
+          { url: "https://busy.example/" },
+        ],
+      }),
+    });
+    const posts: string[] = [];
+    vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
+      if (init?.method !== "POST") {
+        return Response.json({ ok: true, ready: true, capabilities: url === "https://busy.example/" ? ["field-changes-v1"] : [] });
+      }
+      posts.push(url);
+      return url === "https://busy.example/"
+        ? Response.json({ error: "Probe is busy", code: "probe_busy" }, { status: 429 })
+        : Response.json({ ok: true, statusCode: 200, latencyMs: 5 });
+    });
+    const result = await runInRegion("eu-central", probeInput({ changePaths: ["$.value"] }));
+    expect(result).toEqual({ region: "eu-central", unreachable: "Probe answered 429" });
+    expect(posts).toEqual(["https://busy.example/"]);
+  });
+
   it("returns a recovered instance to rotation", async () => {
     configureProbes({ PROBE_SECRET: "s", PROBE_REGIONS: JSON.stringify({ "eu-central": ["https://p1.example/", "https://p2.example/"] }) });
     const posts: string[] = [];
@@ -395,8 +420,8 @@ describe("multiple probe instances in one region", () => {
         ? Response.json({ ok: true, statusCode: 200, latencyMs: 5 })
         : Response.json({ ok: false, statusCode: 503, latencyMs: 5, error: "boom" });
     });
-    const monitor = { id: "m", type: "http", target: "https://example.com/", method: "GET", expectedStatus: 200, timeoutMs: 1000, regions: ["us-east", "eu-central"], failureThreshold: 1, minRegionsFailing: 0 } as never;
-    const tie = await measure(monitor);
+    const monitor = { id: "m", type: "http", target: "https://example.com/", method: "GET", expectedStatus: 200, timeoutMs: 1000, regions: ["us-east", "eu-central"], failureThreshold: 1, minRegionsFailing: 0 };
+    const tie = await measure(monitor as never);
     expect(tie.out.ok).toBe(true);
     expect(tie.results.map((r) => r.region).sort()).toEqual(["eu-central", "us-east"]);
     expect(posts).toHaveLength(2);
