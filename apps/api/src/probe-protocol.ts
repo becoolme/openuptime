@@ -18,8 +18,28 @@ export const SIGNATURE_HEADER = "x-ou-signature";
 export const ENVELOPE_HEADER = "x-ou-envelope";
 /** Advertised by probes that run MCP checks with the current request format. */
 export const MCP_MONITOR_CAPABILITY = "mcp-monitor-v2";
+/** Advertised by probes that can run outbound (pull) jobs, including HTTP GET and TCP. */
+export const OUTBOUND_PROBE_CAPABILITY = "outbound-probe-v1";
+
+/** Prefix of an enrolled probe's bearer token; the project sees the token once at enrollment or rotation. */
+export const PROBE_TOKEN_PREFIX = "oup_";
+export const PROBE_TOKEN_PATTERN = /^oup_[a-f0-9]{64}$/;
 
 const hex = (buf: ArrayBuffer) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
+
+/** A fresh enrolled-probe token: 256 bits of randomness, hex encoded. */
+export function newProbeToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return PROBE_TOKEN_PREFIX + [...bytes].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** SHA-256 of a probe token; only this digest is stored. */
+export async function hashProbeToken(token: string): Promise<string> {
+  return hex(await crypto.subtle.digest("SHA-256", encoder.encode(token)));
+}
+
+/** A short, non-secret label shown in the dashboard so an operator can tell two tokens apart. */
+export const probeTokenHint = (token: string) => token.slice(-4);
 
 async function hmac(secret: string, message: string): Promise<ArrayBuffer> {
   const key = await crypto.subtle.importKey("raw", encoder.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);

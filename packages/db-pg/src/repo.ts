@@ -36,6 +36,10 @@ import {
   type McpCheckHistory,
   type McpHistory,
   type McpObservation,
+  type EnrolledProbe,
+  type ProbeJob,
+  type ProbeJobOutcome,
+  type ProbeStatus,
   type FieldChangeEvent,
   type ServerMetricReading,
 } from "@openuptime/repo";
@@ -110,6 +114,14 @@ async function enqueueAlerts(db: DbExecutor, tasks: (NewMcpAlertTask | NewFieldA
   });
 }
 
+const enrolledProbeOf = (row: typeof schema.enrolledProbe.$inferSelect): EnrolledProbe => {
+  const { tokenHash: _tokenHash, ...probe } = row;
+  return probe;
+};
+const probeJobOf = (row: typeof schema.probeJob.$inferSelect): ProbeJob => ({
+  ...row,
+  result: (row.result ?? null) as ProbeJobOutcome | null,
+});
 /** Sorts a bounded read by how close a row is to a moment, so a limit drops the rows furthest from it. */
 const distanceFrom = (column: SQLWrapper, moment: Date) => sql`abs(extract(epoch from (${column} - ${moment.toISOString()}::timestamptz)))`;
 const oldestFirst = <T>(rows: T[], at: (row: T) => Date): T[] => rows.sort((a, b) => at(a).getTime() - at(b).getTime());
@@ -942,6 +954,65 @@ export function createRepo(db: DbExecutor): Repo {
           latency_sum = check_rollup.latency_sum + excluded.latency_sum,
           latency_n = check_rollup.latency_n + excluded.latency_n`);
     },
+    async recordProbeStatus(u) {
+      const hasInfo = u.info !== undefined;
+      await db.insert(schema.probeStatus).values({
+        region: u.region,
+        instance: u.instance,
+        lastAttemptAt: u.attemptedAt ?? null,
+        lastSuccessAt: u.succeededAt ?? null,
+        lastFailureAt: u.failedAt ?? null,
+        lastFailureReason: u.failedAt ? (u.failureReason ?? null) : null,
+        version: hasInfo ? u.info!.version : null,
+        capabilities: hasInfo ? u.info!.capabilities : null,
+        infoObservedAt: hasInfo ? u.info!.observedAt : null,
+        updatedAt: new Date(),
+      }).onConflictDoUpdate({
+        target: [schema.probeStatus.region, schema.probeStatus.instance],
+        set: {
+          // PostgreSQL GREATEST ignores nulls, so an absent field never erases a known one.
+          lastAttemptAt: sql`greatest(${schema.probeStatus.lastAttemptAt}, excluded.last_attempt_at)`,
+          lastSuccessAt: sql`greatest(${schema.probeStatus.lastSuccessAt}, excluded.last_success_at)`,
+          lastFailureAt: sql`greatest(${schema.probeStatus.lastFailureAt}, excluded.last_failure_at)`,
+          lastFailureReason: sql`case when excluded.last_failure_at is not null and (${schema.probeStatus.lastFailureAt} is null or excluded.last_failure_at >= ${schema.probeStatus.lastFailureAt}) then excluded.last_failure_reason else ${schema.probeStatus.lastFailureReason} end`,
+          ...(hasInfo ? {
+            version: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.version else ${schema.probeStatus.version} end`,
+            capabilities: sql`case when ${schema.probeStatus.infoObservedAt} is null or excluded.info_observed_at >= ${schema.probeStatus.infoObservedAt} then excluded.capabilities else ${schema.probeStatus.capabilities} end`,
+            infoObservedAt: sql`greatest(${schema.probeStatus.infoObservedAt}, excluded.info_observed_at)`,
+          } : {}),
+          updatedAt: sql`now()`,
+        },
+      });
+    },
+    async listProbeStatus(regions) {
+      if (!regions.length) return [];
+      const rows = await db.select().from(schema.probeStatus).where(inArray(schema.probeStatus.region, regions));
+      return rows as unknown as ProbeStatus[];
+    },
+    async regionWorkload(orgId, projectId, since) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const rows = await db.select({
+        region: schema.checkResult.region,
+        checks: sql<number>`count(*)::int`,
+        failed: sql<number>`count(*) filter (where not ${schema.checkResult.ok})::int`,
+        lastCheckAt: sql<Date | string | null>`max(${schema.checkResult.checkedAt})`,
+      }).from(schema.checkResult)
+        .innerJoin(schema.monitor, eq(schema.monitor.id, schema.checkResult.monitorId))
+        .where(and(
+          eq(schema.monitor.organizationId, orgId),
+          inArray(schema.monitor.projectId, ids),
+          gte(schema.checkResult.checkedAt, since),
+          ne(schema.checkResult.region, "auto"),
+        ))
+        .groupBy(schema.checkResult.region);
+      return rows.map((r) => ({
+        region: r.region,
+        checks: Number(r.checks),
+        failed: Number(r.failed),
+        lastCheckAt: r.lastCheckAt ? new Date(r.lastCheckAt) : null,
+      }));
+    },
     async recordRegionResults(monitorId, results, summary) {
       if (!results.length) return;
       await db.insert(schema.checkResult).values(
@@ -1225,6 +1296,138 @@ export function createRepo(db: DbExecutor): Repo {
         .limit(1);
       return !!w;
     },
+    // ── outbound probes ────────────────────────────────────────────────────────
+    async listEnrolledProbes(orgId, projectId) {
+      const ids = ([] as string[]).concat(projectId);
+      if (!ids.length) return [];
+      const found = await db.select().from(schema.enrolledProbe)
+        .where(and(eq(schema.enrolledProbe.organizationId, orgId), inArray(schema.enrolledProbe.projectId, ids)))
+        .orderBy(desc(schema.enrolledProbe.createdAt));
+      return found.map(enrolledProbeOf);
+    },
+    async createEnrolledProbe(input) {
+      const [row] = await db.insert(schema.enrolledProbe).values(input).onConflictDoNothing().returning();
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async enrolledProbe(orgId, id, scope) {
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId)));
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async enrolledProbeByRegion(orgId, projectId, region, options = {}) {
+      // PostgreSQL sorts nulls first for DESC: prefer an active row, then the latest revocation.
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(
+          eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.projectId, projectId),
+          eq(schema.enrolledProbe.region, region), options.includeRevoked ? undefined : isNull(schema.enrolledProbe.revokedAt),
+        ))
+        .orderBy(desc(schema.enrolledProbe.revokedAt)).limit(1);
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async enrolledProbeByTokenHash(tokenHash) {
+      const [row] = await db.select().from(schema.enrolledProbe)
+        .where(and(eq(schema.enrolledProbe.tokenHash, tokenHash), isNull(schema.enrolledProbe.revokedAt)));
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async revokeEnrolledProbe(orgId, id, scope, now = new Date()) {
+      return db.transaction(async (tx) => {
+        const [row] = await tx.update(schema.enrolledProbe).set({ revokedAt: now })
+          .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId), isNull(schema.enrolledProbe.revokedAt)))
+          .returning();
+        if (row) {
+          // Revocation ends any pending or leased work and drops its payload (which may hold monitor credentials).
+          await tx.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null })
+            .where(and(eq(schema.probeJob.probeId, row.id), inArray(schema.probeJob.state, ["pending", "leased"])));
+          return enrolledProbeOf(row);
+        }
+        const [existing] = await tx.select().from(schema.enrolledProbe)
+          .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId)));
+        return existing ? enrolledProbeOf(existing) : null;
+      });
+    },
+    async rotateEnrolledProbeToken(orgId, id, scope, tokenHash, tokenHint, now = new Date()) {
+      const [row] = await db.update(schema.enrolledProbe).set({ tokenHash, tokenHint, rotatedAt: now })
+        .where(and(eq(schema.enrolledProbe.organizationId, orgId), eq(schema.enrolledProbe.id, id), inScope(scope, schema.enrolledProbe.projectId), isNull(schema.enrolledProbe.revokedAt)))
+        .returning();
+      return row ? enrolledProbeOf(row) : null;
+    },
+    async touchEnrolledProbe(probeId, info) {
+      const updated = await db.update(schema.enrolledProbe).set({
+        lastSeenAt: info.at, capabilities: info.capabilities, version: info.version,
+        ...(info.claimed ? { lastClaimAt: info.at } : {}),
+      }).where(and(eq(schema.enrolledProbe.id, probeId), isNull(schema.enrolledProbe.revokedAt))).returning({ id: schema.enrolledProbe.id });
+      return updated.length > 0;
+    },
+    async recordEnrolledProbeResult(probeId, info) {
+      await db.update(schema.enrolledProbe).set({ lastResultAt: info.at, lastError: info.error ?? null }).where(eq(schema.enrolledProbe.id, probeId));
+    },
+    async createProbeJob(input) {
+      const [row] = await db.insert(schema.probeJob).values(input).returning();
+      return probeJobOf(row);
+    },
+    async claimProbeJobs(probeId, limit, leaseSec, now = new Date(), runGraceMs) {
+      const safeLimit = Math.max(1, Math.min(50, Math.trunc(limit) || 1));
+      const lease = Math.max(1, Math.min(300, Math.trunc(leaseSec) || 30));
+      return db.transaction(async (tx) => {
+        // Serialize with a concurrent revocation: a revoked probe must not be handed another job.
+        const [probe] = await tx.select({ revokedAt: schema.enrolledProbe.revokedAt }).from(schema.enrolledProbe).where(eq(schema.enrolledProbe.id, probeId)).for("share");
+        if (!probe || probe.revokedAt) return [];
+        // Expired jobs are closed here so their payloads (and credentials) do not linger.
+        await tx.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null })
+          .where(and(eq(schema.probeJob.probeId, probeId), inArray(schema.probeJob.state, ["pending", "leased"]), lte(schema.probeJob.expiresAt, now)));
+        const due = await tx.select().from(schema.probeJob)
+          .where(and(eq(schema.probeJob.probeId, probeId), gt(schema.probeJob.expiresAt, now), or(eq(schema.probeJob.state, "pending"), and(eq(schema.probeJob.state, "leased"), lte(schema.probeJob.leaseUntil, now)))))
+          .orderBy(asc(schema.probeJob.createdAt)).limit(safeLimit).for("update", { skipLocked: true });
+        const out: ProbeJob[] = [];
+        for (const job of due) {
+          const leaseToken = crypto.randomUUID();
+          // The first claim ends the wait for a slot and starts the time the check itself has; claiming again never extends it.
+          const timeoutMs = Number((job.payload as { timeoutMs?: unknown } | null)?.timeoutMs) || 10_000;
+          const expiresAt = runGraceMs !== undefined && job.state === "pending" ? new Date(now.getTime() + timeoutMs + runGraceMs) : job.expiresAt;
+          const [updated] = await tx.update(schema.probeJob).set({
+            state: "leased", leaseToken, leaseUntil: new Date(now.getTime() + lease * 1000), attempts: job.attempts + 1, expiresAt,
+          }).where(eq(schema.probeJob.id, job.id)).returning();
+          if (updated) out.push(probeJobOf(updated));
+        }
+        return out;
+      });
+    },
+    async completeProbeJob(input) {
+      const now = input.now ?? new Date();
+      return db.transaction(async (tx) => {
+        // Share-lock the probe row so a concurrent revocation either finishes first (refused below) or waits for this result.
+        const [probe] = await tx.select({ revokedAt: schema.enrolledProbe.revokedAt }).from(schema.enrolledProbe).where(eq(schema.enrolledProbe.id, input.probeId)).for("share");
+        if (!probe) return "not_found";
+        if (probe.revokedAt) return "revoked";
+        const [job] = await tx.select().from(schema.probeJob)
+          .where(and(eq(schema.probeJob.id, input.jobId), eq(schema.probeJob.probeId, input.probeId))).for("update");
+        if (!job) return "not_found";
+        if (job.state === "completed") return "duplicate";
+        if (job.state === "expired" || job.state === "cancelled" || job.expiresAt <= now) {
+          if (job.state === "pending" || job.state === "leased") {
+            await tx.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null }).where(eq(schema.probeJob.id, job.id));
+          }
+          return "expired";
+        }
+        if (job.state !== "leased" || !job.leaseToken || job.leaseToken !== input.leaseToken || !job.leaseUntil || job.leaseUntil <= now) return "stale";
+        const updated = await tx.update(schema.probeJob).set({
+          state: "completed", result: input.result as Record<string, unknown>, completedAt: now, payload: {}, leaseToken: null, leaseUntil: null,
+        }).where(and(eq(schema.probeJob.id, input.jobId), eq(schema.probeJob.probeId, input.probeId), eq(schema.probeJob.state, "leased"), eq(schema.probeJob.leaseToken, input.leaseToken))).returning({ id: schema.probeJob.id });
+        return updated.length ? "accepted" : "stale";
+      });
+    },
+    async probeJob(jobId) {
+      const [row] = await db.select({
+        id: schema.probeJob.id, probeId: schema.probeJob.probeId, state: schema.probeJob.state,
+        result: schema.probeJob.result, expiresAt: schema.probeJob.expiresAt, leaseUntil: schema.probeJob.leaseUntil,
+      }).from(schema.probeJob).where(eq(schema.probeJob.id, jobId));
+      return row ? { ...row, result: (row.result ?? null) as ProbeJobOutcome | null } : null;
+    },
+    async expireProbeJob(jobId, now = new Date()) {
+      await db.update(schema.probeJob).set({ state: "expired", payload: {}, leaseToken: null, leaseUntil: null })
+        .where(and(eq(schema.probeJob.id, jobId), inArray(schema.probeJob.state, ["pending", "leased"]), lte(schema.probeJob.expiresAt, now)));
+    },
+
     async purgeExpired() {
       // Keep one predecessor per monitor as the boundary anchor, including resume/unknown fences.
       // Retaining only old pauses would resurrect a pause after its resume was purged.
@@ -1248,6 +1451,8 @@ export function createRepo(db: DbExecutor): Repo {
           and not exists (select 1 from mcp_alert_outbox q where q.delivery_id = d.id and q.status in ('pending', 'leased'))`);
       // a phone that has not opened the app (which re-registers on launch) for half a year is gone or has a stale token
       await db.delete(schema.pushDevice).where(lte(schema.pushDevice.lastSeenAt, new Date(Date.now() - PUSH_DEVICE_STALE_DAYS * 864e5)));
+      // finished outbound probe jobs are only needed briefly for health/diagnostics; their payloads are already cleared
+      await db.delete(schema.probeJob).where(lt(schema.probeJob.expiresAt, new Date(Date.now() - 864e5)));
       await db.delete(schema.fieldChangeEvent).where(lte(schema.fieldChangeEvent.changedAt, new Date(Date.now() - FIELD_CHANGE_HISTORY_RETENTION_DAYS * 864e5)));
       await purgeServerMetrics(db);
     },
@@ -1705,6 +1910,12 @@ export function createRepo(db: DbExecutor): Repo {
         .select({ id: schema.monitor.id, name: schema.monitor.name })
         .from(schema.monitor)
         .where(and(eq(schema.monitor.organizationId, orgId), sql`${schema.monitor.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.monitor.projectId))),
+    serversUsingChannel: (orgId, channelId, scope) =>
+      db
+        .selectDistinct({ id: schema.server.id, name: schema.server.name })
+        .from(schema.server)
+        .innerJoin(schema.serverAlertRule, eq(schema.serverAlertRule.serverId, schema.server.id))
+        .where(and(eq(schema.server.organizationId, orgId), sql`${schema.serverAlertRule.channelIds} @> ARRAY[${channelId}]::uuid[]`, inScope(scope, schema.server.projectId))),
     async upsertPushDevice(userId, d) {
       const now = new Date();
       const [row] = await db

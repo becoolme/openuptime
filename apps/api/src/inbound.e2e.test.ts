@@ -344,12 +344,21 @@ describe.skipIf(!url)("inbound alert integrations", () => {
     expect(refused.status).toBe(409);
     expect(refused.body).toEqual({
       error: "This channel is used by 1 inbound alert source (Grafana prod). Turn it off on that inbound alert source before removing it.",
-      code: "channel_in_use", monitors: [], inbound: [{ id: source.id, name: "Grafana prod" }],
+      code: "channel_in_use", monitors: [], servers: [], inbound: [{ id: source.id, name: "Grafana prod" }],
     });
     const monitor = await owner.call("POST", "/monitors", { name: "Site", type: "http", target: "https://example.com", channelIds: [channel.id] });
     expect(monitor.status).toBe(201);
     expect((await owner.call("DELETE", `/channels/${channel.id}`)).body.error)
       .toBe("This channel is used by 1 monitor and 1 inbound alert source (Site, Grafana prod). Turn it off on that monitor and that inbound alert source before removing it.");
+    // a server usage rule, a monitor and a source are named together, and each has to let go
+    const { server } = await db.repo.createServer(owner.orgId, owner.projectId, { machineId: crypto.randomUUID(), name: "db-1", intervalSec: 60, monitorId: null, host: { hostname: "db-1", os: "linux", platform: "", kernel: "", arch: "", cpuModel: "", cores: 1, memTotal: 0, swapTotal: 0, bootTime: null, agentVersion: "" } });
+    const rules = (channelIds: string[]) => owner.call("PUT", `/servers/${server.id}/alert-rules`, { rules: [{ metric: "cpu", threshold: 90, consecutiveReports: 2, channelIds }] });
+    expect((await rules([channel.id])).status).toBe(200);
+    expect((await owner.call("DELETE", `/channels/${channel.id}`)).body).toEqual({
+      error: "This channel is used by 1 monitor, 1 server and 1 inbound alert source (Site, db-1, Grafana prod). Turn it off on that monitor, that server and that inbound alert source before removing it.",
+      code: "channel_in_use", monitors: [{ id: monitor.body.id, name: "Site" }], servers: [{ id: server.id, name: "db-1" }], inbound: [{ id: source.id, name: "Grafana prod" }],
+    });
+    expect((await rules([])).status).toBe(200);
     expect((await owner.call("DELETE", `/monitors/${monitor.body.id}`)).status).toBeLessThan(300);
     // a revoked source can never send again
     expect((await owner.call("POST", `/inbound/${source.id}/revoke`)).status).toBe(200);

@@ -18,10 +18,14 @@ const env = {
   PROBE_SECRET: "probe-secret", PROBE_REGIONS: JSON.stringify(PROBES),
 };
 
+/** Credits charged through the edition, so tests can verify one regional run is charged once. */
+let spentCredits = 0;
+
 /** A plan that allows two regions per monitor. */
 const edition: Edition = {
   entitlements: () => ({
     ...unmetered,
+    spendCredits: async (_workspaceId, credits) => { spentCredits += credits; return credits; },
     plan: async () => ({ id: "two", name: "Two", maxActiveMonitors: 50, minIntervalSec: 60, maxRegions: 2, upgradeUrl: "https://example.com/upgrade" }),
   }),
 };
@@ -146,6 +150,30 @@ describe.skipIf(!url)("regions", () => {
     expect(detail.results.map((c: { region: string }) => c.region).sort()).toEqual(["eu-central", "us-east"]);
     // one region failing out of two is not a majority: the monitor is not down
     expect(detail.status).not.toBe("down");
+  });
+
+  it("fails over inside one region and records one regional result and charge for the run", async () => {
+    const multiEnv = { ...env, PROBE_REGIONS: JSON.stringify({
+      ...PROBES, "eu-central": ["https://probe.test/api/probe/multi-a", "https://probe.test/api/probe/multi-b"],
+    }) };
+    const call = await signedIn((path, init = {}) => app.fetch(new Request(`${ORIGIN}${path}`, init), multiEnv as never));
+    const m = (await call("POST", "/monitors", web("Pooled", { regions: ["eu-central"] }))).body;
+    answers["multi-a"] = "down";
+    answers["multi-b"] = { ok: true, statusCode: 200, latencyMs: 35 };
+    try {
+      const before = spentCredits;
+      const checked = await call("POST", `/monitors/${m.id}/check`);
+      expect(checked.body).toEqual({ ok: true });
+      expect(spentCredits - before).toBe(1);
+      const detail = (await call("GET", `/monitors/${m.id}`)).body;
+      expect(detail.results).toHaveLength(1);
+      expect(detail.results[0]).toMatchObject({ region: "eu-central", ok: true, statusCode: 200 });
+      expect(detail.regionStats).toHaveLength(1);
+      expect(detail.regionStats[0]).toMatchObject({ region: "eu-central", checks24h: 1, uptime24h: 100 });
+    } finally {
+      delete answers["multi-a"];
+      delete answers["multi-b"];
+    }
   });
 
   it("sends a single manual request from the named region without recording it", async () => {

@@ -175,17 +175,19 @@ export const channels = new Hono<AppEnv>()
     const id = c.req.param("id");
     if (!(await repo.getChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     // a channel something still alerts through is only removed once it has let go of it
-    const [using, inbound] = await Promise.all([
+    const [using, servers, inbound] = await Promise.all([
       repo.monitorsUsingChannel(c.get("orgId"), id, c.get("projectScope")),
+      repo.serversUsingChannel(c.get("orgId"), id, c.get("projectScope")),
       repo.inboundUsingChannel(c.get("orgId"), id, c.get("projectScope")),
     ]);
-    if (using.length || inbound.length) {
-      const all = [...using, ...inbound];
-      const names = all.slice(0, 5).map((m) => m.name).join(", ") + (all.length > 5 ? ", …" : "");
-      const uses = [{ n: using.length, what: "monitor" }, { n: inbound.length, what: "inbound alert source" }].filter((u) => u.n);
-      const parts = uses.map((u) => `${u.n} ${u.what}${u.n === 1 ? "" : "s"}`).join(" and ");
-      const them = uses.map((u) => (u.n === 1 ? `that ${u.what}` : `those ${u.what}s`)).join(" and ");
-      return c.json({ error: `This channel is used by ${parts} (${names}). Turn it off on ${them} before removing it.`, code: "channel_in_use", monitors: using, inbound }, 409);
+    const all = [...using, ...servers, ...inbound];
+    if (all.length) {
+      const names = all.slice(0, 5).map((x) => x.name).join(", ") + (all.length > 5 ? ", …" : "");
+      const uses = [{ n: using.length, what: "monitor" }, { n: servers.length, what: "server" }, { n: inbound.length, what: "inbound alert source" }].filter((u) => u.n);
+      const list = (items: string[]) => (items.length < 3 ? items.join(" and ") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
+      const parts = list(uses.map((u) => `${u.n} ${u.what}${u.n === 1 ? "" : "s"}`));
+      const them = list(uses.map((u) => (u.n === 1 ? `that ${u.what}` : `those ${u.what}s`)));
+      return c.json({ error: `This channel is used by ${parts} (${names}). Turn it off on ${them} before removing it.`, code: "channel_in_use", monitors: using, servers, inbound }, 409);
     }
     if (!(await repo.deleteChannel(c.get("orgId"), id, c.get("projectScope")))) return c.json({ error: "Not found" }, 404);
     return c.body(null, 204);

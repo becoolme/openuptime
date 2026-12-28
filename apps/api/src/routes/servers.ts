@@ -1,5 +1,6 @@
 import { zValidator } from "@hono/zod-validator";
-import { DEFAULT_SERVER_INTERVAL_SEC, SERVER_INTERVALS, type MaintenanceWindow, type Repo, type Server, type ServerDisk, type ServerHost, type ServerSnapshot } from "@openuptime/repo";
+import { DEFAULT_SERVER_INTERVAL_SEC, SERVER_INTERVALS, type MaintenanceWindow, type Repo, type Server, type ServerAlertRule, type ServerAlertRuleInput, type ServerDisk, type ServerHost, type ServerSnapshot } from "@openuptime/repo";
+import { serverUsageReading } from "@openuptime/kit/server-usage";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { HTTPException } from "hono/http-exception";
@@ -10,6 +11,7 @@ import { acceptHeartbeat, acceptHeartbeatOnce } from "../heartbeat";
 import { listedProjects, requireManager, uuidParams } from "../middleware";
 import { allow } from "../ratelimit";
 import { nextAfter } from "../scheduler";
+import { notifyServerAlertTransitions } from "../server-resource-alerts";
 import { newServerMonitor, serverMonitorTiming } from "./monitors";
 
 /** The shortest report interval allowed: 30 s where there are no plans (self-hosted), else what the plan says (60 s by default). */
@@ -67,6 +69,37 @@ export const reportSchema = z.object({
   interfaces: list(z.object({ name: cut(64), mac: str(64), ipv4: addresses, ipv6: addresses, rxBps: num.default(0), txBps: num.default(0) }), 64),
 });
 export type AgentReport = z.infer<typeof reportSchema>;
+
+/** The body of PUT /servers/:id/alert-rules: replaces every rule of the server. */
+const alertMetric = z.enum(["cpu", "memory", "disk"]);
+const serverAlertRuleSchema = z.object({
+  metric: alertMetric,
+  mount: z.string().max(1024).default(""),
+  threshold: z.number().int().min(1).max(100),
+  consecutiveReports: z.number().int().min(1).max(20),
+  recoveryReports: z.number().int().min(1).max(20).default(1),
+  channelIds: z.array(z.string().uuid()).max(50).default([]).transform((ids) => [...new Set(ids)]),
+}).superRefine((r, ctx) => {
+  if (r.metric === "disk") {
+    if (!r.mount) ctx.addIssue({ code: "custom", path: ["mount"], message: "Choose a disk mount" });
+    else if (/[\u0000-\u001f\u007f]/.test(r.mount)) ctx.addIssue({ code: "custom", path: ["mount"], message: "A mount may not contain control characters" });
+  } else if (r.mount !== "") ctx.addIssue({ code: "custom", path: ["mount"], message: "A mount is only used by disk rules" });
+});
+const resourceRulesSchema = z.object({
+  rules: z.array(serverAlertRuleSchema).max(66).superRefine((rules, ctx) => {
+    const seen = new Set<string>();
+    rules.forEach((r, index) => {
+      const key = `${r.metric}\u0000${r.mount}`;
+      if (seen.has(key)) ctx.addIssue({ code: "custom", path: [index, r.metric === "disk" ? "mount" : "metric"], message: "Each CPU, memory and disk mount may have one rule" });
+      seen.add(key);
+    });
+  }),
+});
+
+const ruleViews = (rules: ServerAlertRule[], snapshot: ServerSnapshot | null, memTotal: number) => rules.map((r) => ({
+  id: r.id, metric: r.metric, mount: r.mount, threshold: r.threshold, consecutiveReports: r.consecutiveReports, recoveryReports: r.recoveryReports,
+  channelIds: r.channelIds, active: r.active, activeSince: r.activeSince, current: serverUsageReading(r.metric, r.mount, snapshot, memTotal),
+}));
 
 /** Used and total bytes across disks, each device counted once (bind mounts and subvolumes share one). */
 export function diskTotals(disks: ServerDisk[]) {
@@ -154,14 +187,25 @@ export const agent = new Hono<AppEnv>()
       interfaces: r.interfaces,
     };
     const totals = diskTotals(r.disks);
-    if (!(await repo.recordServerReport(s.id, host, snapshot, Math.round(totals.used), Math.round(totals.total)))) {
+    // a maintenance window over the server's monitor, including the server's own mute, holds usage rules still
+    const muted = await repo.underMaintenance({ id: s.monitorId ?? "", organizationId: owner.orgId, projectId: owner.projectId }).catch((e) => {
+      c.get("log").error("server maintenance lookup failed; holding usage alerts", { err: e });
+      return true;
+    });
+    const recorded = await repo.recordServerReport(s.id, host, snapshot, Math.round(totals.used), Math.round(totals.total), muted);
+    if (!recorded.stored) {
       // an earlier try of this report was still running and stored it first, or the server was deleted meanwhile
       const stored = await repo.serverByMachine(owner.projectId, r.machineId);
       return stored ? resumeReport(stored) : c.json({ ok: true, interval: s.intervalSec });
     }
-    if (s.monitorId) {
-      const m = await repo.getMonitor(owner.orgId, s.monitorId, null);
-      if (m) await acceptHeartbeat(repo, m, entitlements);
+    // the heartbeat first: a slow alert channel must not make the server look offline, and a failed heartbeat must not lose a warning
+    try {
+      if (s.monitorId) {
+        const m = await repo.getMonitor(owner.orgId, s.monitorId, null);
+        if (m) await acceptHeartbeat(repo, m, entitlements);
+      }
+    } finally {
+      if (recorded.transitions.length) await notifyServerAlertTransitions(repo, owner.orgId, { id: s.id, projectId: s.projectId, monitorId: s.monitorId, name: s.name, hostname: host.hostname || s.hostname }, recorded.transitions, entitlements);
     }
     return c.json({ ok: true, interval: s.intervalSec });
   });
@@ -287,7 +331,26 @@ export const servers = new Hono<AppEnv>()
     const monitor = s.monitorId ? await repo.getMonitor(c.get("orgId"), s.monitorId, null) : null;
     const plan = await c.get("entitlements").plan(c.get("orgId"));
     const alerts = monitor ? { enabled: !monitor.paused, channelIds: monitor.channelIds, ...muteState(await repo.listMaintenance(c.get("orgId"), c.get("projectId")), monitor.id) } : null;
-    return c.json({ ...view(s), points, stepSec: step, monitorStatus: monitor?.status ?? null, alerts, minIntervalSec: minServerInterval(plan), intervals: SERVER_INTERVALS, upgradeUrl: plan?.upgradeUrl ?? null });
+    const resourceRules = ruleViews(await repo.serverAlertRules(s.id), s.snapshot, s.memTotal);
+    return c.json({ ...view(s), points, stepSec: step, monitorStatus: monitor?.status ?? null, alerts, resourceRules, minIntervalSec: minServerInterval(plan), intervals: SERVER_INTERVALS, upgradeUrl: plan?.upgradeUrl ?? null });
+  })
+  .put("/:id/alert-rules", uuidParams, zValidator("json", resourceRulesSchema), async (c) => {
+    const repo = c.get("repo"), orgId = c.get("orgId"), projectId = c.get("projectId");
+    const s = await repo.server(orgId, projectId, c.req.param("id"));
+    if (!s) return c.json({ error: "Not found" }, 404);
+    const rules = c.req.valid("json").rules;
+    const ids = [...new Set(rules.flatMap((r) => r.channelIds))];
+    if (ids.length) {
+      const found = await repo.channelsByIds(orgId, ids);
+      const known = new Set(found.map((ch) => ch.id));
+      const unknown = ids.filter((id) => !known.has(id));
+      if (unknown.length) return c.json({ error: `Unknown alert channel: ${unknown.join(", ")}`, code: "unknown_channel" }, 400);
+      if (found.some((ch) => ch.projectId && ch.projectId !== projectId)) return c.json({ error: "An alert channel belongs to another project", code: "channel_wrong_project" }, 400);
+    }
+    const saved = await repo.replaceServerAlertRules(orgId, projectId, s.id, rules as ServerAlertRuleInput[]);
+    if (!saved) return c.json({ error: "Not found" }, 404);
+    const fresh = (await repo.server(orgId, projectId, s.id)) ?? s;
+    return c.json({ rules: ruleViews(saved, fresh.snapshot, fresh.memTotal) });
   })
   // muting is a maintenance window over the server's monitor alone, so it also holds back reminders and shows in the maintenance list
   .post("/:id/mute", uuidParams, requireManager, zValidator("json", muteSchema), async (c) => {
