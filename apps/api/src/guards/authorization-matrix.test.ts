@@ -1,4 +1,5 @@
-import ts from "typescript";
+// TypeScript 7 provides the tsc CLI. This guard still uses the classic compiler API.
+import ts from "typescript-compiler-api";
 import { describe, expect, it } from "vitest";
 import { read, walk } from "./helpers";
 
@@ -32,6 +33,10 @@ const MATRIX = [
   ["POST", "/monitors/:id/mcp-baseline/reset", "manager"],
   ["DELETE", "/monitors/:id", "manager"],
   ["POST", "/monitors/:id/check", "member"],
+
+  ["GET", "/monitor-templates", "member"],
+  ["GET", "/monitor-templates/:id", "member"],
+  ["POST", "/monitor-templates/:id/draft", "member"],
 
   ["GET", "/incidents", "member"],
   ["GET", "/incidents/:id", "member"],
@@ -100,6 +105,7 @@ type Found = { key: string; managerGuarded: boolean; memberGuarded: boolean; whe
 const APPS = [
   { file: "apps/api/src/routes/projects.ts", owner: "projects" },
   { file: "apps/api/src/routes/monitors.ts", owner: "monitors" },
+  { file: "apps/api/src/routes/monitor-templates.ts", owner: "monitorTemplates" },
   { file: "apps/api/src/routes/incidents.ts", owner: "incidents" },
   { file: "apps/api/src/routes/channels.ts", owner: "channels" },
   { file: "apps/api/src/routes/push.ts", owner: "push" },
