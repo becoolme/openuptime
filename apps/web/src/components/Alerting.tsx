@@ -2,7 +2,7 @@ import { t } from "../lib/i18n";
 import { useEffect, useState } from "react";
 import { useBusy } from "@openuptime/ui/use-busy";
 import { BrowserHelp, useBrowserPush } from "./BrowserPush";
-import { api, ago, type AlertDelivery, type Channel, type ProjectAlerting } from "../lib/api";
+import { api, ago, type AlertDelivery, type Channel, type ChatTemplates, type ChannelMessagePreview, type ProjectAlerting } from "../lib/api";
 import { deliveryReason, deliveryState, stateClass } from "../lib/delivery";
 import Modal from "@openuptime/ui/modal";
 import Toggle from "@openuptime/ui/toggle";
@@ -67,6 +67,11 @@ export default function Alerting() {
   const [testing, setTesting] = useState("");
   const [note, setNote] = useState("");
   const [secretNote, setSecretNote] = useState("");
+  const [tpl, setTpl] = useState({ opened: "", resolved: "" });
+  const [preview, setPreview] = useState<ChannelMessagePreview | null>(null);
+  const [previewErr, setPreviewErr] = useState("");
+  const [previewBusy, setPreviewBusy] = useState(false);
+  const [testNote, setTestNote] = useState("");
   const hookBlank = { method: "POST", headers: [] as { k: string; v: string }[], events: [] as string[], template: "", contentType: "" };
   const [hook, setHook] = useState(hookBlank);
   const [log, setLog] = useState<AlertDelivery[] | null>(null);
@@ -104,19 +109,55 @@ export default function Alerting() {
   useEffect(() => { load(); loadLog(); api.config().then((c) => { setPush(!!c.push?.apns); setWebKey(c.push?.web && c.push.webKey ? c.push.webKey : ""); }).catch(() => {}); api.settings().then((s) => setDays(s.alertLogRetentionDays)).catch(() => {}); api.monitors().then((ms) => setTags([...new Set(ms.flatMap((m) => m.tags ?? []))].sort())).catch(() => {}); if (everything) api.defaultAlerting().then(setRules).catch(() => {}); else { api.defaultAlerting().then(setDefaults).catch(() => {}); api.me().then((m) => { setProjectId(m.projectId); return api.projectAlerting(m.projectId).then(setRules); }).catch(() => {}); } }, []);
 
   const blank = { type: "slack" as Channel["type"], name: "", url: "", to: "", botToken: "", chatId: "", routingKey: "", secret: "", topic: "", token: "", priority: "3", deviceKey: "", tag: "", auto: false };
-  const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setAdding(true); };
+  const openAdd = () => { setErr(""); setSecretNote(""); setEditId(""); setF(blank); setHook(hookBlank); setTpl({ opened: "", resolved: "" }); setPreview(null); setPreviewErr(""); setTestNote(""); setAdding(true); };
   const openEdit = (c: Channel) => {
     setErr("");
     setSecretNote("");
     setEditId(c.id);
+    setTpl({ opened: c.config.templates?.opened ?? "", resolved: c.config.templates?.resolved ?? "" });
+    setPreview(null);
+    setPreviewErr("");
+    setTestNote("");
     setHook({ method: c.config.method ?? "POST", headers: Object.entries(c.config.headers ?? {}).map(([k, v]) => ({ k, v })), events: c.config.events ?? [], template: c.config.template ?? "", contentType: c.config.contentType ?? "" });
     setF({ ...blank, type: c.type, name: c.name, url: c.config.url ?? "", to: c.config.to ?? "", botToken: c.config.botToken ?? "", chatId: c.config.chatId ?? "", routingKey: c.config.routingKey ?? "", secret: c.config.secret ?? "", topic: c.config.topic ?? "", token: c.config.token ?? "", priority: c.config.priority ?? "3", deviceKey: c.config.deviceKey ?? "", tag: c.config.tag ?? "", auto: !!c.autoEnable });
     setAdding(true);
+  };
+  const chatTemplates = (): ChatTemplates => {
+    const out: ChatTemplates = {};
+    if (tpl.opened.trim()) out.opened = tpl.opened;
+    if (tpl.resolved.trim()) out.resolved = tpl.resolved;
+    return out;
+  };
+  // live sample preview while editing a chat channel; it neither sends nor saves anything
+  useEffect(() => {
+    if (!adding || (f.type !== "slack" && f.type !== "lark")) { setPreview(null); setPreviewErr(""); setPreviewBusy(false); return; }
+    let cancelled = false;
+    setPreviewBusy(true);
+    const timer = setTimeout(() => {
+      api.previewChannel({ type: f.type as "slack" | "lark", templates: chatTemplates() })
+        .then((p) => { if (!cancelled) { setPreview(p); setPreviewErr(""); } })
+        .catch((e) => { if (!cancelled) { setPreview(null); setPreviewErr((e as Error).message); } })
+        .finally(() => { if (!cancelled) setPreviewBusy(false); });
+    }, 250);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [adding, editId, f.type, tpl.opened, tpl.resolved]);
+  const sendTestFromModal = async () => {
+    if (!editId) return;
+    setTesting(editId);
+    setTestNote("");
+    setErr("");
+    try { await api.testChannel(editId); setTestNote(t("Test message sent")); } catch (e) { setErr((e as Error).message); }
+    setTesting("");
+    loadLog();
   };
   async function add(e: React.SyntheticEvent) {
     e.preventDefault();
     setErr("");
     await run(async () => { try {
+      const templates = chatTemplates();
+      const chatCfg = f.type === "slack" || f.type === "lark"
+        ? (templates.opened || templates.resolved ? { templates } : {})
+        : {};
       const config: Record<string, unknown> =
         f.type === "email" ? { to: f.to }
         : f.type === "telegram" ? { botToken: f.botToken, chatId: f.chatId }
@@ -133,7 +174,8 @@ export default function Alerting() {
           ...(hook.events.length && hook.events.length < HOOK_EVENTS.length ? { events: hook.events } : {}),
           ...(hook.template.trim() ? { template: hook.template, ...(hook.contentType.trim() ? { contentType: hook.contentType.trim() } : {}) } : {}),
         }
-        : f.type === "lark" ? { url: f.url, ...(f.secret ? { secret: f.secret } : {}) }
+        : f.type === "lark" ? { url: f.url, ...(f.secret ? { secret: f.secret } : {}), ...chatCfg }
+        : f.type === "slack" ? { url: f.url, ...chatCfg }
         : { url: f.url };
       if (editId) await api.updateChannel(editId, { name: f.name, config, autoEnable: f.auto });
       else {
@@ -435,6 +477,35 @@ export default function Alerting() {
           </>}
           {f.type === "lark" && (
             <label className="fld">{t("Signing secret (optional)")}<input className="in mono" value={f.secret} onChange={(e) => setF({ ...f, secret: e.target.value })} /></label>
+          )}
+          {(f.type === "slack" || f.type === "lark") && (
+            <div className="fld">
+              <b style={{ fontWeight: 600, display: "block", marginBottom: 6 }}>{t("Incident messages")}</b>
+              <p className="muted" style={{ margin: "0 0 8px" }}>{t("Customize the opening and recovery messages. Leave a field empty to use the default message.")}</p>
+              <label className="fld">{t("Opening message")}
+                <textarea className="in mono" rows={3} maxLength={4000} value={tpl.opened} onChange={(e) => setTpl({ ...tpl, opened: e.target.value })} placeholder={t("Leave empty for the default opening message")} />
+              </label>
+              <label className="fld">{t("Recovery message")}
+                <textarea className="in mono" rows={3} maxLength={4000} value={tpl.resolved} onChange={(e) => setTpl({ ...tpl, resolved: e.target.value })} placeholder={t("Leave empty for the default recovery message")} />
+              </label>
+              <small className="faint">{t("Placeholders: {{project}}, {{monitor}}, {{state}}, {{time}}, {{duration}} and {{incident.url}}. The incident link is added if you leave it out.")}</small>
+              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                <button type="button" className="btn sm" onClick={() => setTpl({ opened: "", resolved: "" })}>{t("Reset to default")}</button>
+                <button type="button" className="btn sm" disabled={!editId || testing === editId} onClick={sendTestFromModal}>{testing === editId ? t("Sending…") : t("Send test message")}</button>
+              </div>
+              {testNote && <small className="ok-note">{testNote}</small>}
+              <div style={{ marginTop: 10 }}>
+                <b style={{ fontWeight: 600 }}>{t("Sample preview")}</b>
+                <span className="faint" style={{ marginLeft: 6, fontSize: 12 }}>{previewBusy ? t("Rendering…") : t("Nothing is sent")}</span>
+                {previewErr && <p className="err" role="alert">{previewErr}</p>}
+                {preview && <>
+                  <small className="faint" style={{ display: "block", marginTop: 6 }}>{t("Opening")}</small>
+                  <pre className="mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", margin: "4px 0 8px", padding: 8, background: "rgba(127, 127, 127, .08)", borderRadius: 8, fontSize: 12 }}>{preview.opened}</pre>
+                  <small className="faint" style={{ display: "block" }}>{t("Recovery")}</small>
+                  <pre className="mono" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", margin: "4px 0 0", padding: 8, background: "rgba(127, 127, 127, .08)", borderRadius: 8, fontSize: 12 }}>{preview.resolved}</pre>
+                </>}
+              </div>
+            </div>
           )}
           {f.type === "email" && (
             <label className="fld">{t("Email address")}<input className="in" type="email" required value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} placeholder="oncall@example.com" /></label>
