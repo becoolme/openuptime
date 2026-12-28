@@ -1,11 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "@openuptime/db-pg";
 import type { ServerAlertRule, ServerAlertTransition } from "@openuptime/repo";
+import { deliverNotice } from "./alerts";
 import { createApp } from "./app";
 import type { Edition } from "./edition";
 import { sendEmail } from "./email";
 import { unmetered, type Entitlements } from "./entitlements";
 import { serverResourceNotice } from "./server-resource-alerts";
+import { newWebhookSecret } from "./webhook-signing";
 import agent019 from "./server-fixtures/agent-0.1.9.json";
 import agent015 from "./server-fixtures/agent-0.1.5.json";
 
@@ -34,6 +36,54 @@ describe("server usage notices", () => {
     expect(serverResourceNotice({ id: "s1", projectId: "p1", monitorId: "m1", name: "web-01", hostname: "" }, transition({}, "recovered", 40))).toMatchObject({
       kind: "server.resource.recovered", resolves: true, emoji: "🟢",
     });
+  });
+});
+
+describe("server usage notice delivery", () => {
+  afterEach(() => vi.unstubAllGlobals());
+  const server = { id: "s1", projectId: "p1", monitorId: "m1", name: "web-01", hostname: "web-01.example" };
+  const cases = (["cpu", "memory", "disk"] as const).flatMap((metric) => (["triggered", "recovered"] as const).map((kind) => ({ metric, kind })));
+
+  it.each(cases)("writes one percent sign in the $metric $kind text, in both languages", async ({ metric, kind }) => {
+    const notice = serverResourceNotice(server, transition({ metric, mount: metric === "disk" ? "/data" : "" }, kind, 95));
+    for (const lang of ["en", "zh-CN"] as const) {
+      await deliverNotice({ type: "email", name: "Ops", config: { to: "ops@example.com" } }, notice, lang);
+      const mail = email.mock.calls.at(-1)![0];
+      expect(mail.text).toContain("95.0%");
+      expect(mail.text).toContain("90%");
+      expect(`${mail.subject} ${mail.text} ${mail.html}`).not.toMatch(/%\s*%/);
+      if (lang === "zh-CN") expect(mail.text).toContain("阈值");
+    }
+  });
+
+  it("uses a webhook's own method, headers, template and signature", async () => {
+    const fetched = vi.fn(async (_url: unknown, _init?: RequestInit) => new Response("ok"));
+    vi.stubGlobal("fetch", fetched);
+    const config = {
+      url: "https://1.1.1.1/hook", method: "PUT", headers: { "X-Team": "ops" }, secret: newWebhookSecret(),
+      template: '{"text":"{{message}}","event":"{{event}}","status":"{{status}}","raw":{{payload}}}',
+    };
+    await deliverNotice({ type: "webhook", config }, serverResourceNotice(server, transition()));
+    const init = fetched.mock.calls[0]![1]!;
+    const headers = new Headers(init.headers);
+    expect(init.method).toBe("PUT");
+    expect(headers.get("x-team")).toBe("ops");
+    expect(headers.get("webhook-signature")).toMatch(/^v1,/);
+    const body = JSON.parse(String(init.body));
+    expect(body).toMatchObject({ event: "server.resource", status: "degraded", raw: { kind: "server.resource", monitor: { name: "web-01" }, server: { id: "s1" }, resource: { metric: "disk", value: 95 }, active: true } });
+    expect(body.raw.id).toBe(headers.get("webhook-id"));
+    await deliverNotice({ type: "webhook", config }, serverResourceNotice(server, transition({}, "recovered", 40)));
+    expect(JSON.parse(String(fetched.mock.calls[1]![1]!.body))).toMatchObject({ event: "server.resource.recovered", status: "up" });
+  });
+
+  it("sends a webhook limited to some events only the ones it lists", async () => {
+    const fetched = vi.fn(async () => new Response("ok"));
+    vi.stubGlobal("fetch", fetched);
+    const to = (events: string[]) => deliverNotice({ type: "webhook", config: { url: "https://1.1.1.1/hook", events } }, serverResourceNotice(server, transition()));
+    await expect(to(["incident.opened"])).rejects.toThrow("does not take server.resource alerts");
+    expect(fetched).not.toHaveBeenCalled();
+    await to(["server.resource"]);
+    expect(fetched).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -388,6 +438,38 @@ describe.skipIf(!url)("Server usage alerts", () => {
     expect(email).not.toHaveBeenCalled();
     expect((await call("GET", `/servers/${s.id}`)).body.resourceRules[0]).toMatchObject({ active: true });
     expect((await call("GET", `/monitors/${s.monitorId}`)).body.type).toBe("heartbeat");
+  });
+
+  it("records the heartbeat before notices go out, and sends them together", async () => {
+    const { signUp, report } = harness();
+    const call = await signUp();
+    const { key } = (await call("GET", "/servers/agent-key")).body;
+    const channel = (await call("POST", "/channels", { type: "email", name: "Ops", config: { to: "ops@example.com" }, autoEnable: false })).body;
+    email.mockClear();
+    let clock = Date.now() - 3_600_000;
+    vi.useFakeTimers({ toFake: ["Date"], now: clock });
+    const base = variant(agent019, { machineId: randomId().slice(0, 24) });
+    expect((await report(key, base)).status).toBe(200);
+    const s = (await call("GET", "/servers")).body.servers[0];
+    const rule = { threshold: 80, consecutiveReports: 1, recoveryReports: 1, channelIds: [channel.id] };
+    await call("PUT", `/servers/${s.id}/alert-rules`, { rules: [{ metric: "cpu", ...rule }, { metric: "memory", ...rule }] });
+    const before = (await call("GET", `/monitors/${s.monitorId}`)).body.lastCheckedAt;
+    // both sends hang until released: a channel that never answers must not hold back the heartbeat or the other notice
+    let release = () => {};
+    const held = new Promise<void>((resolve) => { release = resolve; });
+    email.mockImplementation(async () => { await held; });
+    clock += 61_000; vi.setSystemTime(clock);
+    const pending = report(key, variant(base, { cpu: 95, memTotal: 1000, memUsed: 950 }));
+    try {
+      await vi.waitFor(() => expect(email).toHaveBeenCalledTimes(2), { timeout: 10_000 });
+      const after = (await call("GET", `/monitors/${s.monitorId}`)).body.lastCheckedAt;
+      expect(after).toBeTruthy();
+      expect(after).not.toBe(before);
+    } finally {
+      release();
+      email.mockImplementation(async () => {});
+    }
+    expect((await pending).status).toBe(200);
   });
 
   it("validates rule definitions and channel ownership", async () => {

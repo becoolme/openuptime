@@ -112,10 +112,10 @@ export default function ServerDetail({ id }: { id: string }) {
     const value = r.current == null ? "—" : `${r.current.toFixed(1)}%`;
     const threshold = `${r.threshold}%`;
     return r.metric === "disk"
-      ? t("Warning: disk {mount} {value} (threshold {threshold}%)").replace("{mount}", r.mount).replace("{value}", value).replace("{threshold}", threshold)
+      ? t("Warning: disk {mount} {value} (threshold {threshold})").replace("{mount}", r.mount).replace("{value}", value).replace("{threshold}", threshold)
       : r.metric === "cpu"
-        ? t("Warning: CPU {value} (threshold {threshold}%)").replace("{value}", value).replace("{threshold}", threshold)
-        : t("Warning: memory {value} (threshold {threshold}%)").replace("{value}", value).replace("{threshold}", threshold);
+        ? t("Warning: CPU {value} (threshold {threshold})").replace("{value}", value).replace("{threshold}", threshold)
+        : t("Warning: memory {value} (threshold {threshold})").replace("{value}", value).replace("{threshold}", threshold);
   });
   const showIp = (v: string) => (hide ? maskIp(v) : v);
   const tagList = [...new Set(tags.split(",").map((x) => x.trim()).filter(Boolean))];

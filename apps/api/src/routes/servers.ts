@@ -198,12 +198,14 @@ export const agent = new Hono<AppEnv>()
       const stored = await repo.serverByMachine(owner.projectId, r.machineId);
       return stored ? resumeReport(stored) : c.json({ ok: true, interval: s.intervalSec });
     }
-    if (recorded.transitions.length) {
-      await notifyServerAlertTransitions(repo, owner.orgId, { id: s.id, projectId: s.projectId, monitorId: s.monitorId, name: s.name, hostname: host.hostname || s.hostname }, recorded.transitions, entitlements);
-    }
-    if (s.monitorId) {
-      const m = await repo.getMonitor(owner.orgId, s.monitorId, null);
-      if (m) await acceptHeartbeat(repo, m, entitlements);
+    // the heartbeat first: a slow alert channel must not make the server look offline, and a failed heartbeat must not lose a warning
+    try {
+      if (s.monitorId) {
+        const m = await repo.getMonitor(owner.orgId, s.monitorId, null);
+        if (m) await acceptHeartbeat(repo, m, entitlements);
+      }
+    } finally {
+      if (recorded.transitions.length) await notifyServerAlertTransitions(repo, owner.orgId, { id: s.id, projectId: s.projectId, monitorId: s.monitorId, name: s.name, hostname: host.hostname || s.hostname }, recorded.transitions, entitlements);
     }
     return c.json({ ok: true, interval: s.intervalSec });
   });

@@ -22,10 +22,10 @@ const titleKey = (kind: ServerAlertTransition["kind"], metric: ServerAlertMetric
 
 const bodyKey = (kind: ServerAlertTransition["kind"], metric: ServerAlertMetric) =>
   metric === "cpu"
-    ? kind === "triggered" ? "{value}% is above the {threshold}% threshold." : "CPU usage is back to {value}%, below the {threshold}% threshold."
+    ? kind === "triggered" ? "{value} is above the {threshold} threshold." : "CPU usage is back to {value}, below the {threshold} threshold."
     : metric === "memory"
-      ? kind === "triggered" ? "Memory usage is {value}%, above the {threshold}% threshold." : "Memory usage is back to {value}%, below the {threshold}% threshold."
-      : kind === "triggered" ? "Disk {mount} is {value}% full, above the {threshold}% threshold." : "Disk {mount} is back to {value}% full, below the {threshold}% threshold.";
+      ? kind === "triggered" ? "Memory usage is {value}, above the {threshold} threshold." : "Memory usage is back to {value}, below the {threshold} threshold."
+      : kind === "triggered" ? "Disk {mount} is {value} full, above the {threshold} threshold." : "Disk {mount} is back to {value} full, below the {threshold} threshold.";
 
 /** The notice a resource warning or recovery sends to each configured channel. */
 export function serverResourceNotice(server: Pick<Target, "id" | "projectId" | "monitorId" | "name" | "hostname">, transition: ServerAlertTransition): Notice {
@@ -107,10 +107,8 @@ async function sendRuleNotice(repo: Repo, orgId: string, server: Target, rule: S
   await repo.logDeliveries(rows).catch((e) => log.error("server usage alert log failed", e));
 }
 
-/** Send the notices for the warnings and recoveries one accepted server report produced. Never throws. */
+/** Send the notices for the warnings and recoveries one accepted server report produced, all at once. Never throws. */
 export async function notifyServerAlertTransitions(repo: Repo, orgId: string, server: Target, transitions: ServerAlertTransition[], entitlements: Entitlements = unmetered) {
-  for (const transition of transitions) {
-    await sendRuleNotice(repo, orgId, server, transition.rule, transition, entitlements)
-      .catch((e) => log.error("server usage alert failed", { err: e, serverId: server.id, ruleId: transition.rule.id }));
-  }
+  await Promise.all(transitions.map((transition) => sendRuleNotice(repo, orgId, server, transition.rule, transition, entitlements)
+    .catch((e) => log.error("server usage alert failed", { err: e, serverId: server.id, ruleId: transition.rule.id }))));
 }

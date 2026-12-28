@@ -137,6 +137,7 @@ sudo systemctl restart openuptime-agent`;
     <p>Each server can have optional rules for CPU, memory and individual disk mounts. A rule sets a percentage threshold, how many reports in a row must reach it before a warning opens, how many reports in a row must stay below it to clear the warning, and which alert channels receive the warning and its recovery.</p>
     <p>A single spike does not warn. A warning opens once when the streak completes and sends one recovery when the configured low reports are seen. Replaying a report, a missing mount or an unknown total never clears an active warning; a gap in reports resets the streaks, and a server that stops reporting is handled by its offline monitor.</p>
     <p>Usage rules use the readings in each report, so no agent update or extra command is needed. Leave the channels empty to use every channel of the project; maintenance windows, server mutes and channel permissions apply as they do to other alerts.</p>
+    <p>A webhook channel gets <code>server.resource</code> for a warning and <code>server.resource.recovered</code> for a recovery, sent with its own method, headers, template and signature. A channel limited to certain events receives them only when they are selected. A failed usage notice is recorded in the delivery log and is not retried.</p>
     <p>The server page shows the current reading and any active warning next to the matching CPU, memory and disk charts.</p>
 
     <h2 id="alerts">Offline alerts</h2>
@@ -297,6 +298,7 @@ sudo systemctl restart openuptime-agent`;
     <p>每台服务器都可以为 CPU、内存和各个磁盘挂载点分别设置可选规则。每条规则包括百分比阈值、连续多少次上报达到阈值后开始告警、连续多少次上报低于阈值后解除告警，以及接收告警和恢复通知的告警渠道。</p>
     <p>单次尖峰不会告警。连续次数达到后只告警一次，并且看到配置的连续低读数后只发送一次恢复通知。重放上报、缺少挂载点或总量未知都不会清除进行中的告警；上报出现间隔会重置连续计数，服务器停止上报时由离线监控处理。</p>
     <p>用量规则使用每次上报里的读数，因此不需要更新 Agent，也不需要额外命令。告警渠道留空表示发送到项目的全部渠道；维护窗口、服务器静音和渠道权限与其他告警一样生效。</p>
+    <p>Webhook 渠道在告警时收到 <code>server.resource</code>，恢复时收到 <code>server.resource.recovered</code>，并使用该渠道自己的请求方法、请求头、模板和签名。只接收部分事件的渠道，需要选中这些事件才会收到。用量通知发送失败时会记入投递日志，不会重试。</p>
     <p>服务器详情页会在对应的 CPU、内存和磁盘图表旁显示当前读数和进行中的告警。</p>
 
     <h2 id="alerts-zh">离线告警</h2>

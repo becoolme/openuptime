@@ -1,6 +1,7 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { zh } from "../lib/zh";
 import { ResourceAlerts } from "./ServerAlerts";
 
 describe("server usage alert rules", () => {
@@ -20,5 +21,11 @@ describe("server usage alert rules", () => {
     expect(html).toContain("Disk /data");
     expect(html).toContain("40.0%");
     expect(html).toContain("Consecutive reports");
+  });
+
+  it("leaves the percent sign to the value in warning texts", () => {
+    const warnings = Object.entries(zh).filter(([key]) => key.startsWith("Warning: "));
+    expect(warnings).toHaveLength(3);
+    for (const text of warnings.flat()) expect(text).not.toMatch(/\{(value|threshold)\}%/);
   });
 });
