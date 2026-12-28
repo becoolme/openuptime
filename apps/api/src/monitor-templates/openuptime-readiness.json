@@ -22,7 +22,8 @@
         "zh": "实例的 /api/ready 地址，通常不需要凭据。"
       },
       "required": false,
-      "default": "https://openuptime.app/api/ready"
+      "default": "https://openuptime.app/api/ready",
+      "docsUrl": "https://openuptime.app/docs/self-host"
     },
     {
       "key": "serviceName",
@@ -70,5 +71,6 @@
       "openuptime",
       "readiness"
     ]
-  }
+  },
+  "docsUrl": "https://openuptime.app/docs/self-host"
 }

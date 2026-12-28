@@ -21,7 +21,8 @@
         "en": "For example https://api.example.com/actuator/health.",
         "zh": "例如 https://api.example.com/actuator/health。"
       },
-      "required": true
+      "required": true,
+      "docsUrl": "https://docs.spring.io/spring-boot/reference/actuator/endpoints.html"
     },
     {
       "key": "serviceName",
@@ -86,5 +87,6 @@
       "spring-boot",
       "actuator"
     ]
-  }
+  },
+  "docsUrl": "https://docs.spring.io/spring-boot/reference/actuator/endpoints.html"
 }

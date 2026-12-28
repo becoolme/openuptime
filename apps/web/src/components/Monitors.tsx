@@ -396,7 +396,7 @@ export default function Monitors() {
           </div>
         </>
       )}
-      {open && !everything && <MonitorForm draft={draft ?? undefined} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
+      {open && !everything && <MonitorForm draft={draft ?? undefined} fromTemplate={!!draft} onClose={() => { setOpen(false); setDraft(null); }} onSaved={() => { setOpen(false); setDraft(null); load(); window.dispatchEvent(new Event("ou:changed")); }} />}
     </>
   );
 }
@@ -427,7 +427,7 @@ const API_FLOW_EXAMPLE = JSON.stringify({
 const PROBED: readonly Monitor["type"][] = ["http", "tcp", "websocket", "mcp", "ping"];
 
 /** Create a monitor, or edit one when `monitor` is given (its type is fixed). */
-export function MonitorForm({ monitor, draft, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; onClose: () => void; onSaved: () => void }) {
+export function MonitorForm({ monitor, draft, fromTemplate = false, onClose, onSaved }: { monitor?: Monitor; draft?: MonitorTemplateDraft; fromTemplate?: boolean; onClose: () => void; onSaved: () => void }) {
   const source = monitor ?? draft;
   // a list or range of statuses instead of one; the server checks the syntax
   const [customStatus, setCustomStatus] = useState(!!source?.acceptedStatuses);
@@ -553,7 +553,7 @@ export function MonitorForm({ monitor, draft, onClose, onSaved }: { monitor?: Mo
     }
   }
   return (
-    <Modal as="form" onClose={onClose} onSubmit={submit} backdropClose={false} title={monitor ? t("Edit monitor") : draft ? t("New monitor from template") : t("New monitor")} closeLabel={t("Close")} footer={<>
+    <Modal as="form" onClose={onClose} onSubmit={submit} backdropClose={false} title={monitor ? t("Edit monitor") : draft && fromTemplate ? t("New monitor from template") : t("New monitor")} closeLabel={t("Close")} footer={<>
           {err && <p className="err" role="alert">{err}{upgrade && <> <a href={upgrade}>{t("Upgrade")}</a></>}</p>}
           <div className="mact">
             <div className="est"><b>≈ {Math.round((30 * 86400) / Math.max(1, f.intervalSec) * (PROBED.includes(f.type) ? Math.max(1, new Set(f.regions).size) : 1)).toLocaleString()} {t("checks / month")}</b>{PROBED.includes(f.type) && new Set(f.regions).size > 1 && <small> · {t("each region counts as a check")}</small>}</div>

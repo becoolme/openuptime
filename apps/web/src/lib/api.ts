@@ -45,10 +45,10 @@ export type Monitor = {
 export type MonitorTemplateText = { en: string; zh: string };
 export type MonitorTemplateInput = {
   key: string; type: "string" | "number" | "boolean" | "url" | "secret";
-  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: string;
+  label: MonitorTemplateText; description?: MonitorTemplateText; required: boolean; default?: unknown; placeholder?: string; docsUrl?: string;
 };
 export type MonitorTemplate = {
-  version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText;
+  version: number; id: string; name: MonitorTemplateText; description: MonitorTemplateText; docsUrl?: string;
   inputs: MonitorTemplateInput[]; supportedSettings: string[]; monitor?: Record<string, unknown>;
 };
 export type MonitorTemplateDraft = Partial<Monitor> & { name: string; type: Monitor["type"]; target: string };

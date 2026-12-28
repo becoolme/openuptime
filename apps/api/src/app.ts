@@ -8,7 +8,7 @@ import { createAuth, currentSession, NATIVE_CALLBACK, signupDisabled, slugify, t
 import { connectionString, databaseOptions, type AppEnv } from "./env";
 import { lazy } from "./lazy";
 import { mountMcp } from "./mcp-route";
-import { apiBodyLimit, credentialRateLimit, rejectInAllProjects, requireOrg } from "./middleware";
+import { apiBodyLimit, credentialRateLimit, nonMutatingPost, rejectInAllProjects, requireOrg } from "./middleware";
 import { alertLog, settings } from "./routes/alert-log";
 import { channels } from "./routes/channels";
 import { push } from "./routes/push";
@@ -331,7 +331,7 @@ export function createApp(openDatabase: OpenDatabase, options: { edition?: Editi
   if (edition.audit) {
     authed.use("*", async (c, next) => {
       await next();
-      if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method)) return;
+      if (!["POST", "PUT", "PATCH", "DELETE"].includes(c.req.method) || nonMutatingPost(c.req.method, c.req.path)) return;
       const status = c.res.status;
       if (status < 200 || status >= 300) return;
       const principal = c.get("requestPrincipal");

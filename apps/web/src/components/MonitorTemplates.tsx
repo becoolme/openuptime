@@ -14,16 +14,22 @@ function defaults(inputs: MonitorTemplateInput[]): Values {
 }
 
 function InputField({ input, value, disabled, onChange }: { input: MonitorTemplateInput; value: unknown; disabled: boolean; onChange: (value: unknown) => void }) {
-  const label = <span>{text(input.label)}{input.required && <b aria-label={t("required")}> *</b>}</span>;
+  const id = `mt-${input.key}`;
+  const label = <label htmlFor={id}>{text(input.label)}{input.required && <b aria-label={t("required")}> *</b>}</label>;
+  const meta = <small className="faint mono" style={{ display: "block" }}>
+    {input.type}{input.default !== undefined && <> · {t("Default")}: {String(input.default)}</>}{input.docsUrl && <> · <a href={input.docsUrl} target="_blank" rel="noreferrer">{t("Docs")}</a></>}
+  </small>;
   const description = input.description && <small className="muted">{text(input.description)}</small>;
   if (input.type === "boolean") {
-    return <label className="fld" style={{ gridTemplateColumns: "auto 1fr", alignItems: "center" }}>
-      <input type="checkbox" checked={value === true} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
-      <span>{label}{description}</span>
-    </label>;
+    return <div className="fld" style={{ gridTemplateColumns: "auto 1fr", alignItems: "center" }}>
+      <input id={id} type="checkbox" checked={value === true} disabled={disabled} onChange={(e) => onChange(e.target.checked)} />
+      <span>{label}{meta}{description}</span>
+    </div>;
   }
-  return <label className="fld">{label}
+  return <div className="fld">{label}
+    {meta}
     <input
+      id={id}
       className="in mono"
       type={input.type === "number" ? "number" : input.type === "url" ? "url" : input.type === "secret" ? "password" : "text"}
       autoComplete={input.type === "secret" ? "off" : undefined}
@@ -37,7 +43,7 @@ function InputField({ input, value, disabled, onChange }: { input: MonitorTempla
       }}
     />
     {description}
-  </label>;
+  </div>;
 }
 
 /** Browse the local template catalog, fill typed inputs and expand one into the normal editable monitor form. */
@@ -123,6 +129,7 @@ export default function MonitorTemplates({ initialSearch, onClose, onDraft }: { 
       <div>
         <h3 style={{ marginBottom: 4 }}>{text(detail.name)}</h3>
         <p className="muted" style={{ margin: 0 }}>{text(detail.description)}</p>
+        {detail.docsUrl && <a href={detail.docsUrl} target="_blank" rel="noreferrer">{t("Docs")}</a>}
       </div>
       {detail.inputs.map((input) => <InputField key={input.key} input={input} value={values[input.key]} disabled={busy} onChange={(value) => { setValues((current) => ({ ...current, [input.key]: value })); setCopied(false); }} />)}
       {detail.inputs.length === 0 && <p className="muted">{t("This template has no inputs.")}</p>}

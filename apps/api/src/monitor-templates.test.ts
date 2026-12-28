@@ -30,6 +30,8 @@ describe("monitor template catalog", () => {
       expect(template.name.en).toBeTruthy();
       expect(template.name.zh).toBeTruthy();
       expect(template.inputs.filter((input) => input.type === "secret").every((input) => input.default === undefined)).toBe(true);
+      expect(template.docsUrl).toMatch(/^https:\/\//);
+      expect(template.inputs.some((input) => input.docsUrl)).toBe(true);
       for (const input of template.inputs.filter((input) => input.type === "url" && input.default !== undefined)) {
         const url = new URL(String(input.default));
         expect(url.username).toBe("");
@@ -101,6 +103,10 @@ describe("monitor template catalog", () => {
     const secretInTarget = copy(valid);
     secretInTarget.monitor.target = "https://example.com/{{accessToken}}";
     expect(messages(() => validateTemplateCatalog([secretInTarget]))).toMatch(/may only be used in headers or requestBody/);
+
+    const badDocs = copy(valid);
+    badDocs.docsUrl = "https://user:pass@docs.example.com/";
+    expect(messages(() => validateTemplateCatalog([badDocs]))).toMatch(/documentation URL/);
 
     const secretDefault = copy(valid);
     secretDefault.inputs.find((input) => input.key === "accessToken")!.default = "not-allowed";

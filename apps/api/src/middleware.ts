@@ -36,6 +36,12 @@ export const API_WRITE_LIMIT = 120;
 
 const monitorTemplateDraftRoute = /^\/api\/monitor-templates\/[a-z0-9][a-z0-9-]{1,62}[a-z0-9]\/draft$/;
 
+/**
+ * POST routes whose success changes no stored state. OAuth read authorization and mutation auditing treat them as reads;
+ * abuse limits can still classify them separately because validation cost is not the same thing as mutation cost.
+ */
+export const nonMutatingPost = (method: string, path: string) => method === "POST" && (path === "/api/monitors/import/preview" || monitorTemplateDraftRoute.test(path));
+
 /** Stable, non-secret identity of the credential a request was verified with. */
 function credentialKey(c: Context<AppEnv>) {
   const p = c.get("requestPrincipal");
@@ -80,8 +86,7 @@ export const requireOrg = createMiddleware<AppEnv>(async (c, next) => {
       throw new HTTPException(401, { message: "This authorization was revoked" });
     }
     if (grant) {
-      const readOnlyPost = c.req.method === "POST" && (c.req.path === "/api/monitors/import/preview" || monitorTemplateDraftRoute.test(c.req.path));
-      const write = !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !readOnlyPost;
+      const write = !["GET", "HEAD", "OPTIONS"].includes(c.req.method) && !nonMutatingPost(c.req.method, c.req.path);
       if (!grant.scopes.includes(write ? "mcp:write" : "mcp:read") && !(write ? false : grant.scopes.includes("mcp:write"))) {
         throw new HTTPException(403, { message: `This token lacks the ${write ? "mcp:write" : "mcp:read"} scope` });
       }

@@ -11,7 +11,7 @@ describe("a monitor form opened from a template", () => {
       expectedStatus: 200, failureThreshold: 2, headers: { Authorization: "Bearer fixture-token" }, tags: ["spring-boot"],
       jsonAssertions: [{ path: "$.status", op: "equals", value: "UP", type: "string" }],
     };
-    const html = renderToStaticMarkup(createElement(MonitorForm, { draft, onClose() {}, onSaved() {} }));
+    const html = renderToStaticMarkup(createElement(MonitorForm, { draft, fromTemplate: true, onClose() {}, onSaved() {} }));
     expect(html).toContain("New monitor from template");
     expect(html).toContain('value="Billing API health"');
     expect(html).toContain('value="https://api.example.com/actuator/health"');

@@ -21,7 +21,23 @@ describe("shareable monitor-template links", () => {
   });
 
   it("ignores malformed typed values and omits empty values", () => {
-    expect(monitorTemplateQuery("template", inputs, { host: "", enabled: false })).toBe("template=template&enabled=false");
-    expect(monitorTemplateInputsFromQuery("template=template&interval=abc&enabled=yes&accessToken=hidden", inputs)).toEqual({});
+    expect(monitorTemplateQuery("template", inputs, { host: "", enabled: false })).toBe("template=template&input.enabled=false");
+    expect(monitorTemplateInputsFromQuery("template=template&input.interval=abc&input.enabled=yes&input.accessToken=hidden", inputs)).toEqual({});
+  });
+
+  it("never writes or accepts a credential-bearing URL input", () => {
+    const query = monitorTemplateQuery("template", inputs, { host: "https://user:pass@example.com/private", serviceName: "Billing API" });
+    expect(query).not.toContain("user");
+    expect(query).not.toContain("pass");
+    expect(query).toBe("template=template&input.serviceName=Billing+API");
+    expect(monitorTemplateInputsFromQuery("template=template&input.host=https%3A%2F%2Fuser%3Apass%40example.com%2Fprivate", inputs)).toEqual({});
+  });
+
+  it("namespaces input parameters so keys cannot collide with the template selector", () => {
+    const keyCollision: MonitorTemplateInput[] = [{ key: "template", type: "string", label: { en: "Template", zh: "模板" }, required: false }];
+    const query = monitorTemplateQuery("spring-boot-actuator-health", keyCollision, { template: "input value" });
+    expect(query).toBe("template=spring-boot-actuator-health&input.template=input+value");
+    expect(monitorTemplateInputsFromQuery(query, keyCollision)).toEqual({ template: "input value" });
+    expect(monitorTemplateInputsFromQuery("template=spring-boot-actuator-health&template=input+value", keyCollision)).toEqual({});
   });
 });

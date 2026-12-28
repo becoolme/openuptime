@@ -33,6 +33,14 @@ export const SUPPORTED_MONITOR_SETTINGS = [
 const supported = new Set<string>(SUPPORTED_MONITOR_SETTINGS);
 
 const inputTypes = ["string", "number", "boolean", "url", "secret"] as const;
+const docsUrl = z.string().max(2048).refine((value) => {
+  try {
+    const url = new URL(value);
+    return (url.protocol === "http:" || url.protocol === "https:") && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}, "Use an absolute http(s) documentation URL without credentials");
 const inputSchema = z.object({
   key: z.string().regex(/^[a-z][A-Za-z0-9]{0,39}$/),
   type: z.enum(inputTypes),
@@ -41,6 +49,7 @@ const inputSchema = z.object({
   required: z.boolean().default(false),
   default: z.unknown().optional(),
   placeholder: z.string().max(120).optional(),
+  docsUrl: docsUrl.optional(),
 }).strict();
 
 const templateSchema = z.object({
@@ -48,6 +57,7 @@ const templateSchema = z.object({
   id: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$/),
   name: translated,
   description: translated,
+  docsUrl: docsUrl.optional(),
   inputs: z.array(inputSchema).max(20),
   supportedSettings: z.array(z.enum(SUPPORTED_MONITOR_SETTINGS)).min(1),
   monitor: z.record(z.string(), z.unknown()),
