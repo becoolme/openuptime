@@ -106,6 +106,9 @@ describe.skipIf(!url)("outbound private probes", () => {
 
   const payload = (over: Record<string, unknown> = {}) => ({ type: "http", target: `${httpBase}/ok`, method: "GET", expectedStatus: 200, timeoutMs: 2000, keyword: null, keywordMode: "contains", expectedLocation: null, headers: {}, wsMessage: null, requestBody: null, ...over });
 
+  /** Keeps other suites' scheduler ticks in the shared test database from claiming these manual-check monitors. */
+  const park = (id: string) => admin.query("update monitor set next_check_at = now() + interval '1 day' where id = $1", [id]);
+
   it("enrolls a probe, runs private HTTP GET and TCP checks, and treats a disconnected private region as inconclusive", async () => {
     const { call, orgId, projectId } = await signUp();
     const suffix = Math.random().toString(36).slice(2, 8);
@@ -124,6 +127,7 @@ describe.skipIf(!url)("outbound private probes", () => {
 
     const httpMonitor = await call("POST", "/monitors", { name: "Internal web", type: "http", target: `${httpBase}/ok`, regions: [region], failureThreshold: 1 });
     expect(httpMonitor.status).toBe(201);
+    await park(httpMonitor.body.id);
     const postMonitor = await call("POST", "/monitors", { name: "Internal post", type: "http", target: `${httpBase}/ok`, method: "POST", regions: [region] });
     expect(postMonitor.status).toBe(400);
     expect(postMonitor.body.code).toBe("regions_not_supported");
@@ -132,6 +136,7 @@ describe.skipIf(!url)("outbound private probes", () => {
     expect(mixed.body.code).toBe("regions_mixed_private");
     const tcpMonitor = await call("POST", "/monitors", { name: "Internal tcp", type: "tcp", target: `127.0.0.1:${tcpPort}`, regions: [region], failureThreshold: 1 });
     expect(tcpMonitor.status).toBe(201);
+    await park(tcpMonitor.body.id);
 
     const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 2, pollMs: 30, log: silent });
     const started = runner.start();
@@ -153,6 +158,7 @@ describe.skipIf(!url)("outbound private probes", () => {
       // a genuine target failure from a connected probe follows normal thresholds
       const failing = await call("POST", "/monitors", { name: "Internal failing", type: "http", target: `${httpBase}/fail`, regions: [region], failureThreshold: 2 });
       expect(failing.status).toBe(201);
+      await park(failing.body.id);
       expect((await call("POST", `/monitors/${failing.body.id}/check`)).status).toBe(200);
       expect((await call("POST", `/monitors/${failing.body.id}/check`)).status).toBe(200);
       const failingDetail = await call("GET", `/monitors/${failing.body.id}`);
@@ -251,6 +257,7 @@ describe.skipIf(!url)("outbound private probes", () => {
       await waitFor(async () => (await otherCall("GET", "/probes")).body.probes.find((p: { id: string }) => p.id === probeBId)?.connection === "connected");
       const tcpMonitor = await otherCall("POST", "/monitors", { name: "Denied tcp", type: "tcp", target: `127.0.0.1:${tcpPort}`, regions: [regionB] });
       expect(tcpMonitor.status).toBe(201);
+      await park(tcpMonitor.body.id);
       const refused = await otherCall("POST", `/monitors/${tcpMonitor.body.id}/check`);
       expect(refused.status).toBe(502);
       expect(refused.body.code).toBe("probe_unreachable");
@@ -356,6 +363,7 @@ describe.skipIf(!url)("outbound private probes", () => {
       name: "Echo auth", type: "http", target: `${httpBase}/echo-auth`, regions: [region], failureThreshold: 1, headers: { authorization: `Bearer ${secret}` },
     });
     expect(monitor.status).toBe(201);
+    await park(monitor.body.id);
     const runner = new OutboundProbe({ apiUrl: origin, token, concurrency: 1, pollMs: 20, log: silent });
     const started = runner.start();
     try {
