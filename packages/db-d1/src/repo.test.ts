@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { testDatabase } from "./test-db";
 import { schema as s, migrate, openDatabase } from "./index";
 import { recurrenceStarts } from "./maintenance";
@@ -482,6 +482,18 @@ describe("D1 scoped reads and atomic writes", () => {
     expect(await lease()).toBe(true);
     await test.repo.finishPeriodicWork("maintenance-job", true);
     expect(await lease()).toBe(false);
+  });
+
+  it("counts unpaused monitors that are overdue", async () => {
+    const before = await test.repo.overdueMonitors(600);
+    const [late, paused, recent] = [await monitor("late"), await monitor("late but paused"), await monitor("recent")];
+    const due = (id: string, secAgo: number, isPaused = 0) =>
+      test.db.run(sql`update monitor set next_check_at = ${Date.now() - secAgo * 1000}, paused = ${isPaused} where id = ${id}`);
+    await due(late.id, 700);
+    await due(paused.id, 700, 1);
+    await due(recent.id, 500);
+    expect(await test.repo.overdueMonitors(600)).toBe(before + 1);
+    for (const m of [late, paused, recent]) await due(m.id, 0, 1);
   });
 
   it("commits a field baseline and its notification together and rejects stale samples", async () => {
