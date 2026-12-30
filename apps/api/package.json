@@ -19,7 +19,7 @@
     "@better-auth/api-key": "1.7.30",
     "@better-auth/oauth-provider": "1.7.30",
     "@better-auth/passkey": "1.7.30",
-    "@hono/node-server": "^2.1.4",
+    "@hono/node-server": "^2.2.0",
     "@hono/zod-validator": "^0.9.1",
     "@openuptime/db-d1": "workspace:*",
     "@openuptime/db-pg": "workspace:*",
