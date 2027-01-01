@@ -61,7 +61,8 @@ const hostedRef = (ref: string) => {
 export const isHostedCheckout = (branch: string, upstream: string, descendsFromHosted: boolean) =>
   !/^(main|master)$/.test(branch) && (hostedBranch(branch) || hostedRef(upstream) || descendsFromHosted);
 
-const targetBranch = () => process.env.GITHUB_BASE_REF || process.env.GITHUB_REF_NAME || "";
+/** In CI: the base decides for a pull request; a pushed branch is judged by its name and history, as it is locally. */
+const baseBranch = () => process.env.GITHUB_BASE_REF || "";
 const localRef = (args: string[]) => {
   try {
     return execFileSync("git", ["rev-parse", "--abbrev-ref", "--symbolic-full-name", ...args], { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"] }).toString().trim();
@@ -100,7 +101,7 @@ const descendsFromHosted = () => hostedRefs().some((ref) => {
   });
 });
 const hosted = process.env.OPENUPTIME_HOSTED === "1"
-  || (targetBranch() ? hostedBranch(targetBranch()) : isHostedCheckout(localRef(["HEAD"]), localRef(["@{upstream}"]), descendsFromHosted()));
+  || (baseBranch() ? hostedBranch(baseBranch()) : isHostedCheckout(process.env.GITHUB_REF_NAME || localRef(["HEAD"]), localRef(["@{upstream}"]), descendsFromHosted()));
 
 describe("hosted checkout detection", () => {
   it("treats a cloud branch, a branch tracking one, or a branch descending from one as hosted", () => {
