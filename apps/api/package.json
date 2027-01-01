@@ -29,9 +29,9 @@
     "@openuptime/repo": "workspace:*",
     "better-auth": "^1.7.30",
     "hono": "^4.13.13",
-    "jose": "6.2.12",
+    "jose": "6.3.1",
     "nodemailer": "^10.1.0",
-    "re2js": "2.11.0",
+    "re2js": "2.13.1",
     "sirv": "^3.0.2",
     "zod": "^4.6.5"
   },
@@ -45,7 +45,7 @@
     "tsx": "^4.20.0",
     "typescript": "^7.0.2",
     "typescript-compiler-api": "npm:typescript@5.9.3",
-    "vitest": "^5.0.3",
+    "vitest": "^5.1.2",
     "wrangler": "^4.149.0",
     "ws": "8.21.0"
   }
