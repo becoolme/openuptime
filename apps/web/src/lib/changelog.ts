@@ -29,6 +29,15 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "overdue-log-any-database", date: "2027-01-01", edition: "community",
+    title: { en: "Overdue monitor log on every database", zh: "逾期监控日志适用于所有数据库" },
+    summary: { en: "The scheduler reports overdue monitors in its log even when the database hides its session list.", zh: "即使数据库不允许查看会话列表，调度器也会在日志中报告逾期的监控。" },
+    points: [
+      { en: "The log line for monitors more than ten minutes overdue no longer depends on the check for stuck database sessions.", zh: "监控逾期超过 10 分钟的日志不再依赖数据库卡住会话的检查。" },
+      { en: "On a database that refuses access to its session list, the stuck session check is skipped instead of logging an error every five minutes.", zh: "如果数据库拒绝访问会话列表，会跳过卡住会话的检查，不再每 5 分钟记录一次错误。" },
+    ],
+  },
+  {
     id: "check-history-cleanup", date: "2026-12-28", edition: "community",
     title: { en: "Reliable check history cleanup", zh: "更可靠的检测记录清理" },
     summary: { en: "Checks older than your retention setting are removed on time, also on large installs.", zh: "超过保留期的检测记录会按时清理，数据量大的部署也不例外。" },

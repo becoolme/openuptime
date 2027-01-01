@@ -13,6 +13,28 @@ afterAll(async () => {
   if (url) await db.$client.end();
 });
 
+describe("stuck session check on a database that refuses it", () => {
+  const failed = (cause: Error) => Object.assign(new Error("Failed query"), { cause });
+  const pgError = (code: string) => Object.assign(new Error("refused"), { name: "PostgresError", code });
+  const dropped = new Error("Network connection lost.");
+  /** A repo whose first query fails with `cause` and whose second one, if any, does what `next` says. */
+  const sweep = (cause: Error, next?: () => Promise<unknown>) => {
+    let calls = 0;
+    const execute = async () => { if (calls++ === 0) throw failed(cause); return next!(); };
+    return createRepo({ execute } as never).endStuckSessions!(300);
+  };
+
+  it("skips it when the database denies access, or a pooler drops only that query", async () => {
+    expect(await sweep(pgError("42501"))).toBeNull();
+    expect(await sweep(dropped, async () => [{}])).toBeNull();
+  });
+
+  it("still fails on any other error and when the database is unreachable", async () => {
+    await expect(sweep(pgError("57014"))).rejects.toThrow("Failed query");
+    await expect(sweep(dropped, async () => { throw new Error("still down"); })).rejects.toMatchObject({ cause: dropped });
+  });
+});
+
 describe.skipIf(!url)("withinLimit", () => {
   it("allows up to the limit then blocks, per key", async () => {
     const k = `test:${crypto.randomUUID()}`;
@@ -637,6 +659,16 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
     await db.update(schema.incident).set({ resolvedAt: new Date(), nextEscalationAt: null }).where(eq(schema.incident.id, reminder.id));
   });
 
+  it("counts unpaused monitors that are overdue", async () => {
+    // other suites share this database: only monitors two years behind, which no other test creates, are counted
+    const twoYears = 86400 * 730;
+    const before = await repo.overdueMonitors(twoYears);
+    const late = { organizationId: orgId, projectId, name: "late", type: "tcp" as const, target: "127.0.0.1:1", intervalSec: 60, nextCheckAt: new Date(Date.now() - (twoYears + 3600) * 1000) };
+    const added = await db.insert(schema.monitor).values([late, { ...late, paused: true }]).returning();
+    expect(await repo.overdueMonitors(twoYears)).toBe(before + 1);
+    for (const m of added) await db.delete(schema.monitor).where(eq(schema.monitor.id, m.id));
+  });
+
   it("ends only this app's sessions stuck in a transaction", async () => {
     // a name of its own keeps the sweep away from the sessions of other suites running at the same time
     const name = `openuptime-test-${crypto.randomUUID().slice(0, 8)}`;
@@ -649,8 +681,8 @@ describe.skipIf(!url)("alert deliveries, reminders and escalation", () => {
       const bystander = await other.$client.reserve();
       for (const s of [stuck, bystander]) await s`begin`;
       await new Promise((r) => setTimeout(r, 1100));
-      const swept = await createRepo(own).endStuckWork!({ transactionSec: 1, overdueSec: 86400 * 365 });
-      expect(swept.ended).toBe(1);
+      const swept = await createRepo(own).endStuckSessions!(1);
+      expect(swept).toBe(1);
       await expect(stuck`select 1`).rejects.toThrow();
       stuck.release();
       expect(await bystander`select 1 as ok`).toEqual([{ ok: 1 }]);

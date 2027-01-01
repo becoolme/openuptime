@@ -177,11 +177,16 @@ async function housekeeping(repo: Repo, queue: CheckQueue | undefined, total = 0
   // reminders and reports are claimed in the database before they are sent, so a coarse cadence is enough
   if (new Date().getMinutes() % 5 === 0) {
     // A worker killed mid-transaction can leave its connection open and its rows locked; claims skip locked monitors
-    // without a word, so end such sessions and say when monitors fall behind.
-    await step("stuck work", async () => {
-      const stuck = await repo.endStuckWork?.({ transactionSec: STUCK_TRANSACTION_SEC, overdueSec: OVERDUE_SEC });
-      if (stuck?.ended) log.error("ended database sessions stuck in a transaction", { ended: stuck.ended });
-      if (stuck?.overdue) log.error("monitors overdue", { overdue: stuck.overdue, overdueSec: OVERDUE_SEC });
+    // without a word, so say when monitors fall behind and end such sessions. Two steps: not every database lets the app
+    // look at its sessions, and the overdue count must not depend on it.
+    await step("overdue monitors", async () => {
+      const overdue = await repo.overdueMonitors(OVERDUE_SEC);
+      if (overdue) log.error("monitors overdue", { overdue, overdueSec: OVERDUE_SEC });
+    });
+    await step("stuck sessions", async () => {
+      const ended = await repo.endStuckSessions?.(STUCK_TRANSACTION_SEC);
+      if (ended) log.error("ended database sessions stuck in a transaction", { ended });
+      if (ended === null) log.debug("skipped the stuck session check: the database does not allow it");
     });
     await sendMaintenanceReminders(repo, entitlements).catch((e) => log.error("maintenance reminders failed", e));
     await sendMonthlyReports(repo, new Date(), entitlements).catch((e) => log.error("monthly reports failed", e));

@@ -48,6 +48,7 @@ describe("housekeeping", () => {
       claimEscalations: record("escalations", []),
       purgeExpired: async () => {},
       claimPeriodicWork: async () => false,
+      overdueMonitors: async () => 0,
     } as unknown as Repo;
     return { repo, called };
   }
@@ -145,7 +146,7 @@ describe("housekeeping", () => {
         purgeExpired: async () => { throw new Error("purge failed"); },
         claimPeriodicWork: async () => true,
         finishPeriodicWork: async () => {},
-        endStuckWork: async () => (stuck++, { ended: 0, overdue: 0 }),
+        overdueMonitors: async () => (stuck++, 0),
       });
       vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
       await runDueChecks(repo);
@@ -163,15 +164,37 @@ describe("housekeeping", () => {
     try {
       const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false }));
       const asked: unknown[] = [];
-      Object.assign(repo, { endStuckWork: async (o: unknown) => (asked.push(o), { ended: 2, overdue: 3 }) });
+      Object.assign(repo, {
+        overdueMonitors: async (sec: number) => (asked.push(["overdue", sec]), 3),
+        endStuckSessions: async (sec: number) => (asked.push(["sessions", sec]), 2),
+      });
       vi.setSystemTime(new Date("2026-01-01T00:04:00Z"));
       await runDueChecks(repo);
       expect(asked).toEqual([]);
       vi.setSystemTime(new Date("2026-01-01T00:05:00Z"));
       await runDueChecks(repo);
-      expect(asked).toEqual([{ transactionSec: 300, overdueSec: 600 }]);
+      expect(asked).toEqual([["overdue", 600], ["sessions", 300]]);
       expect(error).toHaveBeenCalledWith(expect.stringContaining('"ended":2'));
       expect(error).toHaveBeenCalledWith(expect.stringContaining('"overdue":3'));
+    } finally {
+      error.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ["is not allowed", async () => null, false],
+    ["fails", async () => { throw new Error("db down"); }, true],
+  ])("reports overdue monitors when the stuck session check %s", async (_name, endStuckSessions, logged) => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { repo } = idleRepo(async () => ({ mcpAlerts: false, deliveries: false, followUps: false }));
+      Object.assign(repo, { overdueMonitors: async () => 3, endStuckSessions });
+      vi.setSystemTime(new Date("2026-01-01T00:05:00Z"));
+      await runDueChecks(repo);
+      expect(error).toHaveBeenCalledWith(expect.stringContaining('"overdue":3'));
+      expect(error.mock.calls.some(([line]) => String(line).includes("stuck sessions failed"))).toBe(logged);
     } finally {
       error.mockRestore();
       vi.useRealTimers();

@@ -2345,14 +2345,29 @@ export function createRepo(db: DbExecutor): Repo {
           and (next_refresh_at is null or next_refresh_at <= now())) as inventories`);
       return { mcpAlerts: row.mcp_alerts, deliveries: row.deliveries, followUps: row.follow_ups, alertGroups: row.alert_groups, inventories: row.inventories };
     },
-    async endStuckWork(o) {
-      // Only sessions of this role, database and application name; pg_terminate_backend runs on the filtered rows alone.
-      const [row] = await db.execute<{ ended: number; overdue: number }>(sql`select
-        (select count(*) filter (where pg_terminate_backend(s.pid)) from (select pid from pg_stat_activity
-          where usename = current_user and datname = current_database() and application_name = current_setting('application_name')
-            and pid <> pg_backend_pid() and xact_start < now() - make_interval(secs => ${o.transactionSec})) s)::int as ended,
-        (select count(*) from monitor where not paused and next_check_at < now() - make_interval(secs => ${o.overdueSec}))::int as overdue`);
-      return { ended: Number(row.ended), overdue: Number(row.overdue) };
+    async endStuckSessions(transactionSec) {
+      try {
+        // Only sessions of this role, database and application name; pg_terminate_backend runs on the filtered rows alone.
+        const [row] = await db.execute<{ ended: number }>(sql`select count(*) filter (where pg_terminate_backend(s.pid))::int as ended
+          from (select pid from pg_stat_activity
+            where usename = current_user and datname = current_database() and application_name = current_setting('application_name')
+              and pid <> pg_backend_pid() and xact_start < now() - make_interval(secs => ${transactionSec})) s`);
+        return Number(row.ended);
+      } catch (e) {
+        const cause = (e as { cause?: { name?: string; code?: string } }).cause;
+        // some hosted databases refuse pg_stat_activity
+        if (cause?.code === "42501") return null;
+        if (cause?.name === "PostgresError") throw e;
+        // Behind a connection pooler that refusal can arrive as a dropped connection without a code. When the database
+        // still answers, it was this query that was turned away; when it does not, the outage is the error to report.
+        await db.execute(sql`select 1`).catch(() => { throw e; });
+        return null;
+      }
+    },
+    async overdueMonitors(overdueSec) {
+      const [row] = await db.execute<{ overdue: number }>(sql`select count(*)::int as overdue from monitor
+        where not paused and next_check_at < now() - make_interval(secs => ${overdueSec})`);
+      return Number(row.overdue);
     },
     async sweepStuckDeliveries(o) {
       const t = schema.alertDelivery;

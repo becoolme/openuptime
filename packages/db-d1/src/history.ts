@@ -32,7 +32,7 @@ export function regionQueries(monitorId: string, results: Parameters<Repo["recor
     rollup(s.checkDailyRollup, monitorId, summary.ok, summary.latencyMs ?? null, Math.floor(at / 86400000) * 86400000)];
 }
 
-export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionResults" | "purgeExpired" | "endStuckWork"> {
+export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionResults" | "purgeExpired" | "overdueMonitors"> {
   return {
     async recordCheck(r) {
       // The Worker clock places the row and its rollup buckets; reading D1's clock first would cost a round trip per check.
@@ -73,9 +73,9 @@ export function historyRepo(db: Db): Pick<Repo, "recordCheck" | "recordRegionRes
         sql`delete from field_change_event where id in (select id from field_change_event where changed_at < ${clock} - ${FIELD_CHANGE_HISTORY_RETENTION_DAYS * 86400000} limit 10000)`,
       ]) await db.run(query);
     },
-    async endStuckWork(o) {
-      const [row] = await db.all<{ overdue: number }>(sql`select count(*) as overdue from monitor where not paused and next_check_at < ${clock} - ${o.overdueSec * 1000}`);
-      return { ended: 0, overdue: row.overdue };
+    async overdueMonitors(overdueSec) {
+      const [row] = await db.all<{ overdue: number }>(sql`select count(*) as overdue from monitor where not paused and next_check_at < ${clock} - ${overdueSec * 1000}`);
+      return row.overdue;
     },
   };
 }

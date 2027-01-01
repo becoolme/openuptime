@@ -1503,10 +1503,12 @@ export interface Repo {
   pendingHousekeeping?(): Promise<{ mcpAlerts: boolean; deliveries: boolean; followUps: boolean; alertGroups?: boolean; inventories?: boolean }>;
   /**
    * End this app's database sessions whose transaction has been open longer than `transactionSec` (a worker that died
-   * mid-transaction keeps its row locks, and claims skip locked monitors), and count unpaused monitors overdue by more than
-   * `overdueSec`. Optional: a repo without it does neither.
+   * mid-transaction keeps its row locks, and claims skip locked monitors). Returns how many it ended, or null when the
+   * database does not let the app see its sessions. Optional: a backend without sessions leaves it out.
    */
-  endStuckWork?(o: { transactionSec: number; overdueSec: number }): Promise<{ ended: number; overdue: number }>;
+  endStuckSessions?(transactionSec: number): Promise<number | null>;
+  /** How many unpaused monitors are overdue by more than `overdueSec`. */
+  overdueMonitors(overdueSec: number): Promise<number>;
   /** All alerts of one incident, oldest first and including the grouped summaries that covered it, when the incident is in the key's projects. */
   incidentDeliveries(orgId: string, incidentId: string, scope: Scope): Promise<AlertDelivery[]>;
   /** Those of `ids` that are unresolved incidents of the workspace. */
