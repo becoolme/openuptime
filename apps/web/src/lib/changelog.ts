@@ -29,7 +29,7 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
-    id: "overdue-log-any-database", date: "2026-12-28", edition: "community",
+    id: "overdue-log-any-database", date: "2027-01-01", edition: "community",
     title: { en: "Overdue monitor log on every database", zh: "逾期监控日志适用于所有数据库" },
     summary: { en: "The scheduler reports overdue monitors in its log even when the database hides its session list.", zh: "即使数据库不允许查看会话列表，调度器也会在日志中报告逾期的监控。" },
     points: [
