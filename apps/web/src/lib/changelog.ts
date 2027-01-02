@@ -29,6 +29,16 @@ export interface ChangelogEntry {
 /** Community entries, newest first within a day. Cloud-only entries are added by changelog-cloud.ts. */
 export const COMMUNITY_ENTRIES: ChangelogEntry[] = [
   {
+    id: "mcp-all-workspaces-connect", date: "2027-01-02", edition: "community",
+    title: { en: "MCP connects with all workspaces", zh: "授权所有工作区后可连接 MCP" },
+    summary: { en: "MCP clients authorized for all workspaces connect again right after you approve them.", zh: "授权“所有工作区”的 MCP 客户端，批准后即可正常连接。" },
+    points: [
+      { en: "The connection is no longer refused for lacking a workspace header that most clients have no way to send.", zh: "不再因为缺少工作区请求头而拒绝连接，多数客户端本来就无法发送该请求头。" },
+      { en: "The agent lists your workspaces first, then names one in each tool call; a call that names none is still refused.", zh: "智能体先列出工作区，再在每次工具调用中指明一个；未指明工作区的调用仍会被拒绝。" },
+    ],
+    link: { href: "/docs/mcp", label: { en: "Read the MCP docs", zh: "阅读 MCP 文档" } },
+  },
+  {
     id: "overdue-log-any-database", date: "2027-01-01", edition: "community",
     title: { en: "Overdue monitor log on every database", zh: "逾期监控日志适用于所有数据库" },
     summary: { en: "The scheduler reports overdue monitors in its log even when the database hides its session list.", zh: "即使数据库不允许查看会话列表，调度器也会在日志中报告逾期的监控。" },

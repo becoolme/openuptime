@@ -185,6 +185,23 @@ describe.skipIf(!url)("oauth + mcp end to end", () => {
     expect(everyWs.workspaces).toHaveLength(2);
     expect((await req("/api/monitors", { headers: { ...allRead, "x-workspace-id": first } })).status).toBe(200);
 
+    // MCP clients cannot know a workspace id before they connect: the handshake, the tool list and list_workspaces work
+    // without the header, and a tool then names its workspace as an argument. None is ever picked implicitly.
+    const mcpAll = async (method: string, params: unknown = {}) => {
+      const r = await req("/api/mcp", { method: "POST", headers: { ...allRead, ...json(1) }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+      expect([method, r.status]).toEqual([method, 200]);
+      return ((await r.json()) as any).result;
+    };
+    expect((await mcpAll("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "test", version: "1" } })).serverInfo).toBeTruthy();
+    expect((await mcpAll("tools/list")).tools.length).toBeGreaterThan(0);
+    const foundSpaces = await mcpAll("tools/call", { name: "list_workspaces", arguments: {} });
+    expect(foundSpaces.isError).toBe(false);
+    expect(foundSpaces.content[0].text).toContain(first);
+    expect((await mcpAll("tools/call", { name: "list_monitors", arguments: { workspace: first } })).isError).toBe(false);
+    const unnamed = await mcpAll("tools/call", { name: "list_monitors", arguments: {} });
+    expect(unnamed.isError).toBe(true);
+    expect(unnamed.content[0].text).toContain("covers every workspace");
+
     // only an all-workspaces grant may create workspaces
     const bearerAll = { authorization: `Bearer ${t6.access_token}`, ...json(1), "x-workspace-id": first };
     expect((await req("/api/workspaces", { method: "POST", headers: multi, body: JSON.stringify({ name: "Nope" }) })).status).toBe(403);
