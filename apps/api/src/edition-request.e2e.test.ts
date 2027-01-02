@@ -71,7 +71,7 @@ describe.skipIf(!url)("edition request middleware lifecycle", () => {
     expect(result.status).toBe(200);
     const body = await result.json() as { result: { isError?: boolean } }; expect(body.result.isError).not.toBe(true);
     const after = h.events.filter((e) => e.phase === "after");
-    expect(after.map((e) => [e.path, e.status])).toEqual([["/api/me", 200], ["/api/monitors", 201], ["/api/mcp", 200]]);
+    expect(after.map((e) => [e.path, e.status])).toEqual([["/api/workspaces", 200], ["/api/monitors", 201], ["/api/mcp", 200]]);
     expect(after.find((e) => e.path === "/api/monitors")?.userId).toBeTruthy();
     expect(new Set(after.map((e) => e.database)).size).toBe(3);
     expect(after.every((e) => h.closed.has(e.database))).toBe(true);

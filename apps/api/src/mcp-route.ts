@@ -39,7 +39,9 @@ export function mountMcp(app: Hono<AppEnv>, extraTools: Tool[] = []) {
     contextHeaders: ["x-project-id", "x-workspace-id"],
     // a browser page from another site cannot ride on the session cookie; our own web app can
     cookieOrigins: (c) => [c.env.WEB_ORIGIN],
-    probePath: "/api/me",
+    // must be a route an all-workspaces grant may call without naming a workspace: this runs before the client has
+    // connected, when it cannot know a workspace id yet
+    probePath: "/api/workspaces",
   });
   mountOAuthMetadata(app, {
     resource: (c) => mcpResource(c.env),
